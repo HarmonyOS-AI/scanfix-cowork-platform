@@ -4,6 +4,8 @@
 >
 > 本文档与 `AGENTS.md` 的分工：AGENTS.md 是长期维护的「日常操作手册」（命令、铁律、域模型速查），本文档是「一次性交接说明」（来龙去脉、用户沟通、决策原因、经验教训）。两者有少量重叠，冲突时以 AGENTS.md 为准并同步更新它。
 
+> **⚠️ 历史文档提示（2026-09-01 标注）**：本文是 2026-08-30/31 两天的一次性交接，**仅作历史参考**。项目现状（已完成范围、代码结构、产物结构核实结论、坑点）以 [AGENTS.md](AGENTS.md) 与 `.codebuddy/memory/` 为准；下文「未实现」「待办」清单中的内容均已完成或已解决（见 memory 2026-09-01）。
+
 ## 1. 阅读顺序（按此顺序建立认知）
 
 | 序 | 材料 | 目的 | 预计 |
@@ -92,6 +94,8 @@ VOD-SCAN 对三方库（flutter/RN/原生 SDK）已鸿蒙化的**原始仓 A**�
 
 ### 6.2 未实现（按设计文档 15 节一期顺序，建议照此推进）
 
+> **2026-09-01 更新：以下 6 项已全部完成（另二期三项：问题族规则自动关联 / PR 自动拉取 / Excel 导出亦完成），见 memory 2026-09-01。**
+
 1. **`internal/gitfetch` 同步器**（核心，其他都依赖它）：每库 mirror clone 到 `data/repos/<library>.git`（`git clone --mirror`）、同步时 `git remote update --prune`；读产物用 `git show <branch>:<path>`（**不 checkout**）；commit 解析：首次同步找「产物基线」（`.ohos-scan/` 最后一次变更的 commit 存 `scan_batches.baseline_sha`），之后新 commit 入修复池，message 前缀黑名单（config `sync.exclude_prefixes`，默认含 `chore(vodscan):`、`chore: 提交扫描 HAP 产物`——这俩是 VOD-SCAN 自己的提交，modal 仓库实测见过）。
 2. **五类解析器**（`internal/parser`，接口 `Parse(ctx, fileReader) ([]Entity, error)`）：whitebox（review 优先 crash/malfunction 兜底）/ bugdemo / blackbox / graybox / testsuite。自然键 upsert；**人工确认字段保留**；产物变化打 `needs_review`。产物路径见 AGENTS.md「VOD-SCAN 产物结构」。
 3. **`internal/aggregate` 修复组聚合**：同作者（email 归一）+ 72h 时间窗（可配）+ 标题相似或文件 Jaccard≥0.5 → 并入已有未完成组或新建。每次同步后增量重算。
@@ -100,6 +104,8 @@ VOD-SCAN 对三方库（flutter/RN/原生 SDK）已鸿蒙化的**原始仓 A**�
 6. **测试集/PR/问题族** 的 store+api+前端闭环。
 
 ### 6.3 关键待办杂项
+
+> **2026-09-01 更新：以下待办已全部完成/已解决（见 memory 2026-09-01）。**
 
 - [ ] commit 骨架（全部文件已 staged：31 个初始文件 + AGENTS.md 修订 + HANDOVER.md，等用户明确说才 commit）
 - [ ] `.codebuddy/scanfix/sshconfig/deploy-key.pem`：build-linux.sh 默认找这个路径，目前不存在（私钥在 autofix 的 `.codebuddy/sister-platform/sshconfig/deploy-key.pem`，部署前复制或做软链）

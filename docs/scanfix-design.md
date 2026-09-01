@@ -57,20 +57,21 @@ VOD-SCAN 是对 Flutter / React Native / 原生 SDK 三方库已鸿蒙化的原�
 
 ```text
 cmd/server/main.go            装配：config → db.Open(建库+迁移) → store/auth/backup/syncer → api.NewServer
-internal/config               读 config.json（账号/Token/GitCode 凭证/opencode 配置/同步周期）
+internal/config               读 config.json（账号/Token/GitCode 凭证/同步周期/opencode 配置/聚合参数）
 internal/db                   schema.sql + 版本化迁移（铁律同 autofix：append-only、幂等）
-internal/models               实体与 DTO
-internal/store                纯 SQL 数据访问（软删/自然键 upsert/派生状态/统计）
+internal/store                纯 SQL 数据访问（软删/自然键 upsert/派生状态/统计；含 export.go 的 xlsx 导出查询）
 internal/auth                 三角色会话（cookie + Bearer token，凭证不入库）
-internal/api                  路由/handler/中间件/在线文档
+internal/api                  路由/handler/中间件/在线文档（含 export_handlers.go 导出接口）
 internal/gitfetch             私仓 mirror 克隆与 fetch、git show 读文件、commit log 解析
 internal/parser               产物解析器（whitebox / bugdemo / blackbox / graybox / testsuite，接口化）
+internal/aggregate            修复组聚合（跨批次 commit 相似度聚类）+ 问题族规则自动关联
 internal/precheck             AI 预审（opencode CLI 子进程，异步 job）
-internal/aggregate            修复组聚合（跨批次 commit 相似度聚类）
-internal/export               xlsx 导出（二期，对齐 VOD-SCAN 21 列契约）
+internal/prsync               原库 PR 自动拉取（二期白名单方案，sync.pr_auto_pull 开关）
 internal/backup               定时备份（VACUUM INTO，同 autofix）
 web/                          内嵌前端 SPA（原生 HTML/CSS/JS）
 ```
+
+> 实现偏差追认：无独立 `internal/models` 包（实体随 store 定义）；Excel 导出亦无独立 `internal/export` 包——查询在 `internal/store/export.go`、接口在 `internal/api/export_handlers.go`，列契约对齐 VOD-SCAN export.py 为 **WHITEBOX 20 列 / BLACKBOX 21 列**（export.py 注释自称 21 有误）。
 
 **同步器**是新增核心：定时任务遍历已登记批次 → fetch → 检测新 commit → ① 产物变化则重新解析（自然键 upsert）② 产物之后的 commit 进入修复池 → 聚合 → AI 预审 → 待确认。
 
@@ -172,7 +173,7 @@ upstream_prs 原库PR（人工录入，关联修复组与四类条目，跟踪�
 | 解析器 | 输入（分支上路径） | 产出 |
 |---|---|---|
 | WhiteboxParser | `.ohos-scan/review/current/manifest.json` → `review/runs/<id>/stages/review-findings.json`（索引）→ `review/runs/<id>/stages/findings/review-finding-*.json`（单条，与原始 Finding 同构，**含 defect_kind 中文缺陷类别**）；无 review 时 fallback `crash|malfunction/<run>/stages/findings/index.json`（`{count, findings:[{id,file,title,problem_type,source_phase}]}` 清单）→ 单条 file | whitebox_findings（复核优先，原始兜底） |
-| BugDemoParser | 仓库根 `bug_demo/data/testCases.ts` + `bug_demo/data/cases/chunk_*.ts`（**TS 常量非 JSON**，见下方注）+ `bug_demo/dist/*.hap`（**unsigned** HAP）。注意：实测 `.ohos-scan/` 下**无** bug-demo stage 目录，产物只在仓库根 `bug_demo/` 工程（10/25 库有实跑样本，如 datetimepicker） | whitebox_demos（case_key=`BUG-DEMO-{type}-{finding-id}`，TestCase 含 id/displayId/title/level/moduleCode/testSteps/expectedResult/normalExpected/reproObservation 等） |
+| BugDemoParser | 仓库根 `bug_demo/` 工程。**三种用例格式并存**（解析按 ②→①→③ 优先级兼容）：① `data/testCases.ts` + `data/cases/chunk_*.ts`（**TS 常量非 JSON**，TestCase 含 id/displayId/title/level/moduleCode/testSteps/expectedResult/normalExpected/reproObservation）；② `bug-demo-cases/index.json` + `items/*.json`（JSON 索引，20 字段最全，**优先解析**）；③ 单文件 `data/cases.ts`（CaseMeta）。HAP 在 `bug_demo/` 或仓库根 `outputs/*whitebox*.hap`（**部分 signed**，名不统一），排除 `.bug_demo.building-*` 暂存目录。注意：实测 `.ohos-scan/` 下**无** bug-demo stage 目录；datetimepicker/flash-list 等**只有工程无用例数据**（容忍缺失） | whitebox_demos（case_key=`BUG-DEMO-{type}-{finding-id}`，三格式一致） |
 | BlackboxParser | `.ohos-scan/test-cases.json` + `demo-gen.json` | blackbox_cases（含 demo 编译状态） |
 | GrayboxParser | `.ohos-scan/graybox-report.md` | graybox_cases（**用例在 markdown 表格行**：`\| GB-Cxx-nnn \| 场景 \| APIs \| 断言 \|`，按行提取；详情展示报告原文） |
 | TestSuiteParser | 约定路径（建议仓库根 `fix_verify/test-cases.json`，一期与开发约定后固化） | test_suite_cases |
@@ -182,11 +183,13 @@ upstream_prs 原库PR（人工录入，关联修复组与四类条目，跟踪�
 
 ### 7.3 修复 commit 识别
 
-- 批次首次同步时记录「产物基线 commit」（`git log -1 --format=%H -- .ohos-scan/ outputs/ bug_demo/` 中最后一个），存 `scan_batches.baseline_sha`。**基线一经记录不前移**——防止后续 VOD-SCAN 补推产物导致漏收修复 commit。
-- 基线之后的新 commit 逐条判定，**判定优先级**：
-  1. message 命中前缀黑名单（`sync.exclude_prefixes`，默认含 `chore(vodscan):`、`chore: 提交扫描 HAP 产物`）→ **跳过**（纯工具提交）；
-  2. 改动文件**全部**位于产物目录（`.ohos-scan/`、`outputs/`、`bug_demo/`、`fix_verify/`）且不含源码 → **跳过**（纯产物提交，如 VOD-SCAN 补跑阶段）；
-  3. 其余（含混合提交：既改产物又改源码）→ **入修复池**。
+- 批次首次同步时记录「产物基线 commit」（`git log -1 --format=%H -- <产物目录>` 中最后一个），存 `scan_batches.baseline_sha`。**基线一经记录不前移**——防止后续 VOD-SCAN 补推产物导致漏收修复 commit。**force push / 分支重建导致基线祖先校验失败时，由 admin `POST /api/batches/{id}/reset-baseline` 清空基线与 head，下次同步重新定位产物基线**。
+- 基线之后的新 commit 逐条判定（`git log --no-merges`——**merge commit 无 numstat，不入池**），**判定优先级**：
+  1. 作者命中黑名单（`sync.exclude_authors`，如 `vodscan@local` 工具开发提交，message 无规律前缀挡不住）→ **跳过**；
+  2. message 命中前缀黑名单（`sync.exclude_prefixes`，默认 6 前缀：`chore(vodscan):` / `chore: 提交扫描 HAP 产物` / `chore: add .ohos-scan` / `chore: upload HAP outputs` / `chore: prepare br_` / `feat: add bug_demo(whitebox)`）→ **跳过**（纯工具提交）；
+  3. 改动文件**全部**位于产物目录（8 个：`.ohos-scan/`、`outputs/`、`bug_demo/`、`example_scan/`、`ohos_graybox/`、`signed-hap/`、`fixed-hap/`、`fix_verify/`；仅改 `.gitattributes`/`.gitignore` 也算非源码）→ **跳过**（纯产物提交，如 VOD-SCAN 补跑阶段）；
+  4. 其余（含混合提交：既改产物又改源码）→ **入修复池**。
+- `git log --numstat` 对非 ASCII 路径输出 C 风格八进制转义（`core.quotepath`，如 `"signed-hap/\347\201\260...hap"`），解析时须先 `unquoteGitPath` 解码再做目录归属判断，否则误判入池。
 - 产物新鲜度检测**独立于基线**：每次同步对比 head 上产物文件内容哈希，变化即触发重解析（见 7.2）。
 - commit 元数据（sha/author/message/time/files/diff_stat）入库 `fix_commits`，diff 全文不落库（预审时按需 `git show`）。
 
@@ -245,14 +248,20 @@ upstream_prs 原库PR（人工录入，关联修复组与四类条目，跟踪�
 
 - 开发修复验证通过后，将修复合入/提交 PR 到**原仓 A 对应基础分支**（如 br_rnoh0.72），并在平台录入 PR 链接、标题、目标分支，多选关联修复组与四类条目（fix_links）。
 - PR 状态由开发点击更新：`评审中 → 已合入 / 被拒 / 已关闭`。**被拒 → 关联的未闭环问题回退「修复中」**（需改代码重走修复）；之后可重新录入新 PR 并关联原修复组（或新修复组）。
+- **二期已实现白名单自动拉取**（`internal/prsync`，开关 `sync.pr_auto_pull`，在同步流程末尾执行；人工录入通道保留并存）：
+  - **白名单规则**：只跟踪「目标分支 ∈ 该库登记批次的 `base_branch` 且源分支 ∈ 扫描分支/base 分支」的 PR，天然排除非我方提交；
+  - **降噪**：已关闭（合入/被拒）的历史 PR 不收——只收 open 或库登记后创建的；
+  - 以 `pr_url` 为自然键 upsert，**不覆盖人工字段**（原库测试结果等人工录入保留）；
+  - 标题归一化后自动匹配关联修复组（只关联未删除组）；
+  - 状态映射：GitCode `closed`（未合入）映射为「被拒」；**PR 被拒 / 原库测试不通过 → 自动重开关联修复组**（修复完成 → 修复中，对应 6.2 回退规则）。
 - PR 合入后，等待**原库 A 测试人员**出测试结果（我们的测试只管私仓）；结果由平台任一角色录入：`通过 / 不通过 / 待定 / 无结果` + 备注。
 - 全链路终态：问题综合状态 = `原库测试通过`。原库测试不通过 → 问题回退到 `修复中`，走下一轮修复（新 commit 开新修复组，关联沿用）。
 
 ## 11. 跨批次关联与共性问题
 
 - **问题族（issue_families）**：同库内，跨批次（0.72_0824 → 0.72_0829）或跨版本（0.72 → 0.77）再现的同一问题挂到同一族。
-- 一期规则自动关联：同库 + `file + symbol` 一致 + 标题相似度阈值；命中则挂族。**挂族/建族/摘族时自动重算**族内问题覆盖的 `framework_version` 去重集合 → 维护 `is_cross_version`（集合 >1）与 `cross_versions`，不手工填写。
-- 二期增强：AI 关联（复用 opencode 预审通道）。
+- **规则自动关联（已实现 2026-09-01，`internal/aggregate`）**：同库 + `file + symbol` 一致 + 标题相似度 ≥0.7 → 命中则挂既有族、无命中族则自动建族；**白盒解析入库后自动执行**。**挂族/建族/摘族时自动重算**族内问题覆盖的 `framework_version` 去重集合 → 维护 `is_cross_version`（集合 >1）与 `cross_versions`，不手工填写。人工建族/挂族/摘族 API 通道保留。
+- 二期增强（待做）：AI 关联（复用 opencode 预审通道）。
 - **确认状态不继承**：新批次条目重新走双角色确认（已确认决策）。
 - 修复原则对齐：优先修共性问题（跨版本），族视图按 `cross_versions` 覆盖度排序提示开发。
 
@@ -280,10 +289,10 @@ upstream_prs 原库PR（人工录入，关联修复组与四类条目，跟踪�
 - `POST|GET /api/libraries`，`GET|PUT|DELETE /api/libraries/{id}`（admin 写）
 - `POST /api/libraries/{id}/batches`（登记扫描分支，admin；支持 API 批量注册，同 autofix ingest 思路）
 - `POST /api/sync/run`（手动触发，admin）、`GET /api/sync/status`
-- `GET /api/batches/{id}/findings?tab=whitebox|demo|blackbox|graybox`（列表 + 筛选/分页）
+- `GET /api/batches/{id}/findings`（**纯白盒问题**列表 + 筛选/分页）；三类用例独立走 `GET /api/batches/{id}/cases?tab=demo|blackbox|graybox`（实现偏差追认：不再是 findings 的 tab 参数）
 - `PUT /api/findings/{id}/dev-confirm`、`PUT /api/findings/{id}/test-confirm`（白盒问题双列）
 - `PUT /api/cases/{type}/{id}/dev-confirm`、`PUT /api/cases/{type}/{id}/test-confirm`（demo/blackbox/graybox 统一用例接口）
-- `GET /api/fix-groups?status=pending`、`GET|PUT /api/fix-groups/{id}`（关联 + 状态 + commit 覆盖 + 重开）、`PUT /api/fix-groups/{id}/commits`（人工并组/移出）
+- `GET /api/fix-groups?status=待确认|修复中|修复完成`（**中文取值**，非 pending）、`GET|PUT /api/fix-groups/{id}`（关联 + 状态 + 重开）、`PUT /api/fix-groups/{id}/commits`（人工并组/移出）、`PUT /api/fix-commits/{id}/links`（单 commit 覆盖关联）
 - `GET /api/batches/{id}/test-suites`、`PUT /api/test-suite-cases/{id}/verify`（测试列）、`PUT /api/test-suite-cases/{id}/dev-verify`（开发自验列）
 - `POST /api/cases/{type}/{id}/to-issue`（用例转问题：body 带 `finding_id`=关联既有；不带=新建 `problem_type='case_found'` 问题）
 - `GET /api/issues/{id}`（问题详情：raw 快照 + 根因链 + 确认记录 + 关联修复组/commit + 验证链 + 时间线聚合）
@@ -303,9 +312,13 @@ upstream_prs 原库PR（人工录入，关联修复组与四类条目，跟踪�
 
 ## 15. 一期 / 二期划分
 
-**一期（MVP）**：库/批次注册（网页+API）、定时同步 + 四类产物解析、四标签页双角色确认、修复 commit 拉取 + 聚合修复组 + 人工确认（四多选）、opencode AI 预审（含降级）、测试集解析 + 测试验证、PR 人工录入 + 状态 + 原库测试结果、基础统计、问题族人工建族/挂族。
+**一期（MVP）**：✅ **已全部完成（2026-09-01）**——库/批次注册（网页+API）、定时同步 + 四类产物解析、四标签页双角色确认、修复 commit 拉取 + 聚合修复组 + 人工确认（四多选）、opencode AI 预审（含降级）、测试集解析 + 测试验证、PR 人工录入 + 状态 + 原库测试结果、基础统计、问题族人工建族/挂族。
 
-**二期**：问题族规则自动关联增强 + AI 关联、PR 自动拉取（白名单过滤：仅跟踪与平台登记修复组/源分支匹配的 PR，天然排除非我方提交）、Excel 导出（对齐 VOD-SCAN 21 列契约：来源/编号/库名/责任人/AI判定/测试判定/issue/PR 闭环字段）、待确认通知提醒。
+**二期**：
+- ✅ 问题族规则自动关联（2026-09-01）：同库 file+symbol 一致 + 标题相似 ≥0.7 → 挂既有族或自动建族，白盒解析入库后自动执行（见第 11 节）。AI 关联增强仍待做。
+- ✅ PR 自动拉取（2026-09-01）：白名单过滤（仅跟踪目标分支 ∈ 批次 base_branch 且源分支 ∈ 扫描/base 分支的 PR，天然排除非我方提交），`internal/prsync` + `sync.pr_auto_pull` 开关，详见第 10 节。
+- ✅ Excel 导出（2026-09-01）：列契约对齐 VOD-SCAN export.py——**WHITEBOX 20 列 / BLACKBOX 21 列**（export.py 注释自称 21 有误）：来源/编号/库名/责任人/AI判定/测试判定/issue/PR 闭环字段；`GET /api/export/whitebox.xlsx|blackbox.xlsx`。
+- ⏳ feature-gap（暂缓）、待确认通知提醒：仍为待办。
 
 ## 16. 风险与开放问题
 
@@ -313,7 +326,7 @@ upstream_prs 原库PR（人工录入，关联修复组与四类条目，跟踪�
 |---|---|
 | 分支命名不统一（br_rnoh0.72_0824 / 0.72_0823dev_0824 / br_0.72_0824 混用） | 登记时人工标注 framework_version / batch_date，不做名称解析 |
 | 灰盒用例在 markdown 报告中，结构化弱 | 解析 GB-C01-NNN 编号清单，详情展示报告原文 |
-| bug-demo 用例数据是 TS 文件（`bug_demo/data/testCases.ts` + `cases/chunk_*.ts`）非 JSON | 解析器先正则/ast 提取 TestCase 常量；长期推动 VOD-SCAN 补 JSON 导出；HAP 为 unsigned（signed 在黑盒 outputs） |
+| bug-demo 用例三种格式并存（① `testCases.ts`+`cases/chunk_*.ts` TS 常量非 JSON；② `bug-demo-cases/index.json`+`items/*.json` JSON 索引；③ 单文件 `cases.ts` CaseMeta） | 解析器按 ②→①→③ 优先级兼容三格式；HAP 在 `bug_demo/` 或仓库根 `outputs/*whitebox*.hap`（部分 signed），排除 `.bug_demo.building-*` 暂存目录；长期可推动 VOD-SCAN 统一 JSON 导出 |
 | 私仓 mirror 磁盘占用（25+ 库） | mirror 不 checkout；必要时评估 `--filter=blob:none`（GitCode 支持性待验证） |
 | opencode 登录态过期 | 预审失败降级手动；admin 页告警 |
 | VOD-SCAN chore 提交混入修复池 | message 前缀黑名单可配 |

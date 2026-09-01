@@ -2,7 +2,7 @@ openapi: 3.0.3
 info:
   title: scanfix API
   version: 0.1.0
-  description: VOD-SCAN 扫描修复协作平台（骨架阶段接口；随迭代补全）。
+  description: VOD-SCAN 扫描修复协作平台 API。认证：UI 走 cookie 会话，自动化走 Bearer / X-API-Token。
 paths:
   /api/health:
     get:
@@ -31,6 +31,11 @@ paths:
       summary: 当前身份
       responses:
         '200': { description: 身份信息 }
+  /api/auth/logout:
+    post:
+      summary: 登出（销毁会话 cookie）
+      responses:
+        '200': { description: 已登出 }
   /api/libraries:
     get:
       summary: 库列表
@@ -54,6 +59,23 @@ paths:
                 test_owner: { type: string }
       responses:
         '201': { description: 已创建 }
+  /api/libraries/{id}:
+    get:
+      summary: 库详情
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: 库 }
+        '404': { description: 不存在 }
+    put:
+      summary: 更新库（admin；名称/owner/仓库地址等）
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: 已更新 }
+    delete:
+      summary: 删除库（admin；单事务级联软删全部子表，并清理 mirror 目录）
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: 已删除 }
   /api/libraries/{id}/batches:
     get:
       summary: 库的扫描批次列表
@@ -77,6 +99,29 @@ paths:
                 base_branch: { type: string }
       responses:
         '201': { description: 已创建 }
+  /api/batches/{id}:
+    get:
+      summary: 批次详情
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: 批次 }
+        '404': { description: 不存在 }
+    put:
+      summary: 更新批次（admin；框架版本/批次日期/base_branch 等人工标注字段）
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: 已更新 }
+    delete:
+      summary: 删除批次（admin；单事务级联软删该批次四类条目/测试集/fix_commits）
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: 已删除 }
+  /api/batches/{id}/reset-baseline:
+    post:
+      summary: 重置产物基线（admin；force push/分支重建致基线祖先校验失败后，清空基线与 head 重新定位）
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: 已重置 }
   /api/batches/{id}/findings:
     get:
       summary: 批次白盒问题列表（含开发/测试双列）
@@ -125,6 +170,7 @@ paths:
   /api/batches/{id}/cases:
     get:
       summary: 批次用例列表（?tab=demo|blackbox|graybox，双角色列）
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
       responses:
         '200': { description: 用例数组 }
   /api/cases/{type}/{id}:
@@ -158,7 +204,7 @@ paths:
         '404': { description: 不存在 }
   /api/fix-groups:
     get:
-      summary: 修复组列表（?library_id=&status=）
+      summary: 修复组列表（?library_id=&status=，status 为中文取值 待确认|修复中|修复完成）
       responses:
         '200': { description: 组数组 }
   /api/fix-groups/{id}:
@@ -167,7 +213,7 @@ paths:
       responses:
         '200': { description: '{group, commit_overrides}' }
     put:
-      summary: 组级确认（dev/admin；body {status,links[]}；action=reopen 重开完成组）
+      summary: 组级确认（dev/admin；body {status,links[]}，status 中文枚举 修复中|修复完成；action=reopen 重开完成组）
       responses:
         '200': { description: ok }
         '403': { description: 需要开发角色 }
@@ -176,6 +222,13 @@ paths:
       summary: 人工并组/移出（dev/admin；body {commit_id,target_group_id?}，空 target=移出新组）
       responses:
         '200': { description: '{fix_group_id}' }
+  /api/fix-commits/{id}/links:
+    put:
+      summary: 单 commit 覆盖关联（dev/admin；body {links[]}，commit 级 fix_links 替代组级继承）
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: ok }
+        '403': { description: 需要开发角色 }
   /api/libraries/{id}/link-candidates:
     get:
       summary: 修复组四多选下拉的候选条目（该库未闭环四类条目）
@@ -201,6 +254,11 @@ paths:
       summary: 下载 fix_verify/test-cases.json 空模板
       responses:
         '200': { description: 模板 JSON }
+  /api/test-suites/counts:
+    get:
+      summary: 测试集计数（按批次聚合的 suite/case 数与验证进度）
+      responses:
+        '200': { description: 计数对象 }
   /api/upstream-prs:
     get:
       summary: 原库 PR 列表（?library_id=）
@@ -270,6 +328,27 @@ paths:
       summary: 重聚修复组（admin；解散「待确认且无关联无确认」朴素组按聚合规则重组）
       responses:
         '200': { description: 每库 解散/新建/移动 统计 }
+  /api/admin/backups:
+    get:
+      summary: 备份快照列表（admin）
+      responses:
+        '200': { description: 备份文件数组 }
+    post:
+      summary: 立即执行一次备份（admin；VACUUM INTO 快照）
+      responses:
+        '200': { description: 已备份 }
+  /api/admin/backups/{name}:
+    get:
+      summary: 下载备份文件（admin）
+      parameters: [{ name: name, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: db 文件 }
+        '404': { description: 不存在 }
+  /api/admin/audit-log:
+    get:
+      summary: 审计日志（admin；?limit= 等筛选）
+      responses:
+        '200': { description: 审计行数组 }
   /api/fix-groups/{id}/precheck:
     post:
       summary: 手动重试 AI 预审（dev/admin；绕过 debounce 立即执行，202 已受理）

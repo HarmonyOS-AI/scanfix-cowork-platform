@@ -21,7 +21,7 @@ VOD-SCAN 扫描修复协作平台：定时拉取私仓（gitcode.com/example-sca
 7. 验证测试集：开发在私仓分支提交 `fix_verify/test-cases.json`（related 字段声明关联），平台解析展示、测试点选；平台提供模板下载，内容只读
 8. 权限：三角色 admin/dev/test + 按库指派 dev_owner/test_owner；开发列 dev 写、测试列 test 写、admin 兼管
 9. 库/批次 admin 手动注册（网页 + API 双通道）
-10. 原库 PR 一期人工录入（自动拉取混入非我方 PR，过滤不可靠；二期白名单再评估）
+10. 原库 PR 一期人工录入；**二期已落地白名单自动拉取**（internal/prsync + `sync.pr_auto_pull` 开关，人工录入通道保留）
 11. 部署：同服务器 203.0.113.11 新端口 :8081，systemd 服务 `scanfix`，路径 `/opt/scanfix/`
 12. 命名：项目 scanfix，仓库 scanfix-platform
 
@@ -32,13 +32,16 @@ VOD-SCAN 扫描修复协作平台：定时拉取私仓（gitcode.com/example-sca
 ```
 cmd/server/main.go        装配流程：config.Load → db.Open(建库+迁移+迁移前快照) → store/auth/backup → api.NewServer → HTTP/TLS。先看这个。
 webfs.go                  go:embed web/ → webui.Files（包名即 scanfix）。
-internal/config/          读 config.json：server/users/tokens + git(GitCode 凭证/repos_dir)/sync(interval/concurrency/exclude_prefixes)/opencode(bin/timeout)；校验至少 1 个 admin。
-internal/db/              schema.sql（16 个 CREATE TABLE：13 张业务表 + audit_log + schema_migrations，权威 DDL）+ migrations.go 版本化迁移框架。
-internal/store/           纯 SQL 数据访问：nz/nzi NULL 辅助、Audit、库/批次 CRUD（含级联软删）、Finding 列表、DevConfirm/TestConfirm、Stats、AuditLog。
+internal/config/          读 config.json：server/users/tokens + git(GitCode 凭证/repos_dir)/sync(interval/concurrency/exclude_prefixes/exclude_authors/pr_auto_pull)/opencode(bin/timeout/max_entries/diff_kb/debounce_minutes)/aggregate(window_hours/jaccard/title_ratio)；校验至少 1 个 admin。
+internal/db/              schema.sql（15 个 CREATE TABLE：13 张业务表 + audit_log + schema_migrations，权威 DDL）+ migrations.go 版本化迁移框架。
+internal/store/           纯 SQL 数据访问（13 个文件）：nz/nzi NULL 辅助、Audit、库/批次 CRUD（含级联软删）、Finding/用例/修复组/测试集/PR/问题族、ingest 自然键 upsert、export Excel 查询、Stats/漏斗、AuditLog。
 internal/auth/            三角色会话：cookie + Bearer/X-API-Token；CanConfirmAsDev/CanConfirmAsTest 是确认接口的权限门。
-internal/api/             路由（Go 1.22+ method+path 语法）+ auth 中间件 + SPA 回退；handler 在 handlers.go/backup_handlers.go/sync_handlers.go；docs.go 内嵌 openapi.yaml 提供 /api/docs 在线文档。
-internal/gitfetch/        私仓 mirror 管理（clone/update/purge、git show/ls-tree 读产物、凭证 redact）+ commit 识别（基线定位、三级判定）+ Syncer 调度器（定时/手动，ParseBatch 钩子已装配 parser.ParseBatch）。
+internal/api/             路由（Go 1.22+ method+path 语法）+ auth 中间件 + SPA 回退；handler 分散在 handlers.go 与 9 个专题 *_handlers.go（cases/issue/fixgroup/testsuite/pr/family/export/backup/sync）；docs.go 内嵌 openapi.yaml 提供 /api/docs 在线文档。
+internal/gitfetch/        私仓 mirror 管理（clone/update/purge、git show/ls-tree 读产物、凭证 redact）+ commit 识别（基线定位、三级判定、--no-merges、unquoteGitPath）+ Syncer 调度器（定时/手动，ParseBatch 钩子已装配 parser.ParseBatch）。
 internal/parser/          五类产物解析器：whitebox（review 优先/crash+malfunction 兜底）、bugdemo（三格式：bug-demo-cases/index.json、testCases.ts+chunk、cases.ts CaseMeta）、blackbox（test-cases.json+demo-gen 编译状态）、graybox（仅报告表格行）、testsuite（fix_verify）；ParseBatch 编排，单类失败继续。
+internal/aggregate/       修复组聚合（同作者+时间窗+标题包含/编辑距离≥0.7 或文件 Jaccard≥0.5，增量归组）+ 问题族规则自动关联（file+symbol 一致+标题相似→挂族/建族，解析后自动执行）。
+internal/precheck/        opencode AI 预审：新组→异步 job，全局串行+同库 debounce，容错解析 JSON links 落 fix_links source=ai，失败/登录过期降级 failed+admin 告警。
+internal/prsync/          原库 PR 白名单自动拉取（sync.pr_auto_pull 开关）：目标分支∈批次 base_branch 且源分支∈扫描/base 分支；pr_url 自然键 upsert 不覆盖人工字段；标题归一化自动关联修复组；被拒/原库不通过自动重开关联组。
 internal/backup/          定时 VACUUM INTO 快照 + 裁剪（keep 可配）。
 internal/tlscert/         自签名 TLS 证书签发（按 tls_hosts + 本机 IP 生成 SAN；已存在则复用，换 IP 需 --regen-cert 删旧重签）。
 web/                      完整 SPA（照 docs/scanfix-prototype.html 实现）：hash 路由 #/xxx，11 页（工作台/批次四 tab/问题详情/用例详情/修复组列表+详情/测试集/PR/统计漏斗/admin），js/app.js 单文件，cookie 会话 api() 封装 + esc() 转义 + fmtTime()。
@@ -52,9 +55,9 @@ docs/                     scanfix-design.md（设计依据）、scanfix-prototyp
 
 全部在被扫仓库（分支上）。**每类产物都可能整类缺失**（datetimepicker 连 review/current、test-cases.json 都没有），解析器必须容忍缺失。
 - 白盒（review 优先，crash/malfunction 兜底）：`.ohos-scan/review/current/manifest.json`（其 run_path 等是**扫描机绝对路径**，只用 `review_run_id` 拼相对路径 `review/runs/<id>/`）→ `stages/review-findings.json`（索引：id/finding_key/file/title/problem_type/evidence_level/finding_ref/source_scanner）→ `stages/findings/review-finding-*.json`（单条，与原始 Finding 同构 + `_review` 复核子对象）。单条关键字段：`defect_kind`（中文缺陷类别）、`checklist_category`、`primary_location{file,line,symbol,reason}`、`user_symptom/expected_behavior/actual_behavior`、根因链 = `root_cause` 字符串 + `call_chain[{order,role,file,line,symbol,description}]`（**无 failure_sink/observable_result 顶层字段**）、复现 = `verification{steps[],expected_assertions[],runtime_required}`、`fix_plan{primary_fix,...}`、**`evidence_level` 在 `_review` 子对象里不在顶层**。fallback `crash|malfunction/<run>/stages/findings/index.json`（清单式，单条在 file 指向文件，字段=review 单条去掉 _review）。**Finding id 不规整**（`C03-M05-P01-01` 两位与 `C03-M06-P01-001` 三位混用）；扫描不完整的库可能连 index.json 都没有。
-- 白盒 Demo：仓库根 `bug_demo/`（modal 连目录都没有）。**三种格式并存**：① mmkv 式 `data/testCases.ts`+`data/cases/chunk_*.ts`（TestCase 含 id/displayId/title/level(可空串)/moduleCode/testSteps/expectedResult/normalExpected/reproObservation）；② sound 式极简 `data/types.ts` CaseRow + **优先解析 `bug_demo/bug-demo-cases/index.json`**（JSON 索引 + items/*.json，20 字段最全）；③ masked-view 式单文件 `data/cases.ts` CaseMeta。datetimepicker/flash-list 等**只有工程无用例数据**。HAP 名不统一：`entry-default-unsigned.hap` 或 `*-whitebox-demo-signed.hap`（部分 signed）；排除暂存目录 `.bug_demo.building-*`。用例 key = `BUG-DEMO-{problem_type}-{finding_id}`（三格式一致）。
+- 白盒 Demo：仓库根 `bug_demo/`（modal 连目录都没有）。**三种格式并存**：① mmkv 式 `data/testCases.ts`+`data/cases/chunk_*.ts`（TestCase 含 id/displayId/title/level(可空串)/moduleCode/testSteps/expectedResult/normalExpected/reproObservation）；② sound 式极简 `data/types.ts` CaseRow + **优先解析 `bug_demo/bug-demo-cases/index.json`**（JSON 索引 + items/*.json，20 字段最全）；③ masked-view 式单文件 `data/cases.ts` CaseMeta。datetimepicker/flash-list 等**只有工程无用例数据**。HAP 在 `bug_demo/` 或仓库根 `outputs/` 下找（优先文件名含 whitebox，如 `outputs/*whitebox*.hap`；名不统一 `entry-default-unsigned.hap` 或 `*-whitebox-demo-signed.hap`，部分 signed）；排除暂存目录 `.bug_demo.building-*`。用例 key = `BUG-DEMO-{problem_type}-{finding_id}`（三格式一致）。
 - 黑盒：`.ohos-scan/test-cases.json`（suite{id,name,app_package,app_card} → modules[]{moduleCode,moduleName,priority,test_cases[]} → 用例 `{id:"F-01-01",title,level,caseType,coveredApis[],coveredPaths[],coveredCompositions[],assertionStrength,defectClasses[],preconditions,test_steps[{action,checkpoint}],expected_result,postconditions}`）+ `.ohos-scan/demo-gen.json`（`compilationStatus/hapPath/statistics{modules,testCases,wiredCases(计数数字非列表),generatedFiles}/gates/moduleDefects`）。
-- 灰盒：`.ohos-scan/graybox-report.md`。**只有 modal 这类报告有用例表格**（表头是 `| 用例 | 标题 | 归属公开成员 | 风险路径（源码依据） |` 4 列，行如 `| GB-C01-001 | … |`）；抽查 5 库（sound/flash-list/ble-manager/masked-view/mmkv）报告均无表格，用例明细散在 ohos_graybox 的 TS 里（格式各异）→ 解析策略：有表格按行提取，无表格从报告取编号范围合成占位或留空，**不解析 ohos_graybox TS**（脆弱）。
+- 灰盒：`.ohos-scan/graybox-report.md`。**只有 5 库的报告有用例表格**（modal / orientation / doc-viewer / image-resizer / image-picker；表头 `| 用例 | 标题 | 归属公开成员 | 风险路径（源码依据） |` 4 列，行如 `| GB-C01-001 | … |`）；其余库报告无表格，用例明细散在 ohos_graybox 的 TS 里（格式各异）→ 解析策略：有表格按行提取，无表格留空，**不解析 ohos_graybox TS**（脆弱）。
 - 验证测试集（开发提交）：仓库根 `fix_verify/test-cases.json`（VOD-SCAN 全库无此约定，纯 scanfix 侧约定，模板由平台提供）。
 - VOD-SCAN 的 chore 提交（排除规则，config `sync.exclude_prefixes`/`exclude_authors`）：实测前缀 `chore(vodscan):`/`chore: 提交扫描 HAP 产物`/`chore: add .ohos-scan`/`chore: upload HAP outputs`/`chore: prepare br_`/`feat: add bug_demo(whitebox)`；**作者是真人不能按人过滤**；localize 库历史混入 98 个 `vodscan@local` 工具开发提交（message 无规律）→ 靠 exclude_authors 排除。
 - 二期 Excel 契约：VOD-SCAN `src/vodscan_web/whitebox/export.py`，BLACKBOX 21 列、**WHITEBOX 实际 20 列**（注释自称 21 有误）。PR 自动拉取二期参考 `gitcode_pr_spy/`（导出/分析/功能点三脚本）。
@@ -98,17 +101,15 @@ issue_families（问题族：cross_versions 由族内批次自动计算）+ upst
 - 删库/删批单事务级联软删全部子表（`store.cascadeDeleteBatches`）。
 - 白盒问题的 L0/L1/L2 等级 = 开发确认时人工选的 `dev_severity`（Finding JSON 本身无等级字段，只有 evidence_level/checklist_category）；黑盒用例的 level L0/L1 才是扫描产物自带。
 
-## 当前进度（gitfetch 同步器完成 2026-08-31）
+## 当前进度（一期 6 项 + 二期 3 项全部完成，2026-09-01）
 
-**已实现**：三角色认证（cookie+Bearer/X-API-Token）、库/批次 CRUD（API+简易前端）、白盒问题列表+双角色确认（`PUT /api/findings/{id}/dev-confirm|test-confirm`）、概览统计、备份（VACUUM INTO）、审计、TLS 自签名证书、部署链路（build 脚本/systemd/nginx 均已改名 scanfix:8081）、**gitfetch 同步器**（mirror clone/fetch/purge + `git show`/`ls-tree` 读产物不 checkout + 产物基线定位 + 基线后 commit 三级判定入池；调度器定时/手动、单库串行多库并行；`POST /api/sync/run`(admin)/`GET /api/sync/status`；删库同步清 mirror 目录）。修复 commit 暂按「一 commit 一组」朴素入库（待 aggregate 合并增强）。冒烟全过（基线定位/三级判定/幂等重同步/权限隔离 403/purge 清理）。git 已 add 未 commit（等用户指示）。
+**一期（MVP）6 项全部完成**：① gitfetch 同步器（mirror + 基线定位 + 三级判定 + 调度）② 五类解析器 + `store/ingest.go` 自然键 upsert（人工确认保留、needs_review）③ aggregate 修复组聚合（同作者+72h+标题/文件相似，增量归组 + `POST /api/admin/reaggregate`）④ precheck opencode 预审（异步 job、串行+debounce、JSON 容错、失败降级）⑤ 前端 11 页 hash 路由 SPA（照原型，Playwright 截图验证三角色）⑥ 测试集解析+测试验证、PR 管理、问题族闭环。
 
-**待实现**（按设计文档一期顺序）：
-1. ~~`internal/gitfetch` 同步器~~ ✅ 2026-08-31 完成（产物解析经 `Syncer.ParseBatch` 钩子待装配）
-2. ~~五类解析器~~ ✅ 2026-09-01 完成（`internal/parser`：whitebox/bugdemo/blackbox/graybox/testsuite + `store/ingest.go` 自然键 upsert，人工确认保留，产物变化打 needs_review；25 批次实测全过，见 memory 2026-09-01）
-3. ~~`internal/aggregate` 修复组聚合~~ ✅ 2026-09-01 完成（同作者+72h 窗口+标题包含/编辑距离≥0.7 或文件 Jaccard≥0.5；增量归组 + `POST /api/admin/reaggregate` 重聚朴素组）
-4. ~~`internal/precheck` opencode 预审~~ ✅ 2026-09-01 完成（新组→异步 job，全局串行+同库 debounce，容错解析 JSON links 落 fix_links source=ai；`POST /api/fix-groups/{id}/precheck` 手动重试；opencode 登录态过期时降级 failed+admin 告警）
-5. ~~前端四标签页/详情页/漏斗（照原型实现）~~ ✅ 2026-08-31 完成（`web/` 全量重写为 hash 路由 SPA，11 页照原型，数据全走后端 API，Playwright 截图验证三角色）
-6. 测试集解析+测试验证、PR 管理、问题族
+**二期 3 项亦完成**：问题族规则自动关联（`aggregate/families.go`，解析后自动执行）、PR 白名单自动拉取（`internal/prsync` + `sync.pr_auto_pull`，人工录入保留）、Excel 导出（`store/export.go` + `api/export_handlers.go`，白盒 20 列/黑盒 21 列契约）。
+
+**三轮集中审查修复完成**：六路审查（安全/状态机/并发/可靠性/前端 24 项）→ 生命周期/UX 走查（可靠性 3 项+交互 10 项）→ 元素级交互图谱评审（断点清零+约 30 处）。关键 commit 主题（详见 git log）：`初始提交：一期骨架与核心功能` → `五类产物解析器 + 自然键 upsert` → `修复组聚合器 + git 路径解码与产物目录修正` → `opencode AI 预审` → `二期三项：问题族规则自动关联 + PR 自动拉取 + Excel 导出` → 三轮审查修复。
+
+**遗留待办**：feature-gap（暂缓）、待确认通知提醒、问题族 AI 关联增强（复用 opencode 预审通道）。
 
 ## 坑点（踩过的）
 
@@ -118,3 +119,6 @@ issue_families（问题族：cross_versions 由族内批次自动计算）+ upst
 - `build-linux.sh` 的 `--push-db`/`--pull-db` 统计语句仍查从 autofix 继承的 `issues` 表（本项目无此表），有 `|| echo '?'` 兜底仅显示 `?`，不影响流程；用到时再改。
 - bash `set -e` 下 `cond && cmd` 在 cond 为假时整行返回 1 会静默杀脚本（迁移门禁里已规避）。
 - 长文档分段写入，防单次写入截断。
+- `git log --numstat` 对非 ASCII 路径输出 C 风格八进制转义（`core.quotepath`），必须 `unquoteGitPath` 解码后再做目录归属判断，否则中文文件名 commit 误判入修复池。
+- 修复 commit 判定的产物目录必须含全部 8 个（`.ohos-scan/` `outputs/` `bug_demo/` `example_scan/` `ohos_graybox/` `signed-hap/` `fixed-hap/` `fix_verify/`），漏了会让 VOD-SCAN 的 HAP chore 提交混入修复池。
+- 登录接口是 `POST /api/auth/login`（body `{username,password}`，种 cookie）；别去找 `/api/login`。
