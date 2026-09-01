@@ -165,3 +165,12 @@ func (m *Mirror) LsTree(ctx context.Context, mng *Manager, branch, prefix string
 	}
 	return files, nil
 }
+
+// Diff 取 commit 的 message+diff 全文（预审输入；调用方控制截断）。
+func (m *Mirror) Diff(ctx context.Context, mng *Manager, sha string) (string, error) {
+	out, err := mng.run(ctx, "", "-C", m.Dir, "show", "--format=%s%n%an <%ae>%n%ad%n", sha)
+	if err != nil {
+		return "", err
+	}
+	return string(out), nil
+}

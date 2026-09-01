@@ -105,8 +105,8 @@ issue_families（问题族：cross_versions 由族内批次自动计算）+ upst
 **待实现**（按设计文档一期顺序）：
 1. ~~`internal/gitfetch` 同步器~~ ✅ 2026-08-31 完成（产物解析经 `Syncer.ParseBatch` 钩子待装配）
 2. ~~五类解析器~~ ✅ 2026-09-01 完成（`internal/parser`：whitebox/bugdemo/blackbox/graybox/testsuite + `store/ingest.go` 自然键 upsert，人工确认保留，产物变化打 needs_review；25 批次实测全过，见 memory 2026-09-01）
-3. `internal/aggregate` 修复组聚合（同作者+时间窗+标题/文件相似度，参数可配）
-4. `internal/precheck` opencode 预审（异步 job，输出 JSON links 预选四下拉）
+3. ~~`internal/aggregate` 修复组聚合~~ ✅ 2026-09-01 完成（同作者+72h 窗口+标题包含/编辑距离≥0.7 或文件 Jaccard≥0.5；增量归组 + `POST /api/admin/reaggregate` 重聚朴素组）
+4. ~~`internal/precheck` opencode 预审~~ ✅ 2026-09-01 完成（新组→异步 job，全局串行+同库 debounce，容错解析 JSON links 落 fix_links source=ai；`POST /api/fix-groups/{id}/precheck` 手动重试；opencode 登录态过期时降级 failed+admin 告警）
 5. ~~前端四标签页/详情页/漏斗（照原型实现）~~ ✅ 2026-08-31 完成（`web/` 全量重写为 hash 路由 SPA，11 页照原型，数据全走后端 API，Playwright 截图验证三角色）
 6. 测试集解析+测试验证、PR 管理、问题族
 

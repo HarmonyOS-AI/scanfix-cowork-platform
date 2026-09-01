@@ -52,7 +52,10 @@
   },
   "opencode": {
     "bin": "opencode",
-    "timeout": "10m"
+    "timeout": "10m",
+    "max_entries": 80,
+    "diff_kb": 24,
+    "debounce_minutes": 10
   },
   "aggregate": {
     "window_hours": 72,

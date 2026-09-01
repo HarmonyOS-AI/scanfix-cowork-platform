@@ -88,27 +88,29 @@ func (a *Aggregator) Assign(ctx context.Context, libraryID string, c store.FixCo
 	return best, nil
 }
 
-// AssignOrCreate 选组或建组并插入 commit（自然键 (batch_id,sha) 去重）。返回 (组ID, 是否新插入)。
-func (a *Aggregator) AssignOrCreate(ctx context.Context, libraryID, batchID string, c store.FixCommitInput) (string, bool, error) {
+// AssignOrCreate 选组或建组并插入 commit（自然键 (batch_id,sha) 去重）。
+// 返回 (组ID, 是否新插入, 是否新建了组)。新建组是触发 AI 预审的时机（设计 8.2）。
+func (a *Aggregator) AssignOrCreate(ctx context.Context, libraryID, batchID string, c store.FixCommitInput) (string, bool, bool, error) {
 	gid, err := a.Assign(ctx, libraryID, c)
 	if err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
+	newGroup := gid == ""
 	created, err := a.st.AddFixCommit(ctx, libraryID, batchID, gid, c)
 	if err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
 	if !created {
-		return "", false, nil
+		return "", false, false, nil
 	}
-	if gid == "" {
+	if newGroup {
 		// 新建的组：取回组 ID
 		gid, err = a.st.GroupIDOfCommit(ctx, batchID, c.SHA)
 		if err != nil {
-			return "", false, err
+			return "", false, false, err
 		}
 	}
-	return gid, true, nil
+	return gid, true, newGroup, nil
 }
 
 // Reaggregate 重聚库内「待确认且无关联」的朴素组（同步器早期一 commit 一组的产物）：

@@ -22,6 +22,7 @@ import (
 	"scanfix/internal/db"
 	"scanfix/internal/gitfetch"
 	"scanfix/internal/parser"
+	"scanfix/internal/precheck"
 	"scanfix/internal/store"
 	"scanfix/internal/tlscert"
 )
@@ -66,8 +67,15 @@ func main() {
 		JaccardThreshold: cfg.Aggregate.JaccardThreshold,
 		TitleRatio:       cfg.Aggregate.TitleRatio,
 	})
+	// AI 预审（设计 8.2）：新建组 → opencode 异步 job（全局串行 + 同库 debounce 合并）。
+	pc := precheck.New(st, gm, cfg.OpenCode.Bin, cfg.OpenCodeTimeout(),
+		cfg.OpenCode.MaxEntries, cfg.OpenCode.DiffKB,
+		time.Duration(cfg.OpenCode.DebounceMinutes)*time.Minute)
 	sy.AggregateCommit = func(ctx context.Context, lib store.Library, b store.ScanBatch, in store.FixCommitInput) (bool, error) {
-		_, created, err := agg.AssignOrCreate(ctx, lib.ID, b.ID, in)
+		gid, created, newGroup, err := agg.AssignOrCreate(ctx, lib.ID, b.ID, in)
+		if err == nil && created && newGroup {
+			pc.Enqueue(lib, b.ID, gid)
+		}
 		return created, err
 	}
 	sy.Start(ctx)
@@ -77,7 +85,7 @@ func main() {
 		slog.Error("内嵌前端失败", "err", err.Error())
 		os.Exit(1)
 	}
-	srv := api.NewServer(st, am, bk, sy, agg, webRoot, webui.OpenAPISpec)
+	srv := api.NewServer(st, am, bk, sy, agg, pc, webRoot, webui.OpenAPISpec)
 	httpSrv := &http.Server{Addr: cfg.Server.Addr, Handler: srv.Handler()}
 
 	// HTTPS：无域名 IP 直连场景，证书不存在则按本机 IP + 配置 IP 自动签发自签名证书。

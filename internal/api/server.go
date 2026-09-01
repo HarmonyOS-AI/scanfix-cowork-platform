@@ -12,6 +12,7 @@ import (
 	"scanfix/internal/auth"
 	"scanfix/internal/backup"
 	"scanfix/internal/gitfetch"
+	"scanfix/internal/precheck"
 	"scanfix/internal/store"
 )
 
@@ -22,14 +23,15 @@ type Server struct {
 	bk          *backup.Service
 	sync        *gitfetch.Syncer
 	agg         *aggregate.Aggregator
+	pc          *precheck.Prechecker
 	webFS       fs.FS
 	openapiSpec []byte
 }
 
 // NewServer 创建 API server。webRoot 是内嵌前端的子文件系统(根为 web/)；
 // openapiSpec 是内嵌的 OpenAPI 规范字节，供在线文档使用。sync 可为 nil（未启用同步）。
-func NewServer(st *store.Store, am *auth.Manager, bk *backup.Service, sync *gitfetch.Syncer, agg *aggregate.Aggregator, webRoot fs.FS, openapiSpec []byte) *Server {
-	return &Server{st: st, am: am, bk: bk, sync: sync, agg: agg, webFS: webRoot, openapiSpec: openapiSpec}
+func NewServer(st *store.Store, am *auth.Manager, bk *backup.Service, sync *gitfetch.Syncer, agg *aggregate.Aggregator, pc *precheck.Prechecker, webRoot fs.FS, openapiSpec []byte) *Server {
+	return &Server{st: st, am: am, bk: bk, sync: sync, agg: agg, pc: pc, webFS: webRoot, openapiSpec: openapiSpec}
 }
 
 // Handler 返回完整的 http.Handler。
@@ -81,6 +83,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/fix-groups/{id}", s.auth(s.getFixGroup, false))
 	mux.HandleFunc("PUT /api/fix-groups/{id}", s.auth(s.confirmFixGroup, false))
 	mux.HandleFunc("PUT /api/fix-groups/{id}/commits", s.auth(s.moveCommit, false))
+	mux.HandleFunc("POST /api/fix-groups/{id}/precheck", s.auth(s.retryPrecheck, false))
 	mux.HandleFunc("GET /api/libraries/{id}/link-candidates", s.auth(s.linkCandidates, false))
 
 	// 验证测试集

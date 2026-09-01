@@ -1,0 +1,374 @@
+// Package precheck AI 预审（设计 8.2）：新建修复组 → 异步 job 起 opencode CLI 子进程，
+// 输入 commit message+diff（截断）+ 该库未闭环条目清单（相关度初筛，上限可配），
+// 输出 JSON links 写 ai_precheck_result 并作四下拉预选（fix_links source=ai）。
+// 频控：全局串行 + 同库 debounce（窗口内多次组变化合并为一批处理）。
+// 失败/超时 → status=failed，开发手动全选（降级路径）。
+package precheck
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"os/exec"
+	"strings"
+	"sync"
+	"time"
+
+	"scanfix/internal/gitfetch"
+	"scanfix/internal/store"
+)
+
+// Result opencode 输出的预审结果。
+type Result struct {
+	Links         []store.AILink `json:"links"`
+	FixStatusHint string         `json:"fix_status_hint"`
+}
+
+// Prechecker 预审调度器。
+type Prechecker struct {
+	st         *store.Store
+	gm         *gitfetch.Manager
+	bin        string
+	timeout    time.Duration
+	maxEntries int // prompt 候选条目上限，默认 80
+	diffBytes  int // diff 截断（字节），默认 24KB
+	debounce   time.Duration
+
+	mu     sync.Mutex
+	queues map[string][]queuedGroup // libraryID → 待预审组（debounce 合并）
+	timers map[string]*time.Timer
+	libs   map[string]store.Library
+	sem    chan struct{} // 全局串行（容量 1）
+}
+
+type queuedGroup struct {
+	groupID string
+	batchID string
+}
+
+// New 创建预审器。debounce<=0 用默认 10 分钟。
+func New(st *store.Store, gm *gitfetch.Manager, bin string, timeout time.Duration, maxEntries, diffKB int, debounce time.Duration) *Prechecker {
+	if bin == "" {
+		bin = "opencode"
+	}
+	if timeout <= 0 {
+		timeout = 10 * time.Minute
+	}
+	if maxEntries <= 0 {
+		maxEntries = 80
+	}
+	if diffKB <= 0 {
+		diffKB = 24
+	}
+	if debounce <= 0 {
+		debounce = 10 * time.Minute
+	}
+	return &Prechecker{
+		st: st, gm: gm, bin: bin, timeout: timeout,
+		maxEntries: maxEntries, diffBytes: diffKB * 1024, debounce: debounce,
+		queues: map[string][]queuedGroup{}, timers: map[string]*time.Timer{},
+		libs: map[string]store.Library{}, sem: make(chan struct{}, 1),
+	}
+}
+
+// Enqueue 登记一个新修复组待预审（同库 debounce 窗口内合并）。
+func (p *Prechecker) Enqueue(lib store.Library, batchID, groupID string) {
+	if err := p.st.SetGroupPrecheckPending(context.Background(), groupID); err != nil {
+		slog.Error("预审标记 pending 失败", "group", groupID, "err", err.Error())
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.libs[lib.ID] = lib
+	p.queues[lib.ID] = append(p.queues[lib.ID], queuedGroup{groupID: groupID, batchID: batchID})
+	if t, ok := p.timers[lib.ID]; ok {
+		t.Stop()
+	}
+	p.timers[lib.ID] = time.AfterFunc(p.debounce, func() { p.fire(lib.ID) })
+	slog.Info("预审排队", "library", lib.Name, "group", groupID, "debounce", p.debounce)
+}
+
+// EnqueueNow 立即预审一组（手动重试，绕过 debounce；失败组降级后可人工触发）。
+func (p *Prechecker) EnqueueNow(lib store.Library, batchID, groupID string) {
+	if err := p.st.SetGroupPrecheckPending(context.Background(), groupID); err != nil {
+		slog.Error("预审标记 pending 失败", "group", groupID, "err", err.Error())
+	}
+	p.mu.Lock()
+	p.libs[lib.ID] = lib
+	p.mu.Unlock()
+	go func() {
+		p.sem <- struct{}{}
+		ctx, cancel := context.WithTimeout(context.Background(), p.timeout*2)
+		err := p.precheckGroup(ctx, lib, queuedGroup{groupID: groupID, batchID: batchID})
+		cancel()
+		<-p.sem
+		if err != nil {
+			slog.Error("预审失败", "library", lib.Name, "group", groupID, "err", err.Error())
+		}
+	}()
+}
+
+// fire debounce 到点：取出该库队列，全局串行逐组预审。
+func (p *Prechecker) fire(libraryID string) {
+	p.mu.Lock()
+	groups := p.queues[libraryID]
+	lib := p.libs[libraryID]
+	delete(p.queues, libraryID)
+	delete(p.timers, libraryID)
+	p.mu.Unlock()
+	if len(groups) == 0 {
+		return
+	}
+	go func() {
+		for _, g := range groups {
+			p.sem <- struct{}{}
+			ctx, cancel := context.WithTimeout(context.Background(), p.timeout*2)
+			err := p.precheckGroup(ctx, lib, g)
+			cancel()
+			<-p.sem
+			if err != nil {
+				slog.Error("预审失败", "library", lib.Name, "group", g.groupID, "err", err.Error())
+			}
+		}
+	}()
+}
+
+// precheckGroup 单组预审全流程：取 commit → 取 diff → 组 prompt → 调 opencode → 解析 → 落库。
+func (p *Prechecker) precheckGroup(ctx context.Context, lib store.Library, g queuedGroup) error {
+	grp, err := p.st.GetFixGroup(ctx, g.groupID)
+	if err != nil {
+		return err
+	}
+	if grp == nil {
+		return store.ErrGroupNotFound
+	}
+
+	// 组内 commit 的 diff（共享截断预算）
+	m, err := p.gm.Ensure(ctx, lib.Name, lib.PrivateRepoURL)
+	if err != nil {
+		return p.fail(ctx, g.groupID, fmt.Errorf("mirror: %w", err))
+	}
+	var diffs strings.Builder
+	for _, cm := range grp.Commits {
+		d, err := m.Diff(ctx, p.gm, cm.SHA)
+		if err != nil {
+			slog.Warn("取 diff 失败，跳过", "sha", cm.SHA, "err", err.Error())
+			continue
+		}
+		remain := p.diffBytes - diffs.Len()
+		if remain <= 0 {
+			diffs.WriteString("\n...（diff 过长已截断）\n")
+			break
+		}
+		if len(d) > remain {
+			d = d[:remain] + "\n...（单 commit diff 截断）\n"
+		}
+		diffs.WriteString("--- commit " + cm.SHA[:8] + "（分支 " + cm.BranchName + "）---\n" + d + "\n")
+	}
+
+	// 候选条目：相关度初筛 + 上限
+	cands, err := p.st.PrecheckCandidates(ctx, lib.ID)
+	if err != nil {
+		return p.fail(ctx, g.groupID, err)
+	}
+	cands = filterCandidates(cands, grp.Commits, p.maxEntries)
+
+	res, raw, err := p.run(ctx, buildPrompt(lib.Name, grp, diffs.String(), cands))
+	if err != nil {
+		return p.fail(ctx, g.groupID, err)
+	}
+
+	// key → id 解析
+	keyID := map[string]map[string]string{}
+	for _, c := range candsAll(ctx, p, lib.ID) {
+		if keyID[c.TargetType] == nil {
+			keyID[c.TargetType] = map[string]string{}
+		}
+		keyID[c.TargetType][c.Key] = c.ID
+	}
+	idOf := func(typ, key string) (string, bool) {
+		id, ok := keyID[typ][key]
+		return id, ok
+	}
+	unmatched, err := p.st.ReplaceAILinks(ctx, g.groupID, res.Links, idOf)
+	if err != nil {
+		return p.fail(ctx, g.groupID, err)
+	}
+	if len(unmatched) > 0 {
+		slog.Warn("预审关联 key 未匹配", "group", g.groupID, "unmatched", unmatched)
+	}
+	if err := p.st.SetGroupPrecheck(ctx, g.groupID, "done", map[string]any{
+		"result": res, "unmatched": unmatched, "raw": raw,
+	}); err != nil {
+		return err
+	}
+	slog.Info("预审完成", "library", lib.Name, "group", g.groupID, "links", len(res.Links))
+	return nil
+}
+
+func (p *Prechecker) fail(ctx context.Context, groupID string, err error) error {
+	_ = p.st.SetGroupPrecheck(ctx, groupID, "failed", map[string]any{"error": err.Error()})
+	return err
+}
+
+// run 调 opencode 并容错解析输出 JSON。
+func (p *Prechecker) run(ctx context.Context, prompt string) (*Result, string, error) {
+	ctx, cancel := context.WithTimeout(ctx, p.timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, p.bin, "run", prompt)
+	out, err := cmd.CombinedOutput()
+	raw := string(out)
+	if err != nil {
+		return nil, raw, fmt.Errorf("opencode 执行失败: %w", err)
+	}
+	res, err := parseOutput(raw)
+	if err != nil {
+		return nil, raw, err
+	}
+	return res, raw, nil
+}
+
+// parseOutput 容错解析：剥 ```json 代码块、截取首个完整 JSON 对象。
+func parseOutput(raw string) (*Result, error) {
+	s := raw
+	if i := strings.Index(s, "```json"); i >= 0 {
+		s = s[i+7:]
+		if j := strings.Index(s, "```"); j >= 0 {
+			s = s[:j]
+		}
+	} else if i := strings.Index(s, "```"); i >= 0 {
+		s = s[i+3:]
+		if j := strings.Index(s, "```"); j >= 0 {
+			s = s[:j]
+		}
+	}
+	// 截取首个完整 JSON 对象（括号配平）
+	start := strings.IndexByte(s, '{')
+	if start < 0 {
+		return nil, fmt.Errorf("输出中无 JSON 对象")
+	}
+	depth := 0
+	end := -1
+	inStr := false
+	esc := false
+	for i := start; i < len(s); i++ {
+		c := s[i]
+		if esc {
+			esc = false
+			continue
+		}
+		if c == '\\' && inStr {
+			esc = true
+			continue
+		}
+		if c == '"' {
+			inStr = !inStr
+			continue
+		}
+		if inStr {
+			continue
+		}
+		if c == '{' {
+			depth++
+		} else if c == '}' {
+			depth--
+			if depth == 0 {
+				end = i + 1
+				break
+			}
+		}
+	}
+	if end < 0 {
+		return nil, fmt.Errorf("JSON 对象未闭合")
+	}
+	var res Result
+	if err := json.Unmarshal([]byte(s[start:end]), &res); err != nil {
+		return nil, fmt.Errorf("JSON 解析失败: %w", err)
+	}
+	return &res, nil
+}
+
+// filterCandidates 相关度初筛：commit 改动文件与条目 hint 的文本重叠打分，取前 n。
+func filterCandidates(cands []store.PrecheckCandidate, commits []store.FixCommit, n int) []store.PrecheckCandidate {
+	if len(cands) <= n {
+		return cands
+	}
+	type scored struct {
+		c     store.PrecheckCandidate
+		score int
+		idx   int
+	}
+	files := []string{}
+	for _, cm := range commits {
+		files = append(files, cm.Files...)
+	}
+	ss := make([]scored, len(cands))
+	for i, c := range cands {
+		sc := 0
+		for _, f := range files {
+			if c.Hint != "" && strings.Contains(f, hintBase(c.Hint)) {
+				sc += 2
+			}
+			if c.Title != "" && strings.Contains(strings.ToLower(f), strings.ToLower(firstWord(c.Title))) {
+				sc++
+			}
+		}
+		ss[i] = scored{c: c, score: sc, idx: i}
+	}
+	// 稳定排序：分高优先，同分保持原序
+	for i := 0; i < len(ss)-1; i++ {
+		for j := i + 1; j < len(ss); j++ {
+			if ss[j].score > ss[i].score {
+				ss[i], ss[j] = ss[j], ss[i]
+			}
+		}
+	}
+	out := make([]store.PrecheckCandidate, n)
+	for i := 0; i < n; i++ {
+		out[i] = ss[i].c
+	}
+	return out
+}
+
+func hintBase(hint string) string {
+	if i := strings.LastIndexByte(hint, ':'); i > 0 {
+		return hint[:i]
+	}
+	return hint
+}
+
+func firstWord(s string) string {
+	if i := strings.IndexByte(s, ' '); i > 0 {
+		return s[:i]
+	}
+	if len([]rune(s)) > 8 {
+		return string([]rune(s)[:8])
+	}
+	return s
+}
+
+// candsAll 全量候选（key→id 解析用；条目多时只查 id/key 两列也行，这里复用清单）。
+func candsAll(ctx context.Context, p *Prechecker, libraryID string) []store.PrecheckCandidate {
+	c, err := p.st.PrecheckCandidates(ctx, libraryID)
+	if err != nil {
+		return nil
+	}
+	return c
+}
+
+// buildPrompt 组预审 prompt（规模受控：候选 ≤ maxEntries，diff 已截断）。
+func buildPrompt(libName string, grp *store.FixGroup, diffs string, cands []store.PrecheckCandidate) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "你是代码修复关联分析助手。鸿蒙化三方库 %s 的一个修复组包含以下 commit，请分析它们与扫描发现的条目（白盒问题/白盒Demo/黑盒用例/灰盒用例）的关联。\n\n", libName)
+	b.WriteString("【修复组 commit 及 diff】\n")
+	b.WriteString(diffs)
+	b.WriteString("\n【候选条目清单】（target_type/key/标题/位置提示）\n")
+	for _, c := range cands {
+		fmt.Fprintf(&b, "- %s | %s | %s | %s\n", c.TargetType, c.Key, c.Title, c.Hint)
+	}
+	b.WriteString(`
+【要求】只输出一个 JSON 对象（不要输出其他文字）：
+{"links":[{"target_type":"whitebox_finding|whitebox_demo|blackbox_case|graybox_case","target_key":"<候选清单中的 key>","confidence":0.0-1.0,"reason":"一句话理由"}],"fix_status_hint":"修复中|修复完成"}
+只关联有实际代码改动的条目，宁缺毋滥；target_key 必须来自候选清单。`)
+	return b.String()
+}

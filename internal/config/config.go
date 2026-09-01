@@ -42,8 +42,11 @@ type Sync struct {
 
 // OpenCode AI 预审后端（服务器需装 opencode CLI 并保持登录）。
 type OpenCode struct {
-	Bin     string `json:"bin"`     // 可执行路径，默认 opencode
-	Timeout string `json:"timeout"` // 单次预审超时，默认 10m
+	Bin             string `json:"bin"`              // 可执行路径，默认 opencode
+	Timeout         string `json:"timeout"`          // 单次预审超时，默认 10m
+	MaxEntries      int    `json:"max_entries"`      // prompt 候选条目上限，默认 80
+	DiffKB          int    `json:"diff_kb"`          // diff 截断 KB，默认 24
+	DebounceMinutes int    `json:"debounce_minutes"` // 同库预审合并窗口（分钟），默认 10
 }
 
 // Aggregate 修复组聚合参数（设计 8.1）。
@@ -191,6 +194,15 @@ func (c *Config) normalizeAndValidate() error {
 	}
 	if c.OpenCode.Timeout == "" {
 		c.OpenCode.Timeout = "10m"
+	}
+	if c.OpenCode.MaxEntries <= 0 {
+		c.OpenCode.MaxEntries = 80
+	}
+	if c.OpenCode.DiffKB <= 0 {
+		c.OpenCode.DiffKB = 24
+	}
+	if c.OpenCode.DebounceMinutes <= 0 {
+		c.OpenCode.DebounceMinutes = 10
 	}
 	if c.Aggregate.WindowHours <= 0 {
 		c.Aggregate.WindowHours = 72

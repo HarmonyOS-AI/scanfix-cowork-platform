@@ -128,3 +128,37 @@ func (s *Server) linkCandidates(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, out)
 }
+
+// retryPrecheck POST /api/fix-groups/{id}/precheck（dev/admin）：手动重试 AI 预审（绕过 debounce 立即执行）。
+func (s *Server) retryPrecheck(w http.ResponseWriter, r *http.Request) {
+	id := auth.FromContext(r.Context())
+	if !id.CanConfirmAsDev() {
+		writeErr(w, 403, "需要开发角色")
+		return
+	}
+	if s.pc == nil {
+		writeErr(w, 503, "预审器未启用")
+		return
+	}
+	g, err := s.st.GetFixGroup(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if g == nil {
+		writeErr(w, 404, "修复组不存在")
+		return
+	}
+	lib, err := s.st.GetLibrary(r.Context(), g.LibraryID)
+	if err != nil || lib == nil {
+		writeErr(w, 500, "库不存在")
+		return
+	}
+	batchID := ""
+	if len(g.Commits) > 0 {
+		batchID = g.Commits[0].BatchID
+	}
+	s.pc.EnqueueNow(*lib, batchID, g.ID)
+	s.st.Audit(r.Context(), id.Username, "precheck", "fix_group", g.ID, nil)
+	writeJSON(w, 202, map[string]string{"status": "started"})
+}

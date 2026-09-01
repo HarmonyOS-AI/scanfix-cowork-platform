@@ -270,3 +270,8 @@ paths:
       summary: 重聚修复组（admin；解散「待确认且无关联无确认」朴素组按聚合规则重组）
       responses:
         '200': { description: 每库 解散/新建/移动 统计 }
+  /api/fix-groups/{id}/precheck:
+    post:
+      summary: 手动重试 AI 预审（dev/admin；绕过 debounce 立即执行，202 已受理）
+      responses:
+        '202': { description: 已开始 }
