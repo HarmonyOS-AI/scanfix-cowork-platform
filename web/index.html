@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>scanfix — VOD-SCAN 扫描修复协作平台</title>
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<!-- 登录页（原型风格居中卡片） -->
+<div class="login-wrap" id="loginBox">
+  <div class="login-card">
+    <h1>scan<span>fix</span></h1>
+    <p class="sub">VOD-SCAN 扫描修复协作平台</p>
+    <form onsubmit="return login(event)">
+      <input type="text" id="username" placeholder="用户名" autocomplete="username">
+      <input type="password" id="password" placeholder="密码" autocomplete="current-password">
+      <button type="submit">登录</button>
+      <p class="err" id="loginErr"></p>
+    </form>
+  </div>
+</div>
+
+<!-- 主界面：左侧深色导航 + 顶栏 + 内容区（布局照原型） -->
+<div class="layout hidden" id="main">
+  <aside class="side">
+    <div class="logo">scan<span>fix</span></div>
+    <div class="nav-group">协作</div>
+    <div class="nav-item" data-nav="dash" onclick="go('#/dash')">工作台</div>
+    <div class="nav-item" data-nav="fixgroups" onclick="go('#/fixgroups')">修复组 <span class="tag t-warn hidden" id="navFgBadge" style="font-size:10px"></span></div>
+    <div class="nav-item" data-nav="testsuites" onclick="go('#/testsuites')">验证测试集</div>
+    <div class="nav-item" data-nav="prs" onclick="go('#/prs')">原库 PR</div>
+    <div class="nav-item" data-nav="stats" onclick="go('#/stats')">数据统计</div>
+    <div class="nav-group hidden" id="navAdminGroup">管理</div>
+    <div class="nav-item hidden" id="navAdmin" data-nav="admin" onclick="go('#/admin')">库与批次 · 同步</div>
+  </aside>
+  <div class="main">
+    <div class="topbar">
+      <div class="crumb" id="crumb"><b>工作台</b></div>
+      <div class="spacer"></div>
+      <span style="font-size:13px;color:var(--sub)" id="whoami"></span>
+      <div class="avatar" id="avatar"></div>
+      <button class="btn btn-sm" onclick="logout()">退出</button>
+    </div>
+    <div class="content" id="content"></div>
+  </div>
+</div>
+
+<!-- 通用弹窗容器（确认弹窗/表单弹窗均由 JS 注入内容，结构照原型 confirmMask） -->
+<div class="mask" id="mask" onclick="if(event.target===this)closeModal()">
+  <div class="modal" id="modalBox"></div>
+</div>
+
+<script src="js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,92 @@
+// 用例三表（demo/blackbox/graybox）API：列表、详情、双角色确认、转问题/关联问题。
+package api
+
+import (
+	"database/sql"
+	"net/http"
+
+	"scanfix/internal/auth"
+)
+
+// listCases 批次内用例列表：GET /api/batches/{id}/cases?tab=demo|blackbox|graybox
+func (s *Server) listCases(w http.ResponseWriter, r *http.Request) {
+	typ := r.URL.Query().Get("tab")
+	out, err := s.st.ListCases(r.Context(), r.PathValue("id"), typ)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, 200, out)
+}
+
+// getCase 用例详情：GET /api/cases/{type}/{id}
+func (s *Server) getCase(w http.ResponseWriter, r *http.Request) {
+	c, err := s.st.GetCase(r.Context(), r.PathValue("type"), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if c == nil {
+		writeErr(w, 404, "用例不存在")
+		return
+	}
+	writeJSON(w, 200, c)
+}
+
+// caseConfirm 统一用例确认：PUT /api/cases/{type}/{id}/dev-confirm|test-confirm（role 由路径决定）。
+func (s *Server) caseConfirm(role string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id := auth.FromContext(r.Context())
+		if role == "dev" && !id.CanConfirmAsDev() {
+			writeErr(w, 403, "需要开发角色")
+			return
+		}
+		if role == "test" && !id.CanConfirmAsTest() {
+			writeErr(w, 403, "需要测试角色")
+			return
+		}
+		var in struct {
+			Result string `json:"result"`
+			Note   string `json:"note"`
+		}
+		if err := decode(r, &in); err != nil {
+			writeErr(w, 400, "请求体格式错误")
+			return
+		}
+		ok, err := s.st.CaseConfirm(r.Context(), r.PathValue("type"), r.PathValue("id"), role, in.Result, in.Note, id.Username)
+		if err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		if !ok {
+			writeErr(w, 404, "用例不存在")
+			return
+		}
+		s.st.Audit(r.Context(), id.Username, role+"_confirm", "case_"+r.PathValue("type"), r.PathValue("id"), in)
+		writeJSON(w, 200, map[string]string{"status": "ok"})
+	}
+}
+
+// caseToIssue 用例转问题/关联问题：POST /api/cases/{type}/{id}/to-issue（三角色均可）。
+// body 带 finding_id=关联既有问题；不带=转出 case_found 新问题。
+func (s *Server) caseToIssue(w http.ResponseWriter, r *http.Request) {
+	id := auth.FromContext(r.Context())
+	var in struct {
+		FindingID string `json:"finding_id"`
+	}
+	if err := decode(r, &in); err != nil {
+		writeErr(w, 400, "请求体格式错误")
+		return
+	}
+	fid, err := s.st.CaseToIssue(r.Context(), r.PathValue("type"), r.PathValue("id"), in.FindingID, id.Username)
+	if err == sql.ErrNoRows {
+		writeErr(w, 404, "用例不存在")
+		return
+	}
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	s.st.Audit(r.Context(), id.Username, "to_issue", "case_"+r.PathValue("type"), r.PathValue("id"), in)
+	writeJSON(w, 200, map[string]string{"finding_id": fid})
+}

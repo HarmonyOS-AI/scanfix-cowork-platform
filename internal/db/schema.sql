@@ -1,0 +1,327 @@
+-- scanfix 数据库权威 DDL（全新库直接建成最新结构；存量库变更走 migrations.go 追加迁移）。
+-- 约定：主键 TEXT UUID(v4)；时间列 Unix 秒；软删 deleted_at；唯一性用部分唯一索引；
+-- updated_at 由触发器维护（守卫防递归）。
+
+-- 库（原始仓 A + 备份私仓 B）
+CREATE TABLE IF NOT EXISTS libraries (
+  id                TEXT PRIMARY KEY,
+  name              TEXT NOT NULL,
+  private_repo_url  TEXT NOT NULL,           -- 备份仓 B（example-scan 组织私仓）
+  upstream_repo_url TEXT NOT NULL,           -- 原始仓 A
+  project_type      TEXT CHECK (project_type IN ('flutter','rn','sdk')),
+  dev_owner         TEXT,
+  test_owner        TEXT,
+  created_by        TEXT,
+  created_at        INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  updated_at        INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  deleted_at        INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_libraries_private ON libraries(private_repo_url) WHERE deleted_at IS NULL;
+
+-- 扫描批次（= 库 × 私仓扫描分支；框架版本/批次日期由 admin 登记时人工标注，不做分支名解析）
+CREATE TABLE IF NOT EXISTS scan_batches (
+  id                TEXT PRIMARY KEY,
+  library_id        TEXT NOT NULL REFERENCES libraries(id),
+  branch_name       TEXT NOT NULL,
+  framework_version TEXT,                    -- 如 0.72 / 0.77 / 0.82
+  batch_date        TEXT,                    -- 如 0824
+  base_branch       TEXT,                    -- 对应原仓 A 的基础分支（可选）
+  head_sha          TEXT,
+  baseline_sha      TEXT,                    -- 产物基线：.ohos-scan 最后一次变更的 commit
+  last_commit_at    INTEGER,
+  last_synced_at    INTEGER,
+  sync_status       TEXT CHECK (sync_status IS NULL OR sync_status IN ('pending','syncing','ok','failed')),
+  sync_error        TEXT,
+  created_by        TEXT,
+  created_at        INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  updated_at        INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  deleted_at        INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_batches_branch ON scan_batches(library_id, branch_name) WHERE deleted_at IS NULL;
+
+-- 问题族（跨批次/跨版本共性问题）
+CREATE TABLE IF NOT EXISTS issue_families (
+  id               TEXT PRIMARY KEY,
+  library_id       TEXT NOT NULL REFERENCES libraries(id),
+  title            TEXT NOT NULL,
+  is_cross_version INTEGER NOT NULL DEFAULT 0,
+  cross_versions   TEXT,                     -- JSON 数组，如 ["0.72","0.77"]
+  note             TEXT,
+  created_by       TEXT,
+  created_at       INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  updated_at       INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  deleted_at       INTEGER
+);
+
+-- 白盒问题（解析自 review 优先、crash/malfunction 兜底）
+CREATE TABLE IF NOT EXISTS whitebox_findings (
+  id                 TEXT PRIMARY KEY,
+  batch_id           TEXT NOT NULL REFERENCES scan_batches(id),
+  finding_key        TEXT NOT NULL,          -- 如 C03-M01-P01-005
+  title              TEXT NOT NULL,
+  problem_type       TEXT CHECK (problem_type IN ('crash','malfunction','case_found')),
+  checklist_category TEXT,
+  file               TEXT,
+  line               INTEGER,
+  symbol             TEXT,
+  description        TEXT,
+  raw                TEXT,                   -- Finding JSON 快照
+  family_id          TEXT REFERENCES issue_families(id),
+  needs_review       INTEGER NOT NULL DEFAULT 0,  -- 产物更新但人工确认已存在时置 1
+  -- 开发确认列
+  dev_verdict        TEXT CHECK (dev_verdict IS NULL OR dev_verdict IN ('是问题','非问题','待确认')),
+  dev_problem_type   TEXT,
+  dev_severity       TEXT,
+  dev_note           TEXT,
+  dev_confirmed_by   TEXT,
+  dev_confirmed_at   INTEGER,
+  -- 测试确认列
+  test_verdict       TEXT CHECK (test_verdict IS NULL OR test_verdict IN ('是问题','非问题','待确认')),
+  test_note          TEXT,
+  test_confirmed_by  TEXT,
+  test_confirmed_at  INTEGER,
+  created_at         INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  updated_at         INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  deleted_at         INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_wb_findings ON whitebox_findings(batch_id, finding_key) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS ix_wb_findings_family ON whitebox_findings(family_id) WHERE deleted_at IS NULL;
+
+-- 白盒 Bug Demo（BUG-DEMO-{key}）
+CREATE TABLE IF NOT EXISTS whitebox_demos (
+  id             TEXT PRIMARY KEY,
+  batch_id       TEXT NOT NULL REFERENCES scan_batches(id),
+  case_key       TEXT NOT NULL,              -- 如 BUG-DEMO-0001
+  finding_id     TEXT REFERENCES whitebox_findings(id),
+  title          TEXT,
+  compile_status TEXT,                       -- success/failed
+  hap_path       TEXT,
+  raw            TEXT,
+  related_finding_id TEXT REFERENCES whitebox_findings(id),
+  derived_finding_id TEXT REFERENCES whitebox_findings(id),
+  dev_result     TEXT CHECK (dev_result IS NULL OR dev_result IN ('通过','不通过','待测试')),
+  dev_note       TEXT,
+  dev_by         TEXT,
+  dev_at         INTEGER,
+  test_result    TEXT CHECK (test_result IS NULL OR test_result IN ('通过','不通过','待测试')),
+  test_note      TEXT,
+  test_by        TEXT,
+  test_at        INTEGER,
+  created_at     INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  updated_at     INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  deleted_at     INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_wb_demos ON whitebox_demos(batch_id, case_key) WHERE deleted_at IS NULL;
+
+-- 黑盒用例（F-01-01）
+CREATE TABLE IF NOT EXISTS blackbox_cases (
+  id                  TEXT PRIMARY KEY,
+  batch_id            TEXT NOT NULL REFERENCES scan_batches(id),
+  case_key            TEXT NOT NULL,
+  module_code         TEXT,                  -- F-01
+  module_name         TEXT,
+  title               TEXT NOT NULL,
+  level               TEXT,                  -- L0/L1
+  assertion_strength  TEXT,
+  test_steps          TEXT,                  -- JSON
+  expected_result     TEXT,
+  demo_compile_status TEXT,
+  raw                 TEXT,
+  related_finding_id  TEXT REFERENCES whitebox_findings(id),  -- 测试不通过时关联既有问题
+  derived_finding_id  TEXT REFERENCES whitebox_findings(id),  -- 转出的新问题（case_found）
+  dev_result          TEXT CHECK (dev_result IS NULL OR dev_result IN ('通过','不通过','待测试')),
+  dev_note            TEXT,
+  dev_by              TEXT,
+  dev_at              INTEGER,
+  test_result         TEXT CHECK (test_result IS NULL OR test_result IN ('通过','不通过','待测试')),
+  test_note           TEXT,
+  test_by             TEXT,
+  test_at             INTEGER,
+  created_at          INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  updated_at          INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  deleted_at          INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_bb_cases ON blackbox_cases(batch_id, case_key) WHERE deleted_at IS NULL;
+
+-- 灰盒用例（GB-C01-001）
+CREATE TABLE IF NOT EXISTS graybox_cases (
+  id          TEXT PRIMARY KEY,
+  batch_id    TEXT NOT NULL REFERENCES scan_batches(id),
+  case_key    TEXT NOT NULL,
+  class_code  TEXT,                          -- C01
+  title       TEXT,
+  raw         TEXT,
+  related_finding_id TEXT REFERENCES whitebox_findings(id),
+  derived_finding_id TEXT REFERENCES whitebox_findings(id),
+  dev_result  TEXT CHECK (dev_result IS NULL OR dev_result IN ('通过','不通过','待测试')),
+  dev_note    TEXT,
+  dev_by      TEXT,
+  dev_at      INTEGER,
+  test_result TEXT CHECK (test_result IS NULL OR test_result IN ('通过','不通过','待测试')),
+  test_note   TEXT,
+  test_by     TEXT,
+  test_at     INTEGER,
+  created_at  INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  updated_at  INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  deleted_at  INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_gb_cases ON graybox_cases(batch_id, case_key) WHERE deleted_at IS NULL;
+
+-- 修复组（跨批次/跨版本 commit 自动聚合）
+CREATE TABLE IF NOT EXISTS fix_groups (
+  id                 TEXT PRIMARY KEY,
+  library_id         TEXT NOT NULL REFERENCES libraries(id),
+  title              TEXT NOT NULL,
+  status             TEXT CHECK (status IN ('待确认','修复中','修复完成')),
+  dev_confirmed_by   TEXT,
+  dev_confirmed_at   INTEGER,
+  ai_precheck_status TEXT CHECK (ai_precheck_status IS NULL OR ai_precheck_status IN ('pending','done','failed')),
+  ai_precheck_result TEXT,                   -- JSON
+  ai_precheck_at     INTEGER,
+  created_at         INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  updated_at         INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  deleted_at         INTEGER
+);
+
+-- 修复 commit（批次分支上产物基线之后的新提交，排除 VOD-SCAN chore）
+CREATE TABLE IF NOT EXISTS fix_commits (
+  id             TEXT PRIMARY KEY,
+  fix_group_id   TEXT NOT NULL REFERENCES fix_groups(id),
+  batch_id       TEXT NOT NULL REFERENCES scan_batches(id),
+  sha            TEXT NOT NULL,
+  author_name    TEXT,
+  author_email   TEXT,
+  message        TEXT,
+  committed_at   INTEGER,
+  files_changed  TEXT,                       -- JSON 数组
+  diff_stat      TEXT,
+  created_at     INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  updated_at     INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  deleted_at     INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_fix_commits ON fix_commits(batch_id, sha) WHERE deleted_at IS NULL;
+
+-- 关联（修复组/commit ↔ 四类条目）
+CREATE TABLE IF NOT EXISTS fix_links (
+  id          TEXT PRIMARY KEY,
+  owner_type  TEXT NOT NULL CHECK (owner_type IN ('group','commit')),
+  owner_id    TEXT NOT NULL,
+  target_type TEXT NOT NULL CHECK (target_type IN ('whitebox_finding','whitebox_demo','blackbox_case','graybox_case')),
+  target_id   TEXT NOT NULL,
+  source      TEXT CHECK (source IN ('ai','dev')),
+  confidence  REAL,
+  created_at  INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+);
+CREATE INDEX IF NOT EXISTS ix_fix_links_owner ON fix_links(owner_type, owner_id);
+CREATE INDEX IF NOT EXISTS ix_fix_links_target ON fix_links(target_type, target_id);
+
+-- 验证测试集（解析自分支 fix_verify/test-cases.json）
+CREATE TABLE IF NOT EXISTS test_suites (
+  id         TEXT PRIMARY KEY,
+  batch_id   TEXT NOT NULL REFERENCES scan_batches(id),
+  path       TEXT NOT NULL,
+  commit_sha TEXT,
+  parsed_at  INTEGER,
+  created_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  updated_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  deleted_at INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_test_suites ON test_suites(batch_id, path) WHERE deleted_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS test_suite_cases (
+  id          TEXT PRIMARY KEY,
+  suite_id    TEXT NOT NULL REFERENCES test_suites(id),
+  case_key    TEXT NOT NULL,                 -- 如 FX-001
+  title       TEXT,
+  related     TEXT,                          -- JSON：开发声明的关联问题/用例 key
+  raw         TEXT,
+  dev_result  TEXT CHECK (dev_result IS NULL OR dev_result IN ('通过','不通过','待测试')),
+  dev_note    TEXT,
+  dev_by      TEXT,
+  dev_at      INTEGER,
+  test_result TEXT CHECK (test_result IS NULL OR test_result IN ('通过','不通过','待测试')),
+  test_note   TEXT,
+  test_by     TEXT,
+  test_at     INTEGER,
+  created_at  INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  updated_at  INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  deleted_at  INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_ts_cases ON test_suite_cases(suite_id, case_key) WHERE deleted_at IS NULL;
+
+-- 原库 PR（人工录入）
+CREATE TABLE IF NOT EXISTS upstream_prs (
+  id                    TEXT PRIMARY KEY,
+  library_id            TEXT NOT NULL REFERENCES libraries(id),
+  fix_group_id          TEXT REFERENCES fix_groups(id),
+  pr_url                TEXT NOT NULL,
+  pr_title              TEXT,
+  target_branch         TEXT,
+  status                TEXT CHECK (status IN ('评审中','已合入','被拒','已关闭')),
+  submitted_by          TEXT,
+  submitted_at          INTEGER,
+  updated_by            TEXT,
+  upstream_test_result  TEXT CHECK (upstream_test_result IS NULL OR upstream_test_result IN ('通过','不通过','待定','无结果')),
+  upstream_test_note    TEXT,
+  upstream_test_at      INTEGER,
+  created_at            INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  updated_at            INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  deleted_at            INTEGER
+);
+CREATE INDEX IF NOT EXISTS ix_upstream_prs_lib ON upstream_prs(library_id) WHERE deleted_at IS NULL;
+
+-- 审计日志（失败不影响主流程；统计归因不依赖本表）
+CREATE TABLE IF NOT EXISTS audit_log (
+  id          TEXT PRIMARY KEY,
+  username    TEXT,
+  action      TEXT,
+  entity_type TEXT,
+  entity_id   TEXT,
+  detail      TEXT,
+  created_at  INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+);
+CREATE INDEX IF NOT EXISTS ix_audit_created ON audit_log(created_at);
+
+-- 迁移台账（runMigrations 使用）
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  id         TEXT PRIMARY KEY,
+  applied_at INTEGER NOT NULL
+);
+
+-- updated_at 触发器（守卫防递归）
+CREATE TRIGGER IF NOT EXISTS trg_libraries_updated AFTER UPDATE ON libraries
+  FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
+  BEGIN UPDATE libraries SET updated_at = strftime('%s','now') WHERE id = NEW.id; END;
+CREATE TRIGGER IF NOT EXISTS trg_scan_batches_updated AFTER UPDATE ON scan_batches
+  FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
+  BEGIN UPDATE scan_batches SET updated_at = strftime('%s','now') WHERE id = NEW.id; END;
+CREATE TRIGGER IF NOT EXISTS trg_wb_findings_updated AFTER UPDATE ON whitebox_findings
+  FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
+  BEGIN UPDATE whitebox_findings SET updated_at = strftime('%s','now') WHERE id = NEW.id; END;
+CREATE TRIGGER IF NOT EXISTS trg_wb_demos_updated AFTER UPDATE ON whitebox_demos
+  FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
+  BEGIN UPDATE whitebox_demos SET updated_at = strftime('%s','now') WHERE id = NEW.id; END;
+CREATE TRIGGER IF NOT EXISTS trg_bb_cases_updated AFTER UPDATE ON blackbox_cases
+  FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
+  BEGIN UPDATE blackbox_cases SET updated_at = strftime('%s','now') WHERE id = NEW.id; END;
+CREATE TRIGGER IF NOT EXISTS trg_gb_cases_updated AFTER UPDATE ON graybox_cases
+  FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
+  BEGIN UPDATE graybox_cases SET updated_at = strftime('%s','now') WHERE id = NEW.id; END;
+CREATE TRIGGER IF NOT EXISTS trg_issue_families_updated AFTER UPDATE ON issue_families
+  FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
+  BEGIN UPDATE issue_families SET updated_at = strftime('%s','now') WHERE id = NEW.id; END;
+CREATE TRIGGER IF NOT EXISTS trg_fix_groups_updated AFTER UPDATE ON fix_groups
+  FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
+  BEGIN UPDATE fix_groups SET updated_at = strftime('%s','now') WHERE id = NEW.id; END;
+CREATE TRIGGER IF NOT EXISTS trg_fix_commits_updated AFTER UPDATE ON fix_commits
+  FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
+  BEGIN UPDATE fix_commits SET updated_at = strftime('%s','now') WHERE id = NEW.id; END;
+CREATE TRIGGER IF NOT EXISTS trg_test_suites_updated AFTER UPDATE ON test_suites
+  FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
+  BEGIN UPDATE test_suites SET updated_at = strftime('%s','now') WHERE id = NEW.id; END;
+CREATE TRIGGER IF NOT EXISTS trg_ts_cases_updated AFTER UPDATE ON test_suite_cases
+  FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
+  BEGIN UPDATE test_suite_cases SET updated_at = strftime('%s','now') WHERE id = NEW.id; END;
+CREATE TRIGGER IF NOT EXISTS trg_upstream_prs_updated AFTER UPDATE ON upstream_prs
+  FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
+  BEGIN UPDATE upstream_prs SET updated_at = strftime('%s','now') WHERE id = NEW.id; END;

@@ -1,0 +1,332 @@
+# scanfix 平台设计文档
+
+> VOD-SCAN 扫描修复协作平台。项目名 `scanfix`，仓库名 `scanfix-platform`。
+> 技术底座复用 sister-platform（Go + SQLite 单二进制 + go:embed 前端 + 阿里云单文件部署）。
+
+## 1. 背景与目标
+
+VOD-SCAN 对 flutter / RN / 原生 SDK 三方库的鸿蒙化原始仓 A 的备份仓 B 进行问题扫描与测试用例生成，产出四类结果：**白盒问题、白盒 Bug Demo、黑盒用例、灰盒用例**。扫描基于某个框架版本分支（如 0.72），产物推送到私仓（gitcode.com/example-scan 组织）的扫描分支（命名如 `br_rnoh0.72_0824` = 框架版本 + 批次日期）。
+
+当前痛点：产物确认（是否是问题 / 用例是否通过）、修复跟踪（commit 关联）、验证闭环（测试集 → PR → 原库测试结果）全靠线下沟通，无可视化、无状态沉淀。
+
+scanfix 平台目标：
+
+1. **拉取展示**：定时拉取私仓扫描分支，解析 `.ohos-scan/` 产物，网页展示每个库每个扫描批次的四类结果（四个标签页）。
+2. **双角色确认**：开发 / 测试两个角色**分列**确认（白盒问题：是否是问题 + 类型 + 等级 + 说明；用例：通过 / 不通过），纵览只看两列最终结果。
+3. **修复闭环**：拉取开发推送到扫描分支的修复 commit，AI 预审 + 人工校正 commit 与问题 / 用例的关联，跨版本分支自动聚合为修复组，跟踪修复状态。
+4. **验证闭环**：解析开发提交的结构化验证测试集，测试逐条点验证结果；跟踪提交到原仓 A 的 PR 状态与原库测试结果，直至全链路闭环。
+
+## 2. 需求全景（业务流程总览）
+
+VOD-SCAN 是对 Flutter / React Native / 原生 SDK 三方库已鸿蒙化的原始仓 A 进行问题扫描和生成测试用例的工具，业务上分为四条线：白盒问题扫描、白盒 Bug Demo、黑盒用例、灰盒用例。原始仓 A 的备份仓 B 作为扫描输入源（VOD-SCAN 的 `repos/` 目录），四类产物全部生成在 B 的 `.ohos-scan/` 目录下。扫描基于某个框架版本分支进行（当前以 RN 0.72 为主，未来扩展 0.77/0.82），扫描完成后将 B 推送到私仓（gitcode.com/example-scan 组织）的扫描分支——分支名在基础分支上追加批次日期（如 `0.72_0824`），目前由人工通过脚本推送。scanfix 平台要做的，就是围绕这些已推送的扫描分支，把后续的**展示 → 确认 → 修复 → 验证 → 合入**整条协作链搬到线上，完整流程如下：
+
+**① 拉取与展示。** 平台把已推送的扫描分支拉取下来（定时 `git fetch` 私仓 mirror + 解析 `.ohos-scan/` 产物），在网页上展示每个库每个扫描分支的扫描与用例情况：白盒问题、白盒 Demo、黑盒用例、灰盒用例各一个标签页——「一个库的一个扫描分支」即一个协作单元（批次）。
+
+**② 双角色分列确认。** 开发和测试人员对每条问题/用例进行确认，且**两种角色分开填**，不是一个人填完即结束：白盒问题上，开发确认「是否是问题」并填写分析说明、问题类型、问题等级；测试同样独立确认是否是问题。三类用例（Demo/黑盒/灰盒）上，开发与测试各自点选执行结果（通过/不通过/待测试）。纵览全局时只看开发、测试两列最终结果（宏观两列）：白盒问题呈现「是问题 / 非问题 / 待确认」，用例呈现「通过 / 不通过 / 待测试」× 开发/测试两列。
+
+**③ 修复跟踪与 AI 预审。** 确认之后，开发基于这些问题进行修复，将修复 commit 推送到私仓的扫描分支上。平台定期拉取这些 commit 记录，并初步分析每条 commit 与之前确认的问题/用例的关联：调用 AI（opencode CLI）生成**预审关联**——例如 commitA 经分析关联到白盒问题 a、b、c、d 与用例 g、h、j、k。平台为每条 commit（组）展示预审结果，开发人员通过**四个多选下拉**（白盒问题 / 白盒 Demo / 黑盒用例 / 灰盒用例）校正关联。commit 还要标记修复状态（修复完成 / 修复中）——可能要下个 commit 才完全修复，此时多条 commit 自动合并为一组来分析。由于平台定期拉取，只要出现新的 commit，就需要开发人员确认。
+
+**④ 多版本共性与跨分支聚合。** 一个问题可能在 RN 的多个框架版本（0.72/0.77/0.82）上都出现，需要字段记录「是否跨版本共性问题」。开发原则上每个版本分支都要提交一次修复，但不可能每个分支的 commit 都逐条点一遍——因此平台自动把跨分支的相似 commit（同作者 + 时间窗口 + 标题/文件相似）聚合为一个**跨版本修复组**，开发在组级一次确认即可，组内各分支明细可展开、个别差异可单独修正；实际修复覆盖了哪些版本分支也在组内可见（不一定所有分支都改）。
+
+**⑤ 测试验证闭环。** 修复需要测试验证：开发人员构造**结构化的验证测试集**（约定路径 `fix_verify/test-cases.json`），提交到私仓各分支；平台拉取解析并展示，测试人员逐条点验证结果（通过/不通过），确认开发修复是否闭环验证 OK。
+
+**⑥ 原库 PR 与最终闭环。** 测试验证通过后，开发正式提交 PR 到原始仓 A 的各个对应分支并参与评审；PR 状态（评审中/已合入/被拒）由开发在平台更新，PR 同样关联之前的白盒问题、黑盒/灰盒用例等条目。合入之后，等待原库 A 自己的测试角色出测试结果（我们的测试只管私仓），通过情况也记录在平台上——至此一条问题从扫描发现到原库验证的全链路闭环。
+
+贯穿全程的平台能力：三角色权限（admin / 开发 / 测试，按库指派责任人）、批次迭代（新扫描批次出现时旧批次独立入库、同一问题跨批次关联）、数据统计（扫描 → 发现 → 确认 → 修复 → 验证 → 合入的漏斗流向，白盒/黑盒/灰盒分线可见）。以下章节是各环节的详细设计。
+
+
+
+## 3. 已确认的关键决策
+
+| 决策点 | 结论 |
+|---|---|
+| 数据接入 | 平台主动定时 `git fetch` 私仓扫描分支，解析 `.ohos-scan/` 产物入库；VOD-SCAN 侧零改动 |
+| 「白盒demo」含义 | 白盒线 bug-demo 阶段产物（`BUG-DEMO-{key}` 用例 + HAP） |
+| 批次迭代 | 批次独立入库确认；同一问题跨批次再现时按规则关联到「问题族」，继承共性上下文，确认状态重新走 |
+| 技术栈 | 沿用 autofix：Go + SQLite(modernc 纯 Go) + 原生 HTML/JS go:embed + 版本化迁移 |
+| 跨版本 commit 确认 | 自动聚合修复组：同作者 + 时间窗口 + 标题/文件相似 → 一组，组级一次确认，组内各分支 commit 继承，可单独覆盖 |
+| AI 预审 | 服务器起子进程调 opencode CLI（服务器装 opencode 并保持登录） |
+| 验证测试集 | 开发直接在私仓分支提交约定格式/路径的结构化文件，平台拉取解析展示，测试网页点验证；平台只读，提供模板下载 |
+| 权限 | 三角色 admin / dev / test + 按库指派 dev_owner / test_owner（「只看我的」） |
+| 库与分支注册 | admin 手动注册（网页表单 + API 双通道，同 autofix 流水线接口思路） |
+| 原库 PR 跟踪 | 一期人工录入 + 点击更新状态（自动拉取会混入非我方 PR，过滤不可靠，二期再评估白名单方案） |
+| 部署 | 与 autofix 同服务器（203.0.113.11）新端口 :8081，独立 systemd 服务 `scanfix` 与数据库 |
+| 命名 | 项目 `scanfix`，仓库 `scanfix-platform`，服务 `scanfix`，部署路径 `/opt/scanfix/` |
+
+## 4. 总体架构
+
+```text
+cmd/server/main.go            装配：config → db.Open(建库+迁移) → store/auth/backup/syncer → api.NewServer
+internal/config               读 config.json（账号/Token/GitCode 凭证/opencode 配置/同步周期）
+internal/db                   schema.sql + 版本化迁移（铁律同 autofix：append-only、幂等）
+internal/models               实体与 DTO
+internal/store                纯 SQL 数据访问（软删/自然键 upsert/派生状态/统计）
+internal/auth                 三角色会话（cookie + Bearer token，凭证不入库）
+internal/api                  路由/handler/中间件/在线文档
+internal/gitfetch             私仓 mirror 克隆与 fetch、git show 读文件、commit log 解析
+internal/parser               产物解析器（whitebox / bugdemo / blackbox / graybox / testsuite，接口化）
+internal/precheck             AI 预审（opencode CLI 子进程，异步 job）
+internal/aggregate            修复组聚合（跨批次 commit 相似度聚类）
+internal/export               xlsx 导出（二期，对齐 VOD-SCAN 21 列契约）
+internal/backup               定时备份（VACUUM INTO，同 autofix）
+web/                          内嵌前端 SPA（原生 HTML/CSS/JS）
+```
+
+**同步器**是新增核心：定时任务遍历已登记批次 → fetch → 检测新 commit → ① 产物变化则重新解析（自然键 upsert）② 产物之后的 commit 进入修复池 → 聚合 → AI 预审 → 待确认。
+
+## 5. 角色与权限
+
+凭证全在 `config.json`（users + tokens，role=admin/dev/test），不入库；会话内存滑动续期。UI 走 cookie，自动化走 Bearer / X-API-Token。
+
+| 操作 | admin | dev | test |
+|---|---|---|---|
+| 注册库 / 批次、触发同步、指派 owner、purge、审计、备份 | ✓ | | |
+| 白盒问题「开发确认」列（是否是问题 + 类型 + 等级 + 说明） | ✓ | ✓ | |
+| 白盒问题「测试确认」列（是否是问题） | ✓ | | ✓ |
+| 四类标签页「开发」列（用例通过 / 不通过） | ✓ | ✓ | |
+| 四类标签页「测试」列（用例通过 / 不通过） | ✓ | | ✓ |
+| 修复组确认（关联 + 修复状态 + 人工并组/移出） | ✓ | ✓ | |
+| 测试集验证结果（测试列） | ✓ | | ✓ |
+| 测试集开发自验列（可选填） | ✓ | ✓ | |
+| 用例「转问题 / 关联问题」（不通过时） | ✓ | ✓ | ✓ |
+| PR 录入与状态更新 | ✓ | ✓ | |
+| 原库测试结果录入 | ✓ | ✓ | ✓ |
+
+- dev / test 登录后可见全部库；「只看我的」按 dev_owner / test_owner 过滤（admin 可批量指派）。
+- 每次确认落 `*_by / *_at` 归因列（同 autofix 统计归因落业务表的约定），纵览与导出据此判定阶段完成。
+
+## 6. 领域模型
+
+```text
+libraries 库
+ └─ scan_batches 扫描批次（= 库 × 私仓扫描分支，如 br_rnoh0.72_0824 → 0.72 / 0824）
+     ├─ whitebox_findings 白盒问题 ──┐
+     ├─ whitebox_demos  白盒BugDemo ─┤ 四类确认条目（开发列 + 测试列）
+     ├─ blackbox_cases  黑盒用例 ────┤
+     ├─ graybox_cases   灰盒用例 ────┘
+     ├─ test_suites → test_suite_cases 验证测试集（解析自分支文件）
+     └─ fix_commits 修复commit（该分支上产物之后的新提交）
+          └─ 归属 fix_groups 修复组（跨批次聚合，组级关联四类条目）
+
+issue_families 问题族（跨批次/跨版本关联，共性标记）
+upstream_prs 原库PR（人工录入，关联修复组与四类条目，跟踪评审/合入/原库测试结果）
+```
+
+### 6.1 表结构要点
+
+**libraries**：`id`(UUID) `name` `private_repo_url`(私仓B) `upstream_repo_url`(原仓A) `project_type`(flutter/rn/sdk) `dev_owner` `test_owner` + 软删/时间戳。
+
+**scan_batches**：`library_id` `branch_name` `framework_version`(0.72) `batch_date`(0824) `base_branch`(基础分支，可选) `head_sha` `last_commit_at` `last_synced_at` `sync_status` `sync_error`。唯一索引 `(library_id, branch_name)`。分支命名现状不统一（`br_rnoh0.72_0824` / `0.72_0823dev_0824` / `br_0.72_0824` 混用），**框架版本与批次日期由 admin 登记时人工标注，不做名称解析**。
+
+**whitebox_findings**：`batch_id` `finding_key`(如 C03-M01-P01-005) `title` `problem_type`(crash/malfunction/**case_found**——第三种为用例转出的问题，见 6.2) `checklist_category` `file` `line` `symbol` `description` `raw`(JSON 快照) `needs_review`(产物更新且已有确认时置 1) + 开发列（`dev_verdict` 是问题/非问题/待确认、`dev_problem_type`、`dev_severity`、`dev_note`、`dev_confirmed_by/at`）+ 测试列（`test_verdict`、`test_note`、`test_confirmed_by/at`）+ `family_id`。唯一 `(batch_id, finding_key)`。
+
+**whitebox_demos / blackbox_cases / graybox_cases**：结构同 6.1 表定义，均带 `dev_result/test_result` 双列，另含两个问题引用列：`related_finding_id`（测试执行不通过时**关联既有白盒问题**，展示用）与 `derived_finding_id`（**转出为新问题**——在 whitebox_findings 建一条 `problem_type='case_found'` 的问题，`test_verdict` 预填「是问题」，进入统一状态机与修复流程；转出动作由测试/开发在用例详情发起）。
+
+**issue_families**：`library_id` `title` `is_cross_version`(是否跨版本共性) `cross_versions`(JSON，如 ["0.72","0.77"]) `note`。问题条目挂 `family_id`；`is_cross_version / cross_versions` **由族内问题所在批次的 framework_version 集合自动计算维护**（集合大小 >1 即共性），不手工填写。
+
+**fix_groups**：`library_id` `title`(代表 commit 标题) `status`(待确认/修复中/修复完成) `dev_confirmed_by/at` `ai_precheck_status`(pending/done/failed) `ai_precheck_result`(JSON) `ai_precheck_at`。**组生命周期**：新建即「待确认」；开发确认后转「修复中/修复完成」；**「修复完成」的组关闭，不再接收新 commit 聚合**（后续 commit 一律开新组）；admin/组确认人可重开（完成→修复中）。
+
+**fix_commits**：`fix_group_id` `batch_id` `sha` `author_name` `author_email` `message` `committed_at` `files_changed`(JSON) `diff_stat`。唯一 `(batch_id, sha)`。**关联统一走 fix_links 表**（组级 + commit 级都在一张表），fix_commits 不存关联字段。
+
+**fix_links**：`owner_type`(group/commit) `owner_id` `target_type`(whitebox_finding/whitebox_demo/blackbox_case/graybox_case) `target_id` `source`(ai/dev) `confidence`。语义：**group 行 = 组级关联（四个多选下拉）；commit 行 = 单 commit 覆盖/补充**（读取时：组内某 commit 有 commit 行 → 该 commit 用自己的关联替代组级，否则继承组级）。
+
+**test_suites / test_suite_cases**：suite 存 `batch_id` `path` `commit_sha` `parsed_at`；case 存 `case_key` `title` `related`(JSON，开发在文件里声明的关联问题/用例 key) `raw` + 测试验证列（`test_verdict` 通过/不通过/待测试、`test_note`、`verified_by/at`）+ 开发自验列（可选填）。
+
+**upstream_prs**：`library_id` `pr_url` `pr_title` `target_branch`(原库目标分支) `status`(评审中/已合入/被拒/已关闭) `submitted_by/at` `updated_by/at` `upstream_test_result`(通过/不通过/待定/无结果) `upstream_test_note` `upstream_test_at` + 关联（`fix_group_id` + fix_links 多选）。
+
+### 6.2 派生状态（纵览口径）
+
+- **白盒问题综合状态**（判定按序短路）：
+  1. 任一方（dev/test）=「是问题」→ `有效问题`（进入修复流程，沿链推进）；
+  2. 双方都确认过且均=「非问题」→ `非问题关闭`（终态）；
+  3. 其余 → `待确认`。
+- **有效问题链路推进**：`待修复(即有效问题初始) → 修复中(挂修复组) → 修复完成 → 验证通过(测试集) → PR已提交 → 已合入 → 原库测试通过(终态)`。**推进事件表**（谁的动作触发哪次推进）：
+
+| 状态跃迁 | 触发事件 |
+|---|---|
+| → 修复中 | 修复组确认时关联了该问题（组级或 commit 级 fix_link 建立） |
+| → 修复完成 | 关联的修复组 status=修复完成 |
+| → 验证通过 | 该问题关联的验证测试集条目（`related` 含其 key）≥1 条且全部 `test_result=通过` |
+| → PR已提交 | 有 PR 关联该问题所在修复组/条目且 PR 已录入 |
+| → 已合入 | 该问题关联的全部 PR 中最新一个 status=已合入 |
+| → 原库测试通过 | 已合入 PR 的 `upstream_test_result=通过`（终态） |
+| **回退** → 修复中 | 原库测试不通过；或 PR 被拒（需改代码重新走） |
+
+- **用例综合**：开发列 + 测试列两列并排展示；双方均通过 → 通过；任一不通过 → 不通过；否则待测试。**不合并成单列**。用例（Demo/黑盒/灰盒）**测试执行不通过**时：可「关联既有白盒问题」或「转出新问题」（`problem_type='case_found'`，走上面同一状态机），转出后用例自身状态保持「不通过」，修复验证后由测试改判「通过」闭环——这是黑盒/灰盒用例失败进入修复流程的机制。
+- 派生逻辑集中在 store 层拍平视图（同 autofix `issueRowBase` 模式），供列表 / 导出 / 统计复用。
+- **统计漏斗口径对齐**：漏斗中「确认有效」=任一方是问题（同上）；「测试确认有效」=`test_verdict=是问题` 的子集，两个口径并存展示、不混用。
+
+## 7. 数据接入：同步与产物解析
+
+### 7.1 git 拉取
+
+- 每库一个 mirror 克隆：`data/repos/<library>.git`（`git clone --mirror`），同步时 `git remote update --prune`。
+- 读产物用 `git show <branch>:<path>` 逐文件读，**不 checkout**，省磁盘且避免工作区污染。
+- 凭证：GitCode 用户名 + Access Token（https），配 `config.json`，chmod 600。
+- 周期：默认 30 分钟（可配），admin 可手动触发；单库串行、多库并行（并发上限可配）。
+- **凭证卫生**：GitCode token 只进 mirror 的 remote URL，日志输出一律 redact（`https://user:***@...`）；删库（admin purge）时同步删除 `data/repos/<library>.git` 物理目录。备份只备 DB——mirror 可由私仓重建，不备份。
+- **软删级联范围**：删库 → 级联软删其 scan_batches、四类条目、test_suites/test_suite_cases、fix_commits（经批次）、fix_groups、issue_families、upstream_prs；删批次 → 级联软删该批次的四类条目、test_suites/cases、fix_commits。fix_links 无软删列（物理行，随 owner/target 软删后不再展示）。级联在单事务内执行。
+
+### 7.2 产物解析器（接口化，Go 实现）
+
+| 解析器 | 输入（分支上路径） | 产出 |
+|---|---|---|
+| WhiteboxParser | `.ohos-scan/review/current/manifest.json` → `review/runs/<id>/stages/review-findings.json`（索引）→ `review/runs/<id>/stages/findings/review-finding-*.json`（单条，与原始 Finding 同构，**含 defect_kind 中文缺陷类别**）；无 review 时 fallback `crash|malfunction/<run>/stages/findings/index.json`（`{count, findings:[{id,file,title,problem_type,source_phase}]}` 清单）→ 单条 file | whitebox_findings（复核优先，原始兜底） |
+| BugDemoParser | 仓库根 `bug_demo/data/testCases.ts` + `bug_demo/data/cases/chunk_*.ts`（**TS 常量非 JSON**，见下方注）+ `bug_demo/dist/*.hap`（**unsigned** HAP）。注意：实测 `.ohos-scan/` 下**无** bug-demo stage 目录，产物只在仓库根 `bug_demo/` 工程（10/25 库有实跑样本，如 datetimepicker） | whitebox_demos（case_key=`BUG-DEMO-{type}-{finding-id}`，TestCase 含 id/displayId/title/level/moduleCode/testSteps/expectedResult/normalExpected/reproObservation 等） |
+| BlackboxParser | `.ohos-scan/test-cases.json` + `demo-gen.json` | blackbox_cases（含 demo 编译状态） |
+| GrayboxParser | `.ohos-scan/graybox-report.md` | graybox_cases（**用例在 markdown 表格行**：`\| GB-Cxx-nnn \| 场景 \| APIs \| 断言 \|`，按行提取；详情展示报告原文） |
+| TestSuiteParser | 约定路径（建议仓库根 `fix_verify/test-cases.json`，一期与开发约定后固化） | test_suite_cases |
+
+- 解析以 `revision_fingerprint` / 产物文件内容哈希判断新鲜度；同批次产物更新时按自然键 upsert，**人工确认字段保留**，产物内容变化的条目打 `needs_review` 标记提示复核。
+- 解析器统一接口 `Parse(ctx, fileReader) ([]Entity, error)`，新增产物类型只加解析器不动同步框架。
+
+### 7.3 修复 commit 识别
+
+- 批次首次同步时记录「产物基线 commit」（`git log -1 --format=%H -- .ohos-scan/ outputs/ bug_demo/` 中最后一个），存 `scan_batches.baseline_sha`。**基线一经记录不前移**——防止后续 VOD-SCAN 补推产物导致漏收修复 commit。
+- 基线之后的新 commit 逐条判定，**判定优先级**：
+  1. message 命中前缀黑名单（`sync.exclude_prefixes`，默认含 `chore(vodscan):`、`chore: 提交扫描 HAP 产物`）→ **跳过**（纯工具提交）；
+  2. 改动文件**全部**位于产物目录（`.ohos-scan/`、`outputs/`、`bug_demo/`、`fix_verify/`）且不含源码 → **跳过**（纯产物提交，如 VOD-SCAN 补跑阶段）；
+  3. 其余（含混合提交：既改产物又改源码）→ **入修复池**。
+- 产物新鲜度检测**独立于基线**：每次同步对比 head 上产物文件内容哈希，变化即触发重解析（见 7.2）。
+- commit 元数据（sha/author/message/time/files/diff_stat）入库 `fix_commits`，diff 全文不落库（预审时按需 `git show`）。
+
+## 8. 修复闭环：聚合 → AI 预审 → 确认
+
+### 8.1 跨版本聚合（解决「不能每个分支都点一遍」）
+
+同库内跨批次（0.72/0.77/0.82 扫描分支）的 commit 聚合规则：
+
+1. 同作者（email 归一）；
+2. commit 时间窗口 ≤ 72h（可配）；
+3. 标题相似（归一后包含/编辑距离）**或** 改动文件集合 Jaccard ≥ 0.5。
+
+满足 → 并入同一 `fix_group`（已存在**未完成**组优先并入，否则新建；「修复完成」的组已关闭，不参与聚合——后续 commit 开新组）。组级一次确认：**四个多选下拉**（白盒问题 / 白盒Demo / 黑盒用例 / 灰盒用例）+ 修复状态（修复中 / 修复完成）。组内各分支 commit 自动继承组级关联；个别分支差异可展开单 commit 覆盖（commit 级 fix_links 行替代组级，语义见 6.1）。开发还可**人工调整归组**（把 commit 并入既有组 / 移出成新组），修正自动聚合的偏差。
+
+聚合在每次同步后增量重算；参数（窗口/阈值）配 `config.json`。
+
+### 8.2 AI 预审（opencode CLI）
+
+- 新建修复组 → 异步 job 起子进程 `opencode run "<prompt>"`（非交互，超时可配）。
+- **Prompt 输入（规模控制，防 token 爆炸）**：commit message + diff（截断，默认 24KB 可配）+ 该库**未闭环**条目清单（key + title + file:line）。条目先按相关度初筛：commit 的 `files_changed` 与条目的 `file`/`coveredApis`/`module` 文本重叠优先，最多送 80 条（可配），超出截断并注明。单个库有效条目通常 <150，初筛后可控。
+- 要求输出 JSON：`{links: [{target_type, target_key, confidence, reason}], fix_status_hint}`。
+- **输出解析容错**：剥可能包裹的 \`\`\`json 代码块、截取首个完整 JSON 对象再解析；解析失败按 `failed` 处理。
+- **频控**：全局预审队列**串行**（并发 1，可配）；同库 10 分钟窗口内多次同步产生的组变化合并为一次预审（debounce）；预审结果写 `ai_precheck_result`，作为四个下拉的**预选值**。
+- 失败 / 超时 → `ai_precheck_status=failed`，开发手动全选（降级路径保证可用）；预审 `pending` 时不阻塞人工确认（UI 标注「AI 预审进行中」）。
+- 服务器需装 opencode 并保持登录态；登录过期时预审批量失败，admin 页面可见告警。
+
+### 8.3 确认与推进
+
+- 开发在「修复组」页处理待确认组（新组出现即高亮，定期同步保证及时性）。
+- 修复状态流转：`修复中 → 修复完成`；多 commit 部分完成的场景由聚合组表达（组内 commit 齐了才点完成）。
+- 关联建立后，反向更新问题条目综合状态（`待修复 → 修复中`）。
+
+## 9. 验证测试集
+
+- 开发在私仓各扫描分支提交结构化文件（建议路径 `fix_verify/test-cases.json`，格式沿用 test-cases.json 风格）：
+
+```json
+{
+  "suite": {"id": "fix-verify-0.72_0824", "name": "react-native-modal 修复验证"},
+  "cases": [
+    {"id": "FX-001", "title": "边缘手势除零验证",
+     "related": ["C03-M01-P01-005", "F-01-01"],
+     "steps": [{"action": "...", "checkpoint": "..."}],
+     "expected_result": "..."}
+  ]
+}
+```
+
+- 平台拉取时解析入库：suite 按 `(batch_id, path)` 唯一——**同批次同路径重复提交（测试集迭代）时更新** `commit_sha/parsed_at` 而非新建；case 按 `(suite_id, case_key)` upsert，**人工验证结果保留**；文件中已消失的 case 软删（审计留痕，已填验证结果的行保留历史可查）。
+- `related` 字段自动建立与问题/用例的展示关联；key 在库内匹配不到时记入 raw 的 `unmatched_related` 并在前端展示警告（提示开发笔误或跨批次引用）。
+- 测试在网页逐条点验证结果（通过/不通过/待测试 + 备注）；**问题推进「验证通过」的判定**：`related` 含该问题 key 的条目 ≥1 条且全部 `test_result=通过`（见 6.2 事件表）。
+- 平台提供**空模板下载**（约定格式的 JSON），辅助开发「创建测集」；内容本身平台只读。
+
+## 10. 原库 PR 与最终闭环
+
+- 开发修复验证通过后，将修复合入/提交 PR 到**原仓 A 对应基础分支**（如 br_rnoh0.72），并在平台录入 PR 链接、标题、目标分支，多选关联修复组与四类条目（fix_links）。
+- PR 状态由开发点击更新：`评审中 → 已合入 / 被拒 / 已关闭`。**被拒 → 关联的未闭环问题回退「修复中」**（需改代码重走修复）；之后可重新录入新 PR 并关联原修复组（或新修复组）。
+- PR 合入后，等待**原库 A 测试人员**出测试结果（我们的测试只管私仓）；结果由平台任一角色录入：`通过 / 不通过 / 待定 / 无结果` + 备注。
+- 全链路终态：问题综合状态 = `原库测试通过`。原库测试不通过 → 问题回退到 `修复中`，走下一轮修复（新 commit 开新修复组，关联沿用）。
+
+## 11. 跨批次关联与共性问题
+
+- **问题族（issue_families）**：同库内，跨批次（0.72_0824 → 0.72_0829）或跨版本（0.72 → 0.77）再现的同一问题挂到同一族。
+- 一期规则自动关联：同库 + `file + symbol` 一致 + 标题相似度阈值；命中则挂族。**挂族/建族/摘族时自动重算**族内问题覆盖的 `framework_version` 去重集合 → 维护 `is_cross_version`（集合 >1）与 `cross_versions`，不手工填写。
+- 二期增强：AI 关联（复用 opencode 预审通道）。
+- **确认状态不继承**：新批次条目重新走双角色确认（已确认决策）。
+- 修复原则对齐：优先修共性问题（跨版本），族视图按 `cross_versions` 覆盖度排序提示开发。
+
+## 12. 页面设计
+
+（视觉与交互的完整基准是 `docs/scanfix-prototype.html`，此处列结构。）
+
+1. **工作台（库列表）**：库卡片/表格，每库显示各批次进度概览（问题确认率、用例通过率、修复组待确认数、PR 状态）；「只看我的」过滤。
+2. **批次详情（库 × 扫描分支）**：四个标签页——
+   - **白盒问题**：列表（编号/标题/类型/等级/文件:行号/开发确认列/测试确认列/综合状态），行内点击确认（开发：是否是问题 + 问题类型 + 问题等级 + 说明；测试：是否是问题）。等级列确认前显示「—」（等级是 `dev_severity` 人工值，非扫描产物）。
+   - **白盒 Demo**：BUG-DEMO 列表（关联问题、编译状态、HAP 下载、开发/测试两列）。
+   - **黑盒用例**：按模块（F-01…）分组，用例详情含步骤/预期；开发/测试两列。
+   - **灰盒用例**：按类（C01…）分组（GB-C01-NNN）；开发/测试两列。
+   - **问题/用例详情页**：编号点击进入——问题详情四 tab（**AI 扫描分析**：描述/Checklist/根因链（root_cause→failure_sink→observable_result）/复现步骤；**确认记录**：开发/测试双卡片含归因；**修复与验证**：关联修复组各分支 commit + 验证链（Demo/测试集/PR）；**时间线**：从扫描发现到原库测试的全事件竖轴）；用例详情页（步骤表/预期/前置 + 执行记录 + 关联问题与修复组 + **「转问题/关联问题」入口**，不通过时高亮）。
+3. **修复组页**：待确认组高亮列表 → 组详情（各分支 commit 明细、AI 预审结果、四个多选下拉、修复状态、单 commit 覆盖编辑、**人工并组/移出**）。
+4. **测试集页**：批次内验证测试集列表 + 逐条验证点选（含 unmatched 警告）。
+5. **PR 页**：原库 PR 列表（状态/关联/原库测试结果）。
+6. **数据统计页**：三线漏斗（白盒 10 阶段：扫描发现→复核→开发确认→测试确认→挂修复组→修复完成→测试集验证→PR 提交→合入→原库测试通过；黑盒/灰盒：生成→编译→开发执行→测试执行→不通过关联问题→随修复闭环）+ 按库过程矩阵（发现/确认/修复/验证/合入/原库通过/用例通过率横向对比）。口径见 6.2。
+7. **admin 页**：库/批次注册、同步触发与日志、指派、审计、预审批量失败告警。
+
+## 13. API 设计（REST，风格同 autofix）
+
+认证：UI cookie（`POST /api/auth/login`），自动化 Bearer / X-API-Token。
+
+- `POST|GET /api/libraries`，`GET|PUT|DELETE /api/libraries/{id}`（admin 写）
+- `POST /api/libraries/{id}/batches`（登记扫描分支，admin；支持 API 批量注册，同 autofix ingest 思路）
+- `POST /api/sync/run`（手动触发，admin）、`GET /api/sync/status`
+- `GET /api/batches/{id}/findings?tab=whitebox|demo|blackbox|graybox`（列表 + 筛选/分页）
+- `PUT /api/findings/{id}/dev-confirm`、`PUT /api/findings/{id}/test-confirm`（白盒问题双列）
+- `PUT /api/cases/{type}/{id}/dev-confirm`、`PUT /api/cases/{type}/{id}/test-confirm`（demo/blackbox/graybox 统一用例接口）
+- `GET /api/fix-groups?status=pending`、`GET|PUT /api/fix-groups/{id}`（关联 + 状态 + commit 覆盖 + 重开）、`PUT /api/fix-groups/{id}/commits`（人工并组/移出）
+- `GET /api/batches/{id}/test-suites`、`PUT /api/test-suite-cases/{id}/verify`（测试列）、`PUT /api/test-suite-cases/{id}/dev-verify`（开发自验列）
+- `POST /api/cases/{type}/{id}/to-issue`（用例转问题：body 带 `finding_id`=关联既有；不带=新建 `problem_type='case_found'` 问题）
+- `GET /api/issues/{id}`（问题详情：raw 快照 + 根因链 + 确认记录 + 关联修复组/commit + 验证链 + 时间线聚合）
+- `GET /api/stats/funnel`（三线漏斗 + 按库矩阵，口径见 6.2）
+- `POST|GET /api/upstream-prs`、`PUT /api/upstream-prs/{id}`（状态 + 原库测试结果）
+- `GET /api/stats`（进度/质量统计）、`GET /api/export/*.xlsx`（二期）
+- `GET /api/meta/filters`、在线 OpenAPI 文档（同 autofix docs.go 模式）
+
+## 14. 部署方案
+
+- 服务器：与 autofix 同台阿里云（203.0.113.11），端口 :8081，自签 TLS（复用 tlscert 思路）。
+- 目录 `/opt/scanfix/`：`scanfix`（二进制）、`config.json`（chmod 600）、`data/app.db`、`data/repos/`（mirror 克隆）、`backups/`。
+- systemd 服务 `scanfix.service`（复用 autofix 单元模板改端口/路径）。
+- 服务器依赖：`git`（GitCode 凭证拉私仓）、`opencode`（AI 预审，保持登录态）。
+- `build-linux.sh` 从 autofix 复制改造：服务名/路径/端口参数化，保留迁移门禁、`--push --restart`、`--status` 等开关；`--push-db/--pull-db` 同样仅限播种/灾备。
+- 数据库变更铁律照搬 autofix：schema.sql + migrations.go append-only 幂等迁移，绝不拉推整库。
+
+## 15. 一期 / 二期划分
+
+**一期（MVP）**：库/批次注册（网页+API）、定时同步 + 四类产物解析、四标签页双角色确认、修复 commit 拉取 + 聚合修复组 + 人工确认（四多选）、opencode AI 预审（含降级）、测试集解析 + 测试验证、PR 人工录入 + 状态 + 原库测试结果、基础统计、问题族人工建族/挂族。
+
+**二期**：问题族规则自动关联增强 + AI 关联、PR 自动拉取（白名单过滤：仅跟踪与平台登记修复组/源分支匹配的 PR，天然排除非我方提交）、Excel 导出（对齐 VOD-SCAN 21 列契约：来源/编号/库名/责任人/AI判定/测试判定/issue/PR 闭环字段）、待确认通知提醒。
+
+## 16. 风险与开放问题
+
+| 风险 | 应对 |
+|---|---|
+| 分支命名不统一（br_rnoh0.72_0824 / 0.72_0823dev_0824 / br_0.72_0824 混用） | 登记时人工标注 framework_version / batch_date，不做名称解析 |
+| 灰盒用例在 markdown 报告中，结构化弱 | 解析 GB-C01-NNN 编号清单，详情展示报告原文 |
+| bug-demo 用例数据是 TS 文件（`bug_demo/data/testCases.ts` + `cases/chunk_*.ts`）非 JSON | 解析器先正则/ast 提取 TestCase 常量；长期推动 VOD-SCAN 补 JSON 导出；HAP 为 unsigned（signed 在黑盒 outputs） |
+| 私仓 mirror 磁盘占用（25+ 库） | mirror 不 checkout；必要时评估 `--filter=blob:none`（GitCode 支持性待验证） |
+| opencode 登录态过期 | 预审失败降级手动；admin 页告警 |
+| VOD-SCAN chore 提交混入修复池 | message 前缀黑名单可配 |
+| 同批次产物重扫覆盖 | 自然键 upsert + 人工确认保留 + needs_review 标记 |
+| 测试集路径/格式未与开发约定 | 一期固化 `fix_verify/test-cases.json` 约定 + 平台模板下载 |
+| 预审 prompt 规模失控（大库条目多） | 只送未闭环 + 相关度初筛 + 80 条上限（可配）；diff 截断 24KB |
+| fallback 双扫描器 finding_key 撞车 | crash(C 前缀)/malfunction(MF 前缀) 天然错开；仍冲突时以 scanner 目录名前缀消歧 |
+| bug-demo 用例 key 引用的 finding 未入库（如 review 重跑后 id 变化） | finding_id 容错置空 + needs_review 标记 |
+| 测试集 related 引用笔误 | unmatched_related 记录 + 前端警告 |
+| 自动聚合误判（不相似却归组 / 相似却未归组） | 组可人工重开/并组/移出；聚合参数可配 |
+| 混合提交（产物+源码同 commit）误判 | 判定规则见 7.3：黑名单优先，纯产物目录跳过，混合入池 |
+
+## 17. 与 sister-platform 的复用清单
+
+直接复制改造：`internal/db`（迁移框架）、`internal/auth`（会话，扩 dev/test 角色）、`internal/api`（路由/中间件/SPA/docs 骨架）、`internal/backup`、`internal/tlscert`、`build-linux.sh`、`deploy/systemd`、前端 SPA 壳（登录/列表/详情布局）。全新实现：gitfetch 同步器、五类产物解析器、聚合器、opencode 预审、四标签页与修复组交互。
+

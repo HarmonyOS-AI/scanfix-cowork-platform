@@ -1,0 +1,39 @@
+# 明文凭证 —— 不提交！
+/config.json
+/agcconfig/
+
+# 运行时数据与备份
+/data/
+/backups/
+
+# 编译产物与日志
+/scanfix.exe
+/scanfix
+/scanfix-bin
+/scanfix-linux-amd64
+/scanfix-linux-x86_64
+/scanfix-linux-arm64
+*.log
+
+# Playwright MCP 测试产物（截图/快照）
+/.playwright-mcp/
+
+# macOS
+.DS_Store
+
+# CodeBuddy 本地工作区（内含 SSH 私钥/生产配置，绝不提交！）
+/.codebuddy/
+
+# Node 误生成（本项目无 Node 依赖）
+/package-lock.json
+/package.json
+
+# SSH 私钥 / TLS 自签名证书（运行时自动生成）—— 不提交！
+/sshconfig/
+/certs/
+*.pem
+*.crt
+*.key
+*.db
+*.db-wal
+*.db-shm

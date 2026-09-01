@@ -1,0 +1,875 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>scanfix 原型 — VOD-SCAN 扫描修复协作平台</title>
+<style>
+:root{
+  --bg:#f5f6f8;--card:#fff;--line:#e5e7eb;--txt:#1f2328;--sub:#6b7280;
+  --pri:#2563eb;--pri-bg:#eff6ff;--ok:#16a34a;--ok-bg:#f0fdf4;
+  --warn:#d97706;--warn-bg:#fffbeb;--bad:#dc2626;--bad-bg:#fef2f2;
+  --gray:#9ca3af;--gray-bg:#f3f4f6;--purple:#7c3aed;--purple-bg:#f5f3ff;
+}
+*{margin:0;padding:0;box-sizing:border-box}
+body{font:14px/1.6 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--txt)}
+.layout{display:flex;min-height:100vh}
+.side{width:200px;background:#111827;color:#e5e7eb;padding:16px 0;flex-shrink:0}
+.logo{font-size:18px;font-weight:700;padding:0 20px 16px;color:#fff;letter-spacing:.5px}
+.logo span{color:#60a5fa}
+.nav-item{padding:10px 20px;cursor:pointer;color:#9ca3af;border-left:3px solid transparent}
+.nav-item:hover{color:#fff;background:#1f2937}
+.nav-item.active{color:#fff;background:#1f2937;border-left-color:#60a5fa}
+.nav-group{padding:14px 20px 6px;font-size:11px;color:#6b7280;letter-spacing:1px}
+.main{flex:1;display:flex;flex-direction:column;min-width:0}
+.topbar{background:var(--card);border-bottom:1px solid var(--line);padding:0 24px;height:52px;display:flex;align-items:center;gap:16px}
+.topbar .crumb b{color:var(--txt)}
+.spacer{flex:1}
+.role-switch{display:flex;border:1px solid var(--line);border-radius:6px;overflow:hidden}
+.role-switch button{border:none;background:#fff;padding:5px 14px;cursor:pointer;font-size:12px;color:var(--sub)}
+.role-switch button.on{background:var(--pri);color:#fff}
+.avatar{width:30px;height:30px;border-radius:50%;background:var(--pri-bg);color:var(--pri);display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:600}
+.content{padding:20px 24px;flex:1}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;margin-bottom:16px}
+.card-h{padding:14px 18px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:10px}
+.card-h b{font-size:15px}
+.card-b{padding:16px 18px}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{background:#fafbfc;color:var(--sub);font-weight:500;text-align:left;padding:9px 12px;border-bottom:1px solid var(--line);white-space:nowrap}
+td{padding:10px 12px;border-bottom:1px solid #f0f1f3;vertical-align:middle}
+tr:hover td{background:#fafbfc}
+.tag{display:inline-block;padding:1px 9px;border-radius:20px;font-size:12px;white-space:nowrap}
+.t-ok{background:var(--ok-bg);color:var(--ok)}.t-bad{background:var(--bad-bg);color:var(--bad)}
+.t-warn{background:var(--warn-bg);color:var(--warn)}.t-gray{background:var(--gray-bg);color:var(--gray)}
+.t-pri{background:var(--pri-bg);color:var(--pri)}.t-purple{background:var(--purple-bg);color:var(--purple)}
+.btn{border:1px solid var(--line);background:#fff;border-radius:6px;padding:5px 14px;cursor:pointer;font-size:13px}
+.btn:hover{border-color:var(--pri);color:var(--pri)}
+.btn-pri{background:var(--pri);color:#fff;border-color:var(--pri)}
+.btn-pri:hover{background:#1d4ed8;color:#fff}
+.btn-sm{padding:2px 10px;font-size:12px}
+.mono{font-family:ui-monospace,Menlo,monospace;font-size:12px;color:var(--sub)}
+.page{display:none}.page.show{display:block}
+.tabs{display:flex;gap:4px;border-bottom:2px solid var(--line);margin-bottom:16px}
+.tab{padding:9px 18px;cursor:pointer;color:var(--sub);border-bottom:2px solid transparent;margin-bottom:-2px;font-size:14px}
+.tab:hover{color:var(--txt)}
+.tab.on{color:var(--pri);border-bottom-color:var(--pri);font-weight:600}
+.tab .badge{background:var(--gray-bg);color:var(--sub);border-radius:10px;padding:0 7px;font-size:11px;margin-left:4px}
+.tab.on .badge{background:var(--pri-bg);color:var(--pri)}
+.cc-btn{border:1px dashed var(--gray);border-radius:6px;padding:2px 10px;font-size:12px;color:var(--sub);cursor:pointer;background:#fff}
+.cc-btn:hover{border-color:var(--pri);color:var(--pri)}
+.cc-val{cursor:pointer}
+.mask{position:fixed;inset:0;background:rgba(15,23,42,.45);display:none;z-index:50;align-items:flex-start;justify-content:center;padding:60px 20px}
+.mask.show{display:flex}
+.modal{background:#fff;border-radius:12px;width:640px;max-width:100%;max-height:80vh;overflow:auto;box-shadow:0 20px 50px rgba(0,0,0,.2)}
+.modal-h{padding:16px 20px;border-bottom:1px solid var(--line);display:flex;align-items:center}
+.modal-h b{font-size:16px}
+.modal-b{padding:18px 20px}
+.modal-f{padding:14px 20px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:10px}
+.f-row{margin-bottom:14px}
+.f-row label{display:block;font-size:13px;color:var(--sub);margin-bottom:6px}
+select,input[type=text],textarea{width:100%;border:1px solid var(--line);border-radius:6px;padding:7px 10px;font-size:13px;font-family:inherit;background:#fff}
+textarea{resize:vertical;min-height:64px}
+.seg{display:flex;gap:8px;flex-wrap:wrap}
+.seg .opt{border:1px solid var(--line);border-radius:6px;padding:5px 16px;cursor:pointer;font-size:13px;background:#fff}
+.seg .opt.on{background:var(--pri-bg);border-color:var(--pri);color:var(--pri);font-weight:600}
+.ms{position:relative}
+.ms-panel{position:absolute;top:110%;left:0;background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.1);min-width:320px;max-height:260px;overflow:auto;z-index:20;display:none;padding:6px}
+.ms-panel.show{display:block}
+.ms-item{display:flex;gap:8px;align-items:flex-start;padding:7px 8px;border-radius:6px;cursor:pointer}
+.ms-item:hover{background:#f5f6f8}
+.ms-item input{margin-top:3px}
+.ms-item .k{font-family:ui-monospace,Menlo,monospace;font-size:11px;color:var(--pri);white-space:nowrap}
+.ms-item .t{font-size:12px}
+.ms-chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{background:var(--pri-bg);color:var(--pri);border-radius:6px;padding:2px 8px;font-size:12px;display:flex;gap:6px;align-items:center}
+.chip .x{cursor:pointer;font-weight:700}
+.chip.ai{background:var(--purple-bg);color:var(--purple)}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:16px}
+.stat{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+.stat .num{font-size:26px;font-weight:700}
+.stat .lbl{font-size:12px;color:var(--sub)}
+.stat.warn .num{color:var(--warn)}.stat.bad .num{color:var(--bad)}.stat.ok .num{color:var(--ok)}
+.kv{display:grid;grid-template-columns:110px 1fr;gap:6px 12px;font-size:13px}
+.kv .k{color:var(--sub)}
+.commit{border:1px solid var(--line);border-radius:8px;padding:10px 14px;margin-bottom:10px;background:#fafbfc}
+.commit .msg{font-weight:600;font-size:13px}
+.commit .meta{font-size:12px;color:var(--sub);margin-top:3px;display:flex;gap:14px;flex-wrap:wrap}
+.hint{background:var(--warn-bg);border:1px solid #fde68a;border-radius:8px;padding:10px 14px;font-size:13px;color:#92400e;margin-bottom:14px}
+.hint.blue{background:var(--pri-bg);border-color:#bfdbfe;color:#1e40af}
+a{color:var(--pri);text-decoration:none}
+.filter-bar{display:flex;gap:10px;margin-bottom:14px;flex-wrap:wrap;align-items:center}
+.filter-bar select{width:auto}
+.subttl{font-size:13px;font-weight:600;color:var(--sub);margin:14px 0 8px;display:flex;gap:8px;align-items:center}
+.progress{height:6px;background:var(--gray-bg);border-radius:4px;overflow:hidden;min-width:70px}
+.progress i{display:block;height:100%;background:var(--ok)}
+/* 详情页时间线 */
+.tl{border-left:2px solid var(--line);margin-left:8px;padding-left:18px}
+.tl-item{position:relative;margin-bottom:14px}
+.tl-item::before{content:'';position:absolute;left:-23px;top:6px;width:8px;height:8px;border-radius:50%;background:var(--pri)}
+.tl-item .dt{font-size:12px;color:var(--sub)}
+.tl-item .tx{font-size:13px}
+.tl-item.ok::before{background:var(--ok)}
+.tl-item.warn::before{background:var(--warn)}
+/* 漏斗 */
+.fun-row{display:flex;align-items:center;gap:10px;margin-bottom:7px}
+.fun-lbl{width:110px;font-size:13px;color:var(--sub);text-align:right;flex-shrink:0}
+.fun-bar{height:22px;background:linear-gradient(90deg,var(--pri),#60a5fa);border-radius:4px;color:#fff;font-size:12px;display:flex;align-items:center;padding:0 8px;min-width:56px}
+.fun-num{font-size:13px;font-weight:600}
+.fun-pct{font-size:11px;color:var(--sub)}
+.link{color:var(--pri);cursor:pointer}
+.link:hover{text-decoration:underline}
+</style>
+</head>
+<body>
+<div class="layout">
+<aside class="side">
+  <div class="logo">scan<span>fix</span></div>
+  <div class="nav-group">协作</div>
+  <div class="nav-item active" data-page="dash">工作台</div>
+  <div class="nav-item" data-page="fixgroups">修复组 <span class="tag t-warn" style="font-size:10px">3 待确认</span></div>
+  <div class="nav-item" data-page="testsuites">验证测试集</div>
+  <div class="nav-item" data-page="prs">原库 PR</div>
+  <div class="nav-item" data-page="stats">数据统计</div>
+  <div class="nav-group">管理</div>
+  <div class="nav-item" data-page="admin">库与批次 · 同步</div>
+</aside>
+<div class="main">
+  <div class="topbar">
+    <div class="crumb" id="crumb"><b>工作台</b></div>
+    <div class="spacer"></div>
+    <span style="font-size:12px;color:var(--sub)">视角模拟：</span>
+    <div class="role-switch" id="roleSwitch">
+      <button data-role="admin" class="on">admin</button>
+      <button data-role="dev">开发</button>
+      <button data-role="test">测试</button>
+    </div>
+    <div class="avatar">RY</div>
+  </div>
+  <div class="content">
+
+  <!-- 工作台 -->
+  <div class="page show" id="page-dash">
+    <div class="stats">
+      <div class="stat"><div class="num">25</div><div class="lbl">在管库</div></div>
+      <div class="stat warn"><div class="num">38</div><div class="lbl">待确认问题（开发/测试）</div></div>
+      <div class="stat bad"><div class="num">3</div><div class="lbl">待确认修复组</div></div>
+      <div class="stat ok"><div class="num">12</div><div class="lbl">已闭环问题</div></div>
+    </div>
+    <div class="card">
+      <div class="card-h"><b>库列表</b>
+        <label style="font-size:13px;color:var(--sub);margin-left:12px"><input type="checkbox"> 只看我的</label>
+        <div class="spacer"></div>
+        <button class="btn btn-sm" onclick="alert('原型：admin 注册库（私仓地址+原仓地址+类型）')">+ 注册库</button>
+      </div>
+      <div class="card-b" style="padding:0">
+      <table>
+        <tr><th>库</th><th>类型</th><th>扫描批次</th><th>白盒问题确认</th><th>用例通过(开/测)</th><th>修复组</th><th>PR</th><th></th></tr>
+        <tr>
+          <td><b>rntpc_react-native-modal</b><div class="mono">example-scan/react-native-modal</div></td>
+          <td><span class="tag t-pri">RN</span></td>
+          <td><span class="tag t-gray">0.72_0824</span></td>
+          <td><div class="progress"><i style="width:70%"></i></div><span class="mono">16/23</span></td>
+          <td><span class="mono">31/46 · 28/46</span></td>
+          <td><span class="tag t-warn">1 待确认</span></td>
+          <td><span class="tag t-purple">评审中</span></td>
+          <td><button class="btn btn-sm btn-pri" data-goto="batch">进入批次</button></td>
+        </tr>
+        <tr>
+          <td><b>rntpc_react-native-sound</b></td>
+          <td><span class="tag t-pri">RN</span></td>
+          <td><span class="tag t-gray">0.77_0827</span></td>
+          <td><div class="progress"><i style="width:35%"></i></div><span class="mono">7/20</span></td>
+          <td><span class="mono">12/33 · 9/33</span></td>
+          <td><span class="tag t-warn">2 待确认</span></td>
+          <td><span class="tag t-gray">未提交</span></td>
+          <td><button class="btn btn-sm" data-goto="batch">进入批次</button></td>
+        </tr>
+        <tr>
+          <td><b>rntpc_flash-list</b></td>
+          <td><span class="tag t-pri">RN</span></td>
+          <td><span class="tag t-gray">0.72_0824</span></td>
+          <td><div class="progress"><i style="width:100%"></i></div><span class="mono">42/42</span></td>
+          <td><span class="mono">60/60 · 60/60</span></td>
+          <td><span class="tag t-ok">已确认</span></td>
+          <td><span class="tag t-ok">已合入</span></td>
+          <td><button class="btn btn-sm" data-goto="batch">进入批次</button></td>
+        </tr>
+        <tr>
+          <td><b>rntpc_datetimepicker</b></td>
+          <td><span class="tag t-pri">RN</span></td>
+          <td><span class="tag t-gray">0.72_0822</span></td>
+          <td><div class="progress"><i style="width:10%"></i></div><span class="mono">2/31</span></td>
+          <td><span class="mono">5/52 · 0/52</span></td>
+          <td><span class="tag t-gray">无</span></td>
+          <td><span class="tag t-gray">未提交</span></td>
+          <td><button class="btn btn-sm" data-goto="batch">进入批次</button></td>
+        </tr>
+      </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- 批次详情 -->
+  <div class="page" id="page-batch">
+    <div class="card">
+      <div class="card-b">
+        <div style="display:flex;align-items:center;gap:12px;margin-bottom:12px">
+          <button class="btn btn-sm" data-goto="dash">← 返回</button>
+          <b style="font-size:17px">rntpc_react-native-modal</b>
+          <span class="tag t-pri">RN</span>
+          <span class="tag t-gray">批次 0.72_0824</span>
+          <span class="mono">br_rnoh0.72_0824 @ f8fb297</span>
+          <div class="spacer"></div>
+          <span class="mono">上次同步 10 分钟前</span>
+          <button class="btn btn-sm" onclick="alert('原型：手动触发同步')">同步</button>
+        </div>
+        <div class="kv" style="grid-template-columns:130px 1fr 130px 1fr">
+          <div class="k">私仓（备份 B）</div><div class="mono">gitcode.com/example-scan/rntpc_react-native-modal</div>
+          <div class="k">原仓（A）</div><div class="mono">gitcode.com/EXAMPLE-RN/rntpc_react-native-modal</div>
+          <div class="k">开发 / 测试</div><div>李咸柯 / 王昕</div>
+          <div class="k">问题族</div><div><span class="tag t-purple">3 族 · 1 跨版本共性</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="tabs" id="batchTabs">
+      <div class="tab on" data-tab="wb">白盒问题 <span class="badge">23</span></div>
+      <div class="tab" data-tab="demo">白盒 Demo <span class="badge">6</span></div>
+      <div class="tab" data-tab="bb">黑盒用例 <span class="badge">46</span></div>
+      <div class="tab" data-tab="gb">灰盒用例 <span class="badge">29</span></div>
+    </div>
+
+    <!-- Tab: 白盒问题 -->
+    <div class="tabpane" id="tab-wb">
+      <div class="filter-bar">
+        <select><option>综合状态：全部</option><option>待确认</option><option>有效问题</option><option>非问题关闭</option><option>修复中</option><option>验证通过</option><option>原库测试通过</option></select>
+        <select><option>问题类型：全部</option><option>crash</option><option>malfunction</option></select>
+        <select><option>等级：全部</option><option>L0</option><option>L1</option><option>L2</option></select>
+        <input type="text" placeholder="搜索标题 / 文件 / 编号" style="width:220px">
+      </div>
+      <div class="card"><div class="card-b" style="padding:0">
+      <table>
+        <tr><th>编号</th><th>标题</th><th>类型</th><th>等级</th><th>位置</th><th>开发确认</th><th>测试确认</th><th>综合状态</th></tr>
+        <tr>
+          <td class="mono link" data-goto="detail">C03-M01-P01-005</td>
+          <td><b>Swipe 距离百分比除零产生 NaN/Infinity 作为背景透明度</b><div style="font-size:12px;color:var(--sub)">C. 数值与运算：C1 除零</div></td>
+          <td><span class="tag t-bad">crash</span></td>
+          <td><span class="tag t-warn">L1</span></td>
+          <td class="mono">src/modal.tsx:525</td>
+          <td><span class="cc-val tag t-ok" onclick="openConfirm('wb','dev')">是问题</span></td>
+          <td><span class="cc-val tag t-ok" onclick="openConfirm('wb','test')">是问题</span></td>
+          <td><span class="tag t-pri">修复中</span></td>
+        </tr>
+        <tr>
+          <td class="mono">C03-M06-P01-001</td>
+          <td><b>animationIn/Out 传 null 时 setAnimation 崩溃</b></td>
+          <td><span class="tag t-bad">crash</span></td>
+          <td><span class="tag t-bad">L0</span></td>
+          <td class="mono">src/modal.tsx:198</td>
+          <td><span class="cc-val tag t-ok" onclick="openConfirm('wb','dev')">是问题</span></td>
+          <td><span class="cc-val tag t-ok" onclick="openConfirm('wb','test')">是问题</span></td>
+          <td><span class="tag t-purple">验证通过</span></td>
+        </tr>
+        <tr>
+          <td class="mono">M02-M03-P02-011</td>
+          <td><b>onOrientationChange 在折叠屏旋转后未触发</b></td>
+          <td><span class="tag t-warn">malfunction</span></td>
+          <td><span class="tag t-warn">L1</span></td>
+          <td class="mono">src/modal.tsx:612</td>
+          <td><span class="cc-val tag t-bad" onclick="openConfirm('wb','dev')">非问题</span></td>
+          <td><button class="cc-btn" onclick="openConfirm('wb','test')">待确认</button></td>
+          <td><span class="tag t-warn">待确认</span></td>
+        </tr>
+        <tr>
+          <td class="mono">M04-M01-P01-003</td>
+          <td><b>backdrop 不透明度动画在快速开关时残留</b></td>
+          <td><span class="tag t-warn">malfunction</span></td>
+          <td><span class="tag t-gray">L2</span></td>
+          <td class="mono">src/modal.tsx:410</td>
+          <td><button class="cc-btn" onclick="openConfirm('wb','dev')">待确认</button></td>
+          <td><button class="cc-btn" onclick="openConfirm('wb','test')">待确认</button></td>
+          <td><span class="tag t-warn">待确认</span></td>
+        </tr>
+        <tr>
+          <td class="mono">C01-M02-P01-007</td>
+          <td><b>useNativeDriver 与 HarmonyOS 动画不兼容</b><div style="font-size:12px;color:var(--purple)">跨版本共性：0.72 / 0.77</div></td>
+          <td><span class="tag t-bad">crash</span></td>
+          <td><span class="tag t-bad">L0</span></td>
+          <td class="mono">src/modal.tsx:88</td>
+          <td><span class="cc-val tag t-ok" onclick="openConfirm('wb','dev')">是问题</span></td>
+          <td><span class="cc-val tag t-ok" onclick="openConfirm('wb','test')">是问题</span></td>
+          <td><span class="tag t-ok">原库测试通过</span></td>
+        </tr>
+      </table>
+      </div></div>
+    </div>
+
+    <!-- Tab: 白盒 Demo -->
+    <div class="tabpane" id="tab-demo" style="display:none">
+      <div class="hint blue">白盒 Bug Demo：针对白盒 Finding 生成的复现 Demo（编译产物 HAP 可下载）。开发/测试分别点选执行结果。</div>
+      <div class="card"><div class="card-b" style="padding:0">
+      <table>
+        <tr><th>用例</th><th>关联问题</th><th>编译</th><th>HAP</th><th>开发结果</th><th>测试结果</th></tr>
+        <tr>
+          <td class="mono">BUG-DEMO-0001<div style="font-size:12px;color:var(--sub)">animationIn null 崩溃复现</div></td>
+          <td class="mono">C03-M06-P01-001</td>
+          <td><span class="tag t-ok">成功</span></td>
+          <td><a href="#" onclick="return false">bug-demo-0001.hap</a></td>
+          <td><span class="cc-val tag t-ok" onclick="openConfirm('case','dev')">通过</span></td>
+          <td><span class="cc-val tag t-ok" onclick="openConfirm('case','test')">通过</span></td>
+        </tr>
+        <tr>
+          <td class="mono link" data-goto="casedetail">BUG-DEMO-0002<div style="font-size:12px;color:var(--sub)">边缘手势除零复现</div></td>
+          <td class="mono">C03-M01-P01-005</td>
+          <td><span class="tag t-ok">成功</span></td>
+          <td><a href="#" onclick="return false">bug-demo-0002.hap</a></td>
+          <td><span class="cc-val tag t-ok" onclick="openConfirm('case','dev')">通过</span></td>
+          <td><button class="cc-btn" onclick="openConfirm('case','test')">待测试</button></td>
+        </tr>
+        <tr>
+          <td class="mono">BUG-DEMO-0003<div style="font-size:12px;color:var(--sub)">快速开关背景残留复现</div></td>
+          <td class="mono">M04-M01-P01-003</td>
+          <td><span class="tag t-bad">失败</span></td>
+          <td class="mono">—</td>
+          <td><button class="cc-btn" onclick="openConfirm('case','dev')">待测试</button></td>
+          <td><button class="cc-btn" onclick="openConfirm('case','test')">待测试</button></td>
+        </tr>
+      </table>
+      </div></div>
+    </div>
+
+    <!-- Tab: 黑盒用例 -->
+    <div class="tabpane" id="tab-bb" style="display:none">
+      <div class="subttl">F-01 可见性与内容渲染 <span class="tag t-gray">P0</span></div>
+      <div class="card"><div class="card-b" style="padding:0">
+      <table>
+        <tr><th>用例</th><th>标题</th><th>等级</th><th>断言</th><th>Demo 编译</th><th>开发结果</th><th>测试结果</th></tr>
+        <tr>
+          <td class="mono">F-01-01</td>
+          <td>打开模态按序触发 Will/Show 生命周期事件</td>
+          <td><span class="tag t-bad">L0</span></td><td>A</td>
+          <td><span class="tag t-ok">成功</span></td>
+          <td><span class="cc-val tag t-ok" onclick="openConfirm('case','dev')">通过</span></td>
+          <td><span class="cc-val tag t-ok" onclick="openConfirm('case','test')">通过</span></td>
+        </tr>
+        <tr>
+          <td class="mono link" data-goto="casedetail">F-01-02</td>
+          <td>关闭模态按序触发 Will/Hide 并移除内容</td>
+          <td><span class="tag t-bad">L0</span></td><td>A</td>
+          <td><span class="tag t-ok">成功</span></td>
+          <td><span class="cc-val tag t-ok" onclick="openConfirm('case','dev')">通过</span></td>
+          <td><span class="cc-val tag t-bad" onclick="openConfirm('case','test')">不通过</span></td>
+        </tr>
+        <tr>
+          <td class="mono">F-01-03</td>
+          <td>isVisible 切换期间重复点击不产生重入</td>
+          <td><span class="tag t-warn">L1</span></td><td>B</td>
+          <td><span class="tag t-ok">成功</span></td>
+          <td><button class="cc-btn" onclick="openConfirm('case','dev')">待测试</button></td>
+          <td><button class="cc-btn" onclick="openConfirm('case','test')">待测试</button></td>
+        </tr>
+      </table>
+      </div></div>
+      <div class="subttl">F-02 手势滑动关闭 <span class="tag t-gray">P1</span></div>
+      <div class="card"><div class="card-b" style="padding:0">
+      <table>
+        <tr><th>用例</th><th>标题</th><th>等级</th><th>断言</th><th>Demo 编译</th><th>开发结果</th><th>测试结果</th></tr>
+        <tr>
+          <td class="mono">F-02-01</td>
+          <td>swipeDirection=up 从底部滑出并回调 onSwipeComplete</td>
+          <td><span class="tag t-bad">L0</span></td><td>A</td>
+          <td><span class="tag t-ok">成功</span></td>
+          <td><span class="cc-val tag t-ok" onclick="openConfirm('case','dev')">通过</span></td>
+          <td><span class="cc-val tag t-ok" onclick="openConfirm('case','test')">通过</span></td>
+        </tr>
+      </table>
+      </div></div>
+    </div>
+
+    <!-- Tab: 灰盒用例 -->
+    <div class="tabpane" id="tab-gb" style="display:none">
+      <div class="hint blue">灰盒集成测试：ohos_graybox 工程强制编译，用例编号 GB-C&lt;类&gt;-NNN。报告原文可展开查看。</div>
+      <div class="subttl">C01 ReactNativeModal <span class="tag t-gray">29 用例</span></div>
+      <div class="card"><div class="card-b" style="padding:0">
+      <table>
+        <tr><th>用例</th><th>场景</th><th>开发结果</th><th>测试结果</th></tr>
+        <tr>
+          <td class="mono">GB-C01-001</td>
+          <td>isVisible=true 渲染模态内容</td>
+          <td><span class="cc-val tag t-ok" onclick="openConfirm('case','dev')">通过</span></td>
+          <td><span class="cc-val tag t-ok" onclick="openConfirm('case','test')">通过</span></td>
+        </tr>
+        <tr>
+          <td class="mono">GB-C01-009</td>
+          <td>animationIn 传入非法动画对象</td>
+          <td><span class="cc-val tag t-ok" onclick="openConfirm('case','dev')">通过</span></td>
+          <td><button class="cc-btn" onclick="openConfirm('case','test')">待测试</button></td>
+        </tr>
+        <tr>
+          <td class="mono link" data-goto="casedetail">GB-C01-017</td>
+          <td>滑动过程中快速调用 closeModal</td>
+          <td><span class="cc-val tag t-bad" onclick="openConfirm('case','dev')">不通过</span></td>
+          <td><span class="cc-val tag t-bad" onclick="openConfirm('case','test')">不通过</span></td>
+        </tr>
+      </table>
+      </div></div>
+    </div>
+  </div>
+  <!-- 修复组列表 -->
+  <div class="page" id="page-fixgroups">
+    <div class="hint">跨版本分支（0.72 / 0.77 / 0.82）的修复 commit 已自动聚合为组：同作者 + 72h 内 + 标题/文件相似。组级一次确认，组内各分支 commit 继承关联。</div>
+    <div class="card">
+      <div class="card-h"><b>修复组</b><div class="spacer"></div>
+        <select style="width:auto"><option>状态：全部</option><option>待确认</option><option>修复中</option><option>修复完成</option></select>
+      </div>
+      <div class="card-b" style="padding:0">
+      <table>
+        <tr><th>修复组</th><th>库</th><th>覆盖分支</th><th>commit</th><th>AI 预审</th><th>修复状态</th><th></th></tr>
+        <tr>
+          <td><b>FG-0007</b><div style="font-size:12px;color:var(--sub)">fix: 修复 calcDistancePercentage 除零</div></td>
+          <td>react-native-modal</td>
+          <td><span class="tag t-gray">0.72_0824</span> <span class="tag t-gray">0.77_0827</span></td>
+          <td class="mono">2</td>
+          <td><span class="tag t-purple">已预审</span></td>
+          <td><span class="tag t-warn">待确认</span></td>
+          <td><button class="btn btn-sm btn-pri" data-goto="fgdetail">确认</button></td>
+        </tr>
+        <tr>
+          <td><b>FG-0006</b><div style="font-size:12px;color:var(--sub)">fix: setAnimation null 防御</div></td>
+          <td>react-native-modal</td>
+          <td><span class="tag t-gray">0.72_0824</span></td>
+          <td class="mono">1</td>
+          <td><span class="tag t-purple">已预审</span></td>
+          <td><span class="tag t-pri">修复完成</span></td>
+          <td><button class="btn btn-sm" data-goto="fgdetail">查看</button></td>
+        </tr>
+        <tr>
+          <td><b>FG-0005</b><div style="font-size:12px;color:var(--sub)">fix: 音频资源释放时序</div></td>
+          <td>react-native-sound</td>
+          <td><span class="tag t-gray">0.77_0827</span> <span class="tag t-gray">0.82_0827</span></td>
+          <td class="mono">3</td>
+          <td><span class="tag t-bad">预审失败</span></td>
+          <td><span class="tag t-warn">待确认</span></td>
+          <td><button class="btn btn-sm btn-pri" data-goto="fgdetail">确认</button></td>
+        </tr>
+      </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- 修复组详情 -->
+  <div class="page" id="page-fgdetail">
+    <div style="display:flex;gap:12px;align-items:center;margin-bottom:14px">
+      <button class="btn btn-sm" data-goto="fixgroups">← 返回</button>
+      <b style="font-size:17px">FG-0007 · fix: 修复 calcDistancePercentage 除零</b>
+      <span class="tag t-warn">待确认</span>
+    </div>
+    <div class="card">
+      <div class="card-h"><b>组内 commit（跨分支自动聚合）</b></div>
+      <div class="card-b">
+        <div class="commit">
+          <div class="msg">fix: 修复 calcDistancePercentage 除零产生 NaN/Infinity</div>
+          <div class="meta"><span>分支 <b>br_rnoh0.72_0824</b>（批次 0.72_0824）</span><span class="mono">a3f9c21</span><span>李咸柯 · 08-30 14:22</span><span class="mono">src/modal.tsx (+12/-3)</span></div>
+        </div>
+        <div class="commit">
+          <div class="msg">fix: 修复 calcDistancePercentage 除零产生 NaN/Infinity（0.77 同步）</div>
+          <div class="meta"><span>分支 <b>br_rnoh0.77_0827</b>（批次 0.77_0827）</span><span class="mono">7d2e840</span><span>李咸柯 · 08-30 15:01</span><span class="mono">src/modal.tsx (+12/-3)</span></div>
+        </div>
+        <div style="font-size:12px;color:var(--sub)">聚合依据：同作者 · 39 分钟间隔 · 标题相似 · 改动文件一致。个别分支差异可展开单 commit 覆盖关联。</div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-h"><b>关联确认（AI 预审已填入预选值，可修正）</b>
+        <span class="tag t-purple">opencode 预审 · 置信度 0.92</span>
+      </div>
+      <div class="card-b">
+        <div class="f-row"><label>关联白盒问题（多选）</label>
+          <div class="ms">
+            <div class="ms-chips" onclick="toggleMs(this)">
+              <span class="chip ai">C03-M01-P01-005 除零 NaN/Infinity <span class="x" onclick="rmChip(event,this)">×</span></span>
+              <span class="chip" style="background:var(--gray-bg);color:var(--sub);border-style:dashed" onclick="addChip(event,this)">+ 添加关联</span>
+            </div>
+            <div class="ms-panel">
+              <label class="ms-item"><input type="checkbox" checked><span class="k">C03-M01-P01-005</span><span class="t">Swipe 距离百分比除零产生 NaN/Infinity</span></label>
+              <label class="ms-item"><input type="checkbox"><span class="k">C03-M06-P01-001</span><span class="t">animationIn/Out 传 null 时 setAnimation 崩溃</span></label>
+              <label class="ms-item"><input type="checkbox"><span class="k">M04-M01-P01-003</span><span class="t">backdrop 不透明度动画残留</span></label>
+            </div>
+          </div>
+        </div>
+        <div class="f-row"><label>关联白盒 Demo（多选）</label>
+          <div class="ms-chips"><span class="chip ai">BUG-DEMO-0002 边缘手势除零复现 <span class="x" onclick="rmChip(event,this)">×</span></span><span class="chip" style="background:var(--gray-bg);color:var(--sub);border-style:dashed" onclick="addChip(event,this)">+ 添加关联</span></div>
+        </div>
+        <div class="f-row"><label>关联黑盒用例（多选）</label>
+          <div class="ms-chips"><span class="chip ai">F-02-01 swipe 滑出回调 <span class="x" onclick="rmChip(event,this)">×</span></span><span class="chip" style="background:var(--gray-bg);color:var(--sub);border-style:dashed" onclick="addChip(event,this)">+ 添加关联</span></div>
+        </div>
+        <div class="f-row"><label>关联灰盒用例（多选）</label>
+          <div class="ms-chips"><span class="chip" style="background:var(--gray-bg);color:var(--sub);border-style:dashed" onclick="addChip(event,this)">+ 添加关联</span></div>
+        </div>
+        <div class="f-row"><label>修复状态</label>
+          <div class="seg">
+            <div class="opt on" onclick="segPick(this)">修复中</div>
+            <div class="opt" onclick="segPick(this)">修复完成</div>
+          </div>
+        </div>
+        <div class="f-row"><label>备注（可选）</label><textarea placeholder="补充说明，如剩余分支待同步"></textarea></div>
+        <div style="display:flex;gap:10px;justify-content:flex-end">
+          <button class="btn" data-goto="fixgroups">取消</button>
+          <button class="btn btn-pri" onclick="alert('原型：保存后组内各分支 commit 继承关联，问题状态推进为「修复中/修复完成」');goto('fixgroups')">保存确认</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 验证测试集 -->
+  <div class="page" id="page-testsuites">
+    <div class="hint blue">开发在私仓扫描分支提交 <b>fix_verify/test-cases.json</b>（平台提供模板下载），平台拉取解析后测试在此逐条点验证结果。</div>
+    <div class="card">
+      <div class="card-h"><b>react-native-modal · 批次 0.72_0824 · fix-verify-0.72_0824</b>
+        <span class="mono">fix_verify/test-cases.json @ a3f9c21 · 解析于 08-30 16:00</span>
+        <div class="spacer"></div><button class="btn btn-sm" onclick="alert('原型：下载空模板 JSON')">下载模板</button>
+      </div>
+      <div class="card-b" style="padding:0">
+      <table>
+        <tr><th>用例</th><th>标题</th><th>关联（开发声明）</th><th>测试验证</th><th>备注</th></tr>
+        <tr>
+          <td class="mono">FX-001</td>
+          <td>边缘手势除零验证（y0=0 上滑）</td>
+          <td class="mono">C03-M01-P01-005 · F-02-01</td>
+          <td><span class="cc-val tag t-ok" onclick="openConfirm('fx','test')">通过</span></td>
+          <td class="mono">—</td>
+        </tr>
+        <tr>
+          <td class="mono">FX-002</td>
+          <td>animationIn null 防御验证</td>
+          <td class="mono">C03-M06-P01-001</td>
+          <td><button class="cc-btn" onclick="openConfirm('fx','test')">待测试</button></td>
+          <td class="mono">—</td>
+        </tr>
+      </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- 原库 PR -->
+  <div class="page" id="page-prs">
+    <div class="card">
+      <div class="card-h"><b>原库 PR（人工录入）</b><div class="spacer"></div>
+        <button class="btn btn-sm btn-pri" onclick="alert('原型：录入 PR 链接/标题/目标分支，多选关联修复组与问题')">+ 录入 PR</button>
+      </div>
+      <div class="card-b" style="padding:0">
+      <table>
+        <tr><th>PR</th><th>库 / 目标分支</th><th>关联</th><th>状态</th><th>原库测试结果</th><th></th></tr>
+        <tr>
+          <td><b>!24 修复 calcDistancePercentage 除零</b><div class="mono">gitcode.com/EXAMPLE-RN/.../pulls/24</div></td>
+          <td>react-native-modal<div class="mono">br_rnoh0.72</div></td>
+          <td class="mono">FG-0007 · C03-M01-P01-005</td>
+          <td><span class="tag t-purple">评审中</span></td>
+          <td><span class="tag t-gray">待定</span></td>
+          <td><button class="btn btn-sm" onclick="alert('原型：更新状态/录入原库测试结果')">更新</button></td>
+        </tr>
+        <tr>
+          <td><b>!21 setAnimation null 防御</b></td>
+          <td>react-native-modal<div class="mono">br_rnoh0.72</div></td>
+          <td class="mono">FG-0006 · C03-M06-P01-001</td>
+          <td><span class="tag t-ok">已合入</span></td>
+          <td><span class="tag t-ok">通过</span></td>
+          <td><button class="btn btn-sm" onclick="alert('原型：更新状态/录入原库测试结果')">更新</button></td>
+        </tr>
+      </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- admin -->
+  <div class="page" id="page-admin">
+    <div class="card">
+      <div class="card-h"><b>同步状态</b><div class="spacer"></div>
+        <button class="btn btn-sm btn-pri" onclick="alert('原型：手动触发全量同步')">立即同步</button>
+      </div>
+      <div class="card-b">
+        <table>
+          <tr><th>库 / 批次</th><th>分支</th><th>上次同步</th><th>状态</th></tr>
+          <tr><td>react-native-modal · 0.72_0824</td><td class="mono">br_rnoh0.72_0824</td><td class="mono">10 分钟前</td><td><span class="tag t-ok">正常</span></td></tr>
+          <tr><td>react-native-sound · 0.77_0827</td><td class="mono">br_rnoh0.77_0827</td><td class="mono">10 分钟前</td><td><span class="tag t-ok">正常</span></td></tr>
+          <tr><td>datetimepicker · 0.72_0822</td><td class="mono">br_rnoh0.72_0822</td><td class="mono">2 小时前</td><td><span class="tag t-bad">凭证失效</span></td></tr>
+        </table>
+        <div class="hint" style="margin-top:12px">⚠ opencode 预审 1 组失败（FG-0005）：登录态可能过期，AI 预审已降级为手动确认。</div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-h"><b>登记扫描批次</b></div>
+      <div class="card-b">
+        <div class="f-row"><label>私仓分支名（如 br_rnoh0.72_0829）</label><input type="text" placeholder="br_rnoh0.72_0829"></div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+          <div class="f-row"><label>框架版本（人工标注）</label><select><option>0.72</option><option>0.77</option><option>0.82</option></select></div>
+          <div class="f-row"><label>批次日期（人工标注）</label><input type="text" placeholder="0829"></div>
+        </div>
+        <button class="btn btn-pri" onclick="alert('原型：登记后进入定时同步，首次拉取解析产物')">登记并首次同步</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 问题详情 -->
+  <div class="page" id="page-detail">
+    <div style="display:flex;gap:12px;align-items:center;margin-bottom:14px;flex-wrap:wrap">
+      <button class="btn btn-sm" data-goto="batch">← 返回</button>
+      <b style="font-size:17px">C03-M01-P01-005</b>
+      <span class="tag t-bad">crash</span><span class="tag t-warn">L1</span><span class="tag t-pri">修复中</span>
+      <span class="tag t-purple">问题族 #3 · 跨版本共性 0.72/0.77</span>
+    </div>
+    <div class="card"><div class="card-b">
+      <b style="font-size:15px">Swipe 距离百分比除零产生 NaN/Infinity 作为背景透明度</b>
+      <div class="mono" style="margin-top:4px">react-native-modal · 批次 0.72_0824 · 首次发现 08-22 20:19（crash · run af9aeef3）· 复核去重发布 08-22 22:03（review run fe0728af）</div>
+    </div></div>
+    <div class="tabs" id="detailTabs">
+      <div class="tab on" data-dtab="analysis">AI 扫描分析</div>
+      <div class="tab" data-dtab="confirm">确认记录</div>
+      <div class="tab" data-dtab="fix">修复与验证</div>
+      <div class="tab" data-dtab="timeline">时间线</div>
+    </div>
+
+    <div class="dtab" id="dt-analysis">
+      <div class="card"><div class="card-h"><b>问题分析（VOD-SCAN Finding 原文）</b></div><div class="card-b">
+        <div class="kv" style="grid-template-columns:110px 1fr">
+          <div class="k">描述</div><div>calcDistancePercentage 中 'up'/'left' 分支将 moveY/moveX 除以 y0/x0，'down'/'right' 分支除以 (deviceHeight/Width−y0/x0)。分母为 0（如触摸起点在屏幕边缘 y0=0）时产生 NaN/Infinity，该值乘以 backdropOpacity 后 setValue 到背景 Animated.Value，并传给 onSwipeMove 回调。</div>
+          <div class="k">Checklist</div><div>C. 数值与运算：C1 除零</div>
+          <div class="k">影响范围</div><div>HarmonyOS；开启 swipeDirection 的可滑动模态；起点在屏幕边缘的手势</div>
+          <div class="k">用户症状</div><div>背景透明度变 NaN/Infinity，可能渲染异常或原生崩溃；onSwipeMove 收到非法 percentageShown</div>
+          <div class="k">期望行为</div><div>分母为 0 时返回 0 或夹紧值，而非 NaN/Infinity</div>
+          <div class="k">静态边界</div><div>是否原生崩溃取决于 RNOH 渲染管线对非法 opacity 的处理；JS 侧除零机制源码可验证</div>
+        </div>
+      </div></div>
+      <div class="card"><div class="card-h"><b>根因链</b></div><div class="card-b" style="padding:0">
+      <table>
+        <tr><th>位置</th><th>符号</th><th>陈述</th><th>角色</th></tr>
+        <tr><td class="mono">src/modal.tsx:525</td><td class="mono">calcDistancePercentage</td><td>case 'right' 除以 (deviceWidth−x0) 无零值检查，x0=deviceWidth 时为 0</td><td><span class="tag t-bad">root_cause</span></td></tr>
+        <tr><td class="mono">src/modal.tsx:410</td><td class="mono">onPanResponderMove</td><td>setValue(backdropOpacity × NaN) 非法值写入背景动画</td><td><span class="tag t-warn">failure_sink</span></td></tr>
+        <tr><td class="mono">src/modal.tsx:417</td><td class="mono">onPanResponderMove</td><td>onSwipeMove(NaN, gestureState) 非法回调暴露给用户</td><td><span class="tag t-gray">observable_result</span></td></tr>
+      </table>
+      </div></div>
+      <div class="card"><div class="card-h"><b>复现步骤（验证方案）</b><span class="tag t-purple">runtime_required</span></div><div class="card-b">
+        <ol style="padding-left:20px;font-size:13px;line-height:1.9">
+          <li>创建 swipeDirection=['up'] 的可滑动模态</li>
+          <li>从屏幕最顶边（y0=0）发起触摸手势</li>
+          <li>上滑触发 onPanResponderMove</li>
+          <li>检查 backdropAnimated 是否经 setValue 收到 NaN</li>
+          <li>观察 ArkUI 渲染管线对 NaN 透明度是崩溃还是视觉异常</li>
+          <li>用 ['left'] x0=0、['down'] y0=deviceHeight、['right'] x0=deviceWidth 复验</li>
+        </ol>
+      </div></div>
+    </div>
+
+    <div class="dtab" id="dt-confirm" style="display:none">
+      <div class="card"><div class="card-b" style="display:grid;grid-template-columns:1fr 1fr;gap:24px">
+        <div>
+          <div class="subttl">开发确认 <span class="tag t-ok">是问题</span></div>
+          <div class="kv">
+            <div class="k">确认人</div><div>李咸柯 · 08-25 14:30</div>
+            <div class="k">问题类型</div><div>崩溃</div>
+            <div class="k">问题等级</div><div>L1</div>
+            <div class="k">说明</div><div>确认为真实除零缺陷；0.77 分支代码路径相同，标记跨版本共性</div>
+          </div>
+        </div>
+        <div>
+          <div class="subttl">测试确认 <span class="tag t-ok">是问题</span></div>
+          <div class="kv">
+            <div class="k">确认人</div><div>王昕 · 08-26 10:12</div>
+            <div class="k">备注</div><div>真机复现：边缘手势后背景消失，日志出现 NaN</div>
+          </div>
+        </div>
+      </div></div>
+    </div>
+
+    <div class="dtab" id="dt-fix" style="display:none">
+      <div class="card"><div class="card-h"><b>关联修复组 FG-0007</b><span class="tag t-warn">待确认</span><span class="mono">fix: 修复 calcDistancePercentage 除零</span></div><div class="card-b">
+        <div class="commit">
+          <div class="msg">fix: 修复 calcDistancePercentage 除零产生 NaN/Infinity</div>
+          <div class="meta"><span>分支 <b>br_rnoh0.72_0824</b>（批次 0.72_0824）</span><span class="mono">a3f9c21</span><span>李咸柯 · 08-30 14:22</span><span class="mono">src/modal.tsx (+12/-3)</span></div>
+        </div>
+        <div class="commit">
+          <div class="msg">fix: 修复 calcDistancePercentage 除零产生 NaN/Infinity（0.77 同步）</div>
+          <div class="meta"><span>分支 <b>br_rnoh0.77_0827</b>（批次 0.77_0827）</span><span class="mono">7d2e840</span><span>李咸柯 · 08-30 15:01</span><span class="mono">src/modal.tsx (+12/-3)</span></div>
+        </div>
+        <div style="display:flex;justify-content:flex-end"><button class="btn btn-sm" data-goto="fgdetail">查看修复组 →</button></div>
+      </div></div>
+      <div class="card"><div class="card-h"><b>验证链</b></div><div class="card-b" style="padding:0">
+      <table>
+        <tr><th>环节</th><th>条目</th><th>开发结果</th><th>测试结果</th></tr>
+        <tr><td>白盒 Bug Demo</td><td class="mono">BUG-DEMO-0002 边缘手势除零复现</td><td><span class="tag t-ok">通过</span></td><td><span class="tag t-warn">待测试</span></td></tr>
+        <tr><td>验证测试集</td><td class="mono">FX-001 边缘手势除零验证</td><td>—</td><td><span class="tag t-ok">通过</span></td></tr>
+        <tr><td>原库 PR</td><td class="mono">!24 → br_rnoh0.72</td><td colspan="2"><span class="tag t-purple">评审中</span> · 原库测试 <span class="tag t-gray">待定</span></td></tr>
+      </table>
+      </div></div>
+    </div>
+
+    <div class="dtab" id="dt-timeline" style="display:none">
+      <div class="card"><div class="card-b">
+        <div class="tl">
+          <div class="tl-item"><div class="dt">08-22 20:19</div><div class="tx">白盒扫描发现（crash · run af9aeef3 · 子任务 module-M01-P01）</div></div>
+          <div class="tl-item"><div class="dt">08-22 22:03</div><div class="tx">复核去重发布（review run fe0728af · 保留为独立 Finding）</div></div>
+          <div class="tl-item"><div class="dt">08-25 14:30</div><div class="tx">开发确认：是问题（李咸柯 · 类型 崩溃 · 等级 L1）</div></div>
+          <div class="tl-item warn"><div class="dt">08-26 10:12</div><div class="tx">测试确认：是问题（王昕 · 真机复现背景消失 + NaN 日志）</div></div>
+          <div class="tl-item"><div class="dt">08-30 14:22</div><div class="tx">修复 commit a3f9c21（0.72 分支）→ 自动聚合 FG-0007</div></div>
+          <div class="tl-item"><div class="dt">08-30 15:01</div><div class="tx">修复 commit 7d2e840（0.77 分支）→ 并入 FG-0007 · AI 预审关联本问题（置信度 0.92）</div></div>
+          <div class="tl-item ok"><div class="dt">08-30 16:40</div><div class="tx">验证测试集 FX-001 通过（王昕）</div></div>
+          <div class="tl-item"><div class="dt">08-31 09:15</div><div class="tx">原库 PR !24 提交（李咸柯 · 评审中）</div></div>
+        </div>
+      </div></div>
+    </div>
+  </div>
+
+  <!-- 用例详情（黑盒示例） -->
+  <div class="page" id="page-casedetail">
+    <div style="display:flex;gap:12px;align-items:center;margin-bottom:14px;flex-wrap:wrap">
+      <button class="btn btn-sm" data-goto="batch">← 返回</button>
+      <b style="font-size:17px">F-01-02</b>
+      <span class="tag t-bad">L0</span><span class="tag t-gray">断言强度 A</span><span class="tag t-warn">测试不通过</span>
+    </div>
+    <div class="card"><div class="card-b">
+      <b style="font-size:15px">关闭模态按序触发 Will/Hide 并移除内容</b>
+      <div class="mono" style="margin-top:4px">react-native-modal · 批次 0.72_0824 · 模块 F-01 可见性与内容渲染（P0）· coveredApis: ReactNativeModal · coveredPaths: ReactNativeModal::close</div>
+    </div></div>
+    <div class="card"><div class="card-h"><b>用例步骤（VOD-SCAN test-cases.json）</b></div><div class="card-b" style="padding:0">
+    <table>
+      <tr><th>#</th><th>操作</th><th>检查点</th></tr>
+      <tr><td>1</td><td>点击【可见性与内容渲染】进入模块列表页</td><td>成功进入模块列表页</td></tr>
+      <tr><td>2</td><td>点击【关闭模态按序触发 Will/Hide 并移除内容】进入用例详情页</td><td>成功进入用例详情页</td></tr>
+      <tr><td>3</td><td>点击【打开模态】按钮（API: isVisible）</td><td>模态可见</td></tr>
+      <tr><td>4</td><td>点击【关闭模态】按钮（API: onModalWillHide, onModalHide）</td><td>【信息区】记录生命周期顺序与内容移除时机</td></tr>
+    </table>
+    <div style="padding:12px 18px;font-size:13px"><b>预期结果：</b>信息区显示 onModalWillHide 序号小于 onModalHide，onModalHide 恰好 1 次；模态内容完全移除</div>
+    <div style="padding:0 18px 14px;font-size:13px"><b>前置条件：</b>应用已启动</div>
+    </div></div>
+    <div class="card"><div class="card-h"><b>执行记录</b></div><div class="card-b" style="padding:0">
+    <table>
+      <tr><th>环节</th><th>结果</th><th>说明</th><th>时间</th></tr>
+      <tr><td>Demo 编译（demo-gen）</td><td><span class="tag t-ok">成功</span></td><td class="mono">wiredCases 含 F-01-02</td><td class="mono">08-22</td></tr>
+      <tr><td>开发执行</td><td><span class="tag t-ok">通过</span></td><td>开发自测符合预期</td><td class="mono">08-25</td></tr>
+      <tr><td>测试执行</td><td><span class="cc-val tag t-bad" onclick="openConfirm('case','test')">不通过</span></td><td>真机：快速连续开关时 Will/Hide 顺序偶发乱序（与 M04-M01-P01-003 动画残留相关）</td><td class="mono">08-27</td></tr>
+    </table>
+    </div></div>
+    <div class="card"><div class="card-h"><b>关联</b></div><div class="card-b">
+      <div class="kv">
+        <div class="k">关联问题</div><div><span class="link mono" data-goto="detail">M04-M01-P01-003 backdrop 不透明度动画残留</span></div>
+        <div class="k">关联修复组</div><div><span class="link mono" data-goto="fgdetail">FG-0008 fix: 关闭动画时序守卫</span>（0.72 分支 · 1 commit · 修复中）</div>
+      </div>
+    </div></div>
+  </div>
+
+  <!-- 数据统计 -->
+  <div class="page" id="page-stats">
+    <div class="hint blue">过程漏斗：扫描 → 确认 → 修复 → 验证 → 合入，白盒 / 黑盒 / 灰盒三线分列，纵览各阶段流转与流失。</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;align-items:start">
+      <div class="card" style="grid-column:1/3"><div class="card-h"><b>白盒问题漏斗</b><span class="mono">批次 0.72_0824 · 25 库合计</span></div><div class="card-b">
+        <div class="fun-row"><span class="fun-lbl">扫描发现</span><div class="fun-bar" style="width:100%">23</div><span class="fun-pct">100%</span></div>
+        <div class="fun-row"><span class="fun-lbl">复核去重发布</span><div class="fun-bar" style="width:100%">23</div><span class="fun-pct">100%</span></div>
+        <div class="fun-row"><span class="fun-lbl">开发确认有效</span><div class="fun-bar" style="width:78%">18</div><span class="fun-pct">78%</span></div>
+        <div class="fun-row"><span class="fun-lbl">双方确认有效</span><div class="fun-bar" style="width:70%">16</div><span class="fun-pct">70%</span></div>
+        <div class="fun-row"><span class="fun-lbl">挂修复组</span><div class="fun-bar" style="width:52%">12</div><span class="fun-pct">52%</span></div>
+        <div class="fun-row"><span class="fun-lbl">修复完成</span><div class="fun-bar" style="width:39%">9</div><span class="fun-pct">39%</span></div>
+        <div class="fun-row"><span class="fun-lbl">测试集验证通过</span><div class="fun-bar" style="width:30%;background:linear-gradient(90deg,var(--ok),#4ade80)">7</div><span class="fun-pct">30%</span></div>
+        <div class="fun-row"><span class="fun-lbl">原库 PR 已提交</span><div class="fun-bar" style="width:22%;background:linear-gradient(90deg,var(--purple),#a78bfa)">5</div><span class="fun-pct">22%</span></div>
+        <div class="fun-row"><span class="fun-lbl">原库已合入</span><div class="fun-bar" style="width:13%;background:linear-gradient(90deg,var(--purple),#a78bfa)">3</div><span class="fun-pct">13%</span></div>
+        <div class="fun-row"><span class="fun-lbl">原库测试通过</span><div class="fun-bar" style="width:9%;background:var(--ok)">2</div><span class="fun-pct">9%</span></div>
+      </div></div>
+      <div class="card"><div class="card-h"><b>黑盒用例漏斗</b><span class="mono">46 用例</span></div><div class="card-b">
+        <div class="fun-row"><span class="fun-lbl">生成用例</span><div class="fun-bar" style="width:100%">46</div></div>
+        <div class="fun-row"><span class="fun-lbl">Demo 编译成功</span><div class="fun-bar" style="width:100%">46</div></div>
+        <div class="fun-row"><span class="fun-lbl">开发执行通过</span><div class="fun-bar" style="width:67%">31</div></div>
+        <div class="fun-row"><span class="fun-lbl">测试执行通过</span><div class="fun-bar" style="width:61%">28</div></div>
+        <div class="fun-row"><span class="fun-lbl">不通过→关联问题</span><div class="fun-bar" style="width:9%;background:linear-gradient(90deg,var(--bad),#f87171)">4</div></div>
+        <div class="fun-row"><span class="fun-lbl">随修复闭环</span><div class="fun-bar" style="width:7%;background:var(--ok)">3</div></div>
+      </div></div>
+      <div class="card"><div class="card-h"><b>灰盒用例漏斗</b><span class="mono">29 用例</span></div><div class="card-b">
+        <div class="fun-row"><span class="fun-lbl">生成用例</span><div class="fun-bar" style="width:100%">29</div></div>
+        <div class="fun-row"><span class="fun-lbl">编译门禁通过</span><div class="fun-bar" style="width:100%">29</div></div>
+        <div class="fun-row"><span class="fun-lbl">开发执行</span><div class="fun-bar" style="width:69%">20</div></div>
+        <div class="fun-row"><span class="fun-lbl">测试执行</span><div class="fun-bar" style="width:52%">15</div></div>
+        <div class="fun-row"><span class="fun-lbl">不通过→关联问题</span><div class="fun-bar" style="width:7%;background:linear-gradient(90deg,var(--bad),#f87171)">2</div></div>
+        <div class="fun-row"><span class="fun-lbl">随修复闭环</span><div class="fun-bar" style="width:3%;background:var(--ok)">1</div></div>
+      </div></div>
+    </div>
+    <div class="card"><div class="card-h"><b>按库过程矩阵</b><span class="mono">发现 → 确认 → 修复 → 验证 → 合入 → 原库通过</span></div><div class="card-b" style="padding:0">
+    <table>
+      <tr><th>库</th><th>批次</th><th>发现</th><th>确认有效</th><th>修复完成</th><th>验证通过</th><th>PR/合入</th><th>原库通过</th><th>用例通过(开/测)</th></tr>
+      <tr><td>react-native-modal</td><td class="mono">0.72_0824</td><td>23</td><td>16</td><td>9</td><td>7</td><td>5 / 3</td><td>2</td><td class="mono">31/46 · 28/46</td></tr>
+      <tr><td>react-native-sound</td><td class="mono">0.77_0827</td><td>20</td><td>7</td><td>2</td><td>1</td><td>0 / 0</td><td>0</td><td class="mono">12/33 · 9/33</td></tr>
+      <tr><td>flash-list</td><td class="mono">0.72_0824</td><td>42</td><td>42</td><td>42</td><td>40</td><td>6 / 6</td><td>6</td><td class="mono">60/60 · 60/60</td></tr>
+      <tr><td>datetimepicker</td><td class="mono">0.72_0822</td><td>31</td><td>2</td><td>0</td><td>0</td><td>0 / 0</td><td>0</td><td class="mono">5/52 · 0/52</td></tr>
+    </table>
+    </div></div>
+  </div>
+
+  </div><!-- /content -->
+</div><!-- /main -->
+</div><!-- /layout -->
+
+  <!-- 确认弹窗 -->
+  <div class="mask" id="confirmMask">
+    <div class="modal">
+      <div class="modal-h"><b id="confirmTitle">确认</b><div class="spacer"></div><button class="btn btn-sm" onclick="closeConfirm()">×</button></div>
+      <div class="modal-b">
+        <div class="f-row"><label id="confirmTarget" style="font-size:12px" class="mono"></label></div>
+        <div class="f-row"><label><b>*</b> 判定</label>
+          <div class="seg" id="verdictSeg">
+            <div class="opt on" onclick="segPick(this)">是问题</div>
+            <div class="opt" onclick="segPick(this)">非问题</div>
+            <div class="opt" onclick="segPick(this)">待确认</div>
+          </div>
+        </div>
+        <div class="f-row" id="devOnlyFields">
+          <label>问题类型（开发填）</label>
+          <select><option>崩溃</option><option>功能异常</option><option>性能</option><option>兼容性</option></select>
+          <label style="margin-top:10px">问题等级（开发填）</label>
+          <select><option>L0</option><option>L1</option><option>L2</option></select>
+        </div>
+        <div class="f-row"><label>说明 / 现象备注</label><textarea placeholder="开发：分析结论；测试：真机现象"></textarea></div>
+      </div>
+      <div class="modal-f">
+        <button class="btn" onclick="closeConfirm()">取消</button>
+        <button class="btn btn-pri" onclick="alert('原型：保存确认（按当前视角角色写入对应列）');closeConfirm()">保存</button>
+      </div>
+    </div>
+  </div>
+
+<script>
+var crumbs={dash:'工作台',batch:'rntpc_react-native-modal · 批次 0.72_0824',fixgroups:'修复组',fgdetail:'修复组 · FG-0007',testsuites:'验证测试集',prs:'原库 PR',admin:'库与批次 · 同步',detail:'问题详情 · C03-M01-P01-005',casedetail:'用例详情 · F-01-02',stats:'数据统计'};
+function goto(p){
+  document.querySelectorAll('.page').forEach(function(e){e.classList.remove('show')});
+  document.getElementById('page-'+p).classList.add('show');
+  document.getElementById('crumb').innerHTML='<b>'+crumbs[p]+'</b>';
+  document.querySelectorAll('.nav-item').forEach(function(e){e.classList.toggle('active',e.dataset.page===p)});
+  window.scrollTo(0,0);
+}
+document.querySelectorAll('[data-goto]').forEach(function(e){e.addEventListener('click',function(){goto(e.dataset.goto)})});
+document.querySelectorAll('.nav-item').forEach(function(e){e.addEventListener('click',function(){goto(e.dataset.page)})});
+document.querySelectorAll('#batchTabs .tab').forEach(function(e){e.addEventListener('click',function(){
+  document.querySelectorAll('#batchTabs .tab').forEach(function(t){t.classList.remove('on')});
+  e.classList.add('on');
+  document.querySelectorAll('.tabpane').forEach(function(p){p.style.display='none'});
+  document.getElementById('tab-'+e.dataset.tab).style.display='block';
+})});
+document.querySelectorAll('#detailTabs .tab').forEach(function(e){e.addEventListener('click',function(){
+  document.querySelectorAll('#detailTabs .tab').forEach(function(t){t.classList.remove('on')});
+  e.classList.add('on');
+  document.querySelectorAll('.dtab').forEach(function(p){p.style.display='none'});
+  document.getElementById('dt-'+e.dataset.dtab).style.display='block';
+})});
+document.querySelectorAll('#roleSwitch button').forEach(function(e){e.addEventListener('click',function(){
+  document.querySelectorAll('#roleSwitch button').forEach(function(b){b.classList.remove('on')});
+  e.classList.add('on');
+})});
+function openConfirm(kind,role){
+  document.getElementById('confirmTitle').textContent=(kind==='wb'?'白盒问题确认':kind==='fx'?'测试集验证':'用例执行结果')+' — '+(role==='dev'?'开发列':'测试列');
+  document.getElementById('confirmTarget').textContent='条目：C03-M01-P01-005 · Swipe 距离百分比除零';
+  document.getElementById('devOnlyFields').style.display=(kind==='wb'&&role==='dev')?'block':'none';
+  document.getElementById('confirmMask').classList.add('show');
+}
+function closeConfirm(){document.getElementById('confirmMask').classList.remove('show')}
+document.getElementById('confirmMask').addEventListener('click',function(e){if(e.target===this)closeConfirm()});
+function segPick(el){el.parentElement.querySelectorAll('.opt').forEach(function(o){o.classList.remove('on')});el.classList.add('on')}
+function toggleMs(chipWrap){var p=chipWrap.parentElement.querySelector('.ms-panel');if(p)p.classList.toggle('show')}
+function rmChip(ev,x){ev.stopPropagation();x.parentElement.remove()}
+function addChip(ev,el){ev.stopPropagation();var c=document.createElement('span');c.className='chip';c.innerHTML='新关联 <span class="x" onclick="rmChip(event,this)">×</span>';el.parentElement.insertBefore(c,el)}
+</script>
+</body>
+</html>

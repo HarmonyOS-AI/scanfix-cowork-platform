@@ -1,0 +1,267 @@
+openapi: 3.0.3
+info:
+  title: scanfix API
+  version: 0.1.0
+  description: VOD-SCAN 扫描修复协作平台（骨架阶段接口；随迭代补全）。
+paths:
+  /api/health:
+    get:
+      summary: 健康检查
+      responses:
+        '200':
+          description: ok
+  /api/auth/login:
+    post:
+      summary: 登录（种会话 cookie）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: { type: string }
+                password: { type: string }
+      responses:
+        '200': { description: 登录成功 }
+        '401': { description: 用户名或密码错误 }
+  /api/auth/me:
+    get:
+      summary: 当前身份
+      responses:
+        '200': { description: 身份信息 }
+  /api/libraries:
+    get:
+      summary: 库列表
+      responses:
+        '200': { description: 库数组 }
+    post:
+      summary: 注册库（admin）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, private_repo_url, upstream_repo_url]
+              properties:
+                name: { type: string }
+                private_repo_url: { type: string }
+                upstream_repo_url: { type: string }
+                project_type: { type: string, enum: [flutter, rn, sdk] }
+                dev_owner: { type: string }
+                test_owner: { type: string }
+      responses:
+        '201': { description: 已创建 }
+  /api/libraries/{id}/batches:
+    get:
+      summary: 库的扫描批次列表
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: 批次数组 }
+    post:
+      summary: 登记扫描批次（admin；框架版本/批次日期人工标注）
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [branch_name]
+              properties:
+                branch_name: { type: string, example: br_rnoh0.72_0829 }
+                framework_version: { type: string, example: "0.72" }
+                batch_date: { type: string, example: "0829" }
+                base_branch: { type: string }
+      responses:
+        '201': { description: 已创建 }
+  /api/batches/{id}/findings:
+    get:
+      summary: 批次白盒问题列表（含开发/测试双列）
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: 问题数组 }
+  /api/findings/{id}/dev-confirm:
+    put:
+      summary: 开发确认（dev/admin）
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [verdict]
+              properties:
+                verdict: { type: string, enum: [是问题, 非问题, 待确认] }
+                problem_type: { type: string }
+                severity: { type: string }
+                note: { type: string }
+      responses:
+        '200': { description: 已保存 }
+  /api/findings/{id}/test-confirm:
+    put:
+      summary: 测试确认（test/admin）
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [verdict]
+              properties:
+                verdict: { type: string, enum: [是问题, 非问题, 待确认] }
+                note: { type: string }
+      responses:
+        '200': { description: 已保存 }
+  /api/stats:
+    get:
+      summary: 概览统计
+      responses:
+        '200': { description: 统计对象 }
+  /api/batches/{id}/cases:
+    get:
+      summary: 批次用例列表（?tab=demo|blackbox|graybox，双角色列）
+      responses:
+        '200': { description: 用例数组 }
+  /api/cases/{type}/{id}:
+    get:
+      summary: 用例详情（type=demo|blackbox|graybox）
+      responses:
+        '200': { description: 用例 }
+        '404': { description: 不存在 }
+  /api/cases/{type}/{id}/dev-confirm:
+    put:
+      summary: 用例开发列确认（dev/admin，body {result,note}）
+      responses:
+        '200': { description: ok }
+        '403': { description: 需要开发角色 }
+  /api/cases/{type}/{id}/test-confirm:
+    put:
+      summary: 用例测试列确认（test/admin，body {result,note}）
+      responses:
+        '200': { description: ok }
+        '403': { description: 需要测试角色 }
+  /api/cases/{type}/{id}/to-issue:
+    post:
+      summary: 用例转问题/关联问题（三角色；body {finding_id?}，空=转出 case_found 新问题）
+      responses:
+        '200': { description: '{finding_id}' }
+  /api/issues/{id}:
+    get:
+      summary: 问题详情聚合（raw + 确认记录 + 修复组/commits + 验证链 + 时间线）
+      responses:
+        '200': { description: 详情 }
+        '404': { description: 不存在 }
+  /api/fix-groups:
+    get:
+      summary: 修复组列表（?library_id=&status=）
+      responses:
+        '200': { description: 组数组 }
+  /api/fix-groups/{id}:
+    get:
+      summary: 修复组详情（commits + 组级 links + commit 覆盖）
+      responses:
+        '200': { description: '{group, commit_overrides}' }
+    put:
+      summary: 组级确认（dev/admin；body {status,links[]}；action=reopen 重开完成组）
+      responses:
+        '200': { description: ok }
+        '403': { description: 需要开发角色 }
+  /api/fix-groups/{id}/commits:
+    put:
+      summary: 人工并组/移出（dev/admin；body {commit_id,target_group_id?}，空 target=移出新组）
+      responses:
+        '200': { description: '{fix_group_id}' }
+  /api/libraries/{id}/link-candidates:
+    get:
+      summary: 修复组四多选下拉的候选条目（该库未闭环四类条目）
+      responses:
+        '200': { description: '{whitebox_finding:[],whitebox_demo:[],blackbox_case:[],graybox_case:[]}' }
+  /api/batches/{id}/test-suites:
+    get:
+      summary: 批次验证测试集（含用例与双列验证状态）
+      responses:
+        '200': { description: 测试集数组 }
+  /api/test-suite-cases/{id}/verify:
+    put:
+      summary: 测试集验证（test/admin，body {result,note}）
+      responses:
+        '200': { description: ok }
+  /api/test-suite-cases/{id}/dev-verify:
+    put:
+      summary: 测试集开发自验（dev/admin，body {result,note}）
+      responses:
+        '200': { description: ok }
+  /api/test-suites/template:
+    get:
+      summary: 下载 fix_verify/test-cases.json 空模板
+      responses:
+        '200': { description: 模板 JSON }
+  /api/upstream-prs:
+    get:
+      summary: 原库 PR 列表（?library_id=）
+      responses:
+        '200': { description: PR 数组 }
+    post:
+      summary: 人工录入 PR（dev/admin；body {library_id,pr_url,pr_title?,target_branch?,fix_group_id?,status?}）
+      responses:
+        '201': { description: 创建成功 }
+  /api/upstream-prs/{id}:
+    put:
+      summary: 更新 PR（状态等 dev/admin；upstream_test_result/note 三角色均可）
+      responses:
+        '200': { description: 更新后 PR }
+  /api/stats/funnel:
+    get:
+      summary: 三线漏斗 + 按库过程矩阵（口径见设计 6.2）
+      responses:
+        '200': { description: '{whitebox,blackbox,graybox,matrix}' }
+  /api/libraries/{id}/progress:
+    get:
+      summary: 库进度概览（工作台列表行）
+      responses:
+        '200': { description: 进度 }
+  /api/sync/run:
+    post:
+      summary: 手动触发全量同步（admin；进行中返回 409）
+      responses:
+        '202': { description: 已开始 }
+        '409': { description: 同步进行中 }
+  /api/sync/status:
+    get:
+      summary: 同步器状态（running/last_run_at/last_error）
+      responses:
+        '200': { description: 状态 }
+  /api/libraries/{id}/families:
+    get:
+      summary: 库内问题族列表（按跨版本覆盖排序，含成员 key）
+      responses:
+        '200': { description: 族数组 }
+    post:
+      summary: 人工建族（dev/admin，body {title,note?}）
+      responses:
+        '201': { description: 创建成功 }
+  /api/families/{id}:
+    delete:
+      summary: 删族（dev/admin；族内问题自动摘除，不删问题）
+      responses:
+        '200': { description: ok }
+  /api/families/{id}/findings:
+    put:
+      summary: 挂族（dev/admin，body {finding_id}；同库校验，挂后自动重算 cross_versions）
+      responses:
+        '200': { description: ok }
+  /api/families/{id}/findings/{findingId}:
+    delete:
+      summary: 摘族（dev/admin；摘后自动重算 cross_versions）
+      responses:
+        '200': { description: ok }
+  /api/meta/filters:
+    get:
+      summary: 前端筛选器候选值（枚举 + 实际存在的框架版本）
+      responses:
+        '200': { description: 元数据 }

@@ -1,0 +1,305 @@
+// 统计漏斗与库进度聚合（口径见设计 6.2：有效=任一方是问题；测试确认有效单列并存）。
+package store
+
+import (
+	"context"
+)
+
+// LineFunnel 用例线（黑盒/灰盒）漏斗。
+type LineFunnel struct {
+	Total       int `json:"total"`        // 生成用例
+	CompileOK   int `json:"compile_ok"`   // Demo 编译成功（灰盒=强制编译通过）
+	DevPass     int `json:"dev_pass"`     // 开发执行通过
+	TestPass    int `json:"test_pass"`    // 测试执行通过
+	LinkedIssue int `json:"linked_issue"` // 不通过→关联/转出问题
+	Closed      int `json:"closed"`       // 随修复闭环（关联问题已达验证通过及以后）
+}
+
+// WhiteboxFunnel 白盒 10 阶段漏斗。
+type WhiteboxFunnel struct {
+	Total          int `json:"total"`           // 扫描发现
+	DevValid       int `json:"dev_valid"`       // 开发确认有效
+	TestValid      int `json:"test_valid"`      // 测试确认有效（口径二）
+	AnyValid       int `json:"any_valid"`       // 任一方有效（口径一）
+	Linked         int `json:"linked"`          // 挂修复组
+	FixDone        int `json:"fix_done"`        // 修复完成
+	Verified       int `json:"verified"`        // 测试集验证通过
+	PRSubmitted    int `json:"pr_submitted"`    // 原库 PR 已提交
+	Merged         int `json:"merged"`          // 原库已合入
+	UpstreamPassed int `json:"upstream_passed"` // 原库测试通过（终态）
+}
+
+// MatrixRow 按库过程矩阵一行。
+type MatrixRow struct {
+	Library        string `json:"library"`
+	BatchLabel     string `json:"batch_label"`
+	Found          int    `json:"found"`
+	Valid          int    `json:"valid"`
+	FixDone        int    `json:"fix_done"`
+	Verified       int    `json:"verified"`
+	PRSubmitted    int    `json:"pr_submitted"`
+	Merged         int    `json:"merged"`
+	UpstreamPassed int    `json:"upstream_passed"`
+	CaseDevPass    int    `json:"case_dev_pass"`
+	CaseTestPass   int    `json:"case_test_pass"`
+	CaseTotal      int    `json:"case_total"`
+}
+
+// FunnelStats 统计页全部数据。
+type FunnelStats struct {
+	Whitebox WhiteboxFunnel `json:"whitebox"`
+	Blackbox LineFunnel     `json:"blackbox"`
+	Graybox  LineFunnel     `json:"graybox"`
+	Matrix   []MatrixRow    `json:"matrix"`
+}
+
+// 终态序：用于「随修复闭环」「验证通过及以后」的阶段比较。
+var stageOrder = map[string]int{
+	"待确认": 0, "非问题关闭": 0, "待修复": 1, "修复中": 2, "修复完成": 3,
+	"验证通过": 4, "PR已提交": 5, "已合入": 6, "原库测试通过": 7,
+}
+
+// StatsFunnel 全量漏斗统计（遍历全部未删问题做链式派生；规模 < 万级可接受）。
+func (s *Store) StatsFunnel(ctx context.Context) (*FunnelStats, error) {
+	fs := &FunnelStats{Matrix: []MatrixRow{}}
+
+	// 全部未删问题（带批次/库归属）
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT f.id,f.finding_key,f.batch_id,b.library_id,
+		       COALESCE(f.dev_verdict,'待确认'),COALESCE(f.test_verdict,'待确认')
+		FROM whitebox_findings f JOIN scan_batches b ON b.id=f.batch_id AND b.deleted_at IS NULL
+		WHERE f.deleted_at IS NULL`)
+	if err != nil {
+		return nil, err
+	}
+	type frow struct{ id, key, batchID, libID, dev, test string }
+	all := []frow{}
+	for rows.Next() {
+		var f frow
+		if err := rows.Scan(&f.id, &f.key, &f.batchID, &f.libID, &f.dev, &f.test); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		all = append(all, f)
+	}
+	rows.Close()
+
+	// 每条问题派生综合状态，累计漏斗 + 矩阵
+	type matAgg struct {
+		found, valid, fixDone, verified, prSub, merged, upPassed int
+	}
+	mat := map[string]*matAgg{} // key batchID
+	statusByFinding := map[string]string{}
+	for _, f := range all {
+		chain, err := s.loadFindingChain(ctx, f.id, f.key)
+		if err != nil {
+			return nil, err
+		}
+		st := deriveFindingStatus(f.dev, f.test, chain.GroupStatuses, chain.VerifyTotal, chain.VerifyPass, chain.LatestPRStatus, chain.LatestUpstreamRes)
+		statusByFinding[f.id] = st
+		fs.Whitebox.Total++
+		if f.dev == "是问题" {
+			fs.Whitebox.DevValid++
+		}
+		if f.test == "是问题" {
+			fs.Whitebox.TestValid++
+		}
+		if f.dev == "是问题" || f.test == "是问题" {
+			fs.Whitebox.AnyValid++
+		}
+		m := mat[f.batchID]
+		if m == nil {
+			m = &matAgg{}
+			mat[f.batchID] = m
+		}
+		m.found++
+		if stageOrder[st] >= 1 && st != "非问题关闭" {
+			m.valid++
+		}
+		if stageOrder[st] >= 2 {
+			fs.Whitebox.Linked++
+		}
+		if stageOrder[st] >= 3 {
+			fs.Whitebox.FixDone++
+			m.fixDone++
+		}
+		if stageOrder[st] >= 4 {
+			fs.Whitebox.Verified++
+			m.verified++
+		}
+		if stageOrder[st] >= 5 {
+			fs.Whitebox.PRSubmitted++
+			m.prSub++
+		}
+		if stageOrder[st] >= 6 {
+			fs.Whitebox.Merged++
+			m.merged++
+		}
+		if stageOrder[st] >= 7 {
+			fs.Whitebox.UpstreamPassed++
+			m.upPassed++
+		}
+	}
+
+	// 用例线漏斗（黑盒/灰盒 + demo 不进漏斗但计入矩阵用例总数）
+	caseStats := func(table string, lf *LineFunnel) error {
+		if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table+` WHERE deleted_at IS NULL`).Scan(&lf.Total); err != nil {
+			return err
+		}
+		compileCol := "demo_compile_status"
+		if table == "graybox_cases" {
+			compileCol = "''" // 灰盒强制编译，产物存在即通过
+		}
+		q := `SELECT
+			COALESCE(SUM(CASE WHEN ` + compileCol + `='success' THEN 1 ELSE 0 END),0),
+			COALESCE(SUM(CASE WHEN dev_result='通过' THEN 1 ELSE 0 END),0),
+			COALESCE(SUM(CASE WHEN test_result='通过' THEN 1 ELSE 0 END),0),
+			COALESCE(SUM(CASE WHEN related_finding_id IS NOT NULL OR derived_finding_id IS NOT NULL THEN 1 ELSE 0 END),0)
+			FROM ` + table + ` WHERE deleted_at IS NULL`
+		if table == "graybox_cases" {
+			lf.CompileOK = lf.Total
+			return s.DB.QueryRowContext(ctx, `SELECT
+				COALESCE(SUM(CASE WHEN dev_result='通过' THEN 1 ELSE 0 END),0),
+				COALESCE(SUM(CASE WHEN test_result='通过' THEN 1 ELSE 0 END),0),
+				COALESCE(SUM(CASE WHEN related_finding_id IS NOT NULL OR derived_finding_id IS NOT NULL THEN 1 ELSE 0 END),0)
+				FROM graybox_cases WHERE deleted_at IS NULL`).Scan(&lf.DevPass, &lf.TestPass, &lf.LinkedIssue)
+		}
+		return s.DB.QueryRowContext(ctx, q).Scan(&lf.CompileOK, &lf.DevPass, &lf.TestPass, &lf.LinkedIssue)
+	}
+	if err := caseStats("blackbox_cases", &fs.Blackbox); err != nil {
+		return nil, err
+	}
+	if err := caseStats("graybox_cases", &fs.Graybox); err != nil {
+		return nil, err
+	}
+	// 随修复闭环：关联问题的综合状态 ≥ 验证通过
+	closedCount := func(table string) (int, error) {
+		rows, err := s.DB.QueryContext(ctx, `
+			SELECT COALESCE(related_finding_id, derived_finding_id) FROM `+table+`
+			WHERE deleted_at IS NULL AND (related_finding_id IS NOT NULL OR derived_finding_id IS NOT NULL)`)
+		if err != nil {
+			return 0, err
+		}
+		defer rows.Close()
+		n := 0
+		for rows.Next() {
+			var fid string
+			if err := rows.Scan(&fid); err != nil {
+				return 0, err
+			}
+			if stageOrder[statusByFinding[fid]] >= 4 {
+				n++
+			}
+		}
+		return n, rows.Err()
+	}
+	var err2 error
+	if fs.Blackbox.Closed, err2 = closedCount("blackbox_cases"); err2 != nil {
+		return nil, err2
+	}
+	if fs.Graybox.Closed, err2 = closedCount("graybox_cases"); err2 != nil {
+		return nil, err2
+	}
+
+	// 按库过程矩阵（批次粒度行）
+	mrows, err := s.DB.QueryContext(ctx, `
+		SELECT b.id, COALESCE(lib.name,''),
+		       (COALESCE(NULLIF(b.framework_version,''),'')||'_'||COALESCE(NULLIF(b.batch_date,''),'')),
+		       (SELECT COUNT(*) FROM whitebox_demos d WHERE d.batch_id=b.id AND d.deleted_at IS NULL) +
+		       (SELECT COUNT(*) FROM blackbox_cases c WHERE c.batch_id=b.id AND c.deleted_at IS NULL) +
+		       (SELECT COUNT(*) FROM graybox_cases g WHERE g.batch_id=b.id AND g.deleted_at IS NULL),
+		       (SELECT COALESCE(SUM(x.n),0) FROM (
+		          SELECT CASE WHEN dev_result='通过' THEN 1 ELSE 0 END n FROM whitebox_demos WHERE batch_id=b.id AND deleted_at IS NULL
+		          UNION ALL SELECT CASE WHEN dev_result='通过' THEN 1 ELSE 0 END FROM blackbox_cases WHERE batch_id=b.id AND deleted_at IS NULL
+		          UNION ALL SELECT CASE WHEN dev_result='通过' THEN 1 ELSE 0 END FROM graybox_cases WHERE batch_id=b.id AND deleted_at IS NULL) x),
+		       (SELECT COALESCE(SUM(x.n),0) FROM (
+		          SELECT CASE WHEN test_result='通过' THEN 1 ELSE 0 END n FROM whitebox_demos WHERE batch_id=b.id AND deleted_at IS NULL
+		          UNION ALL SELECT CASE WHEN test_result='通过' THEN 1 ELSE 0 END FROM blackbox_cases WHERE batch_id=b.id AND deleted_at IS NULL
+		          UNION ALL SELECT CASE WHEN test_result='通过' THEN 1 ELSE 0 END FROM graybox_cases WHERE batch_id=b.id AND deleted_at IS NULL) x)
+		FROM scan_batches b LEFT JOIN libraries lib ON lib.id=b.library_id
+		WHERE b.deleted_at IS NULL ORDER BY lib.name, b.created_at`)
+	if err != nil {
+		return nil, err
+	}
+	defer mrows.Close()
+	for mrows.Next() {
+		var r MatrixRow
+		var batchID string
+		if err := mrows.Scan(&batchID, &r.Library, &r.BatchLabel, &r.CaseTotal, &r.CaseDevPass, &r.CaseTestPass); err != nil {
+			return nil, err
+		}
+		if m := mat[batchID]; m != nil {
+			r.Found, r.Valid, r.FixDone, r.Verified = m.found, m.valid, m.fixDone, m.verified
+			r.PRSubmitted, r.Merged, r.UpstreamPassed = m.prSub, m.merged, m.upPassed
+		}
+		fs.Matrix = append(fs.Matrix, r)
+	}
+	return fs, mrows.Err()
+}
+
+// ---------- 工作台库进度聚合 ----------
+
+// LibraryProgress 库列表行的进度概览。
+type LibraryProgress struct {
+	FindingsTotal     int      `json:"findings_total"`
+	FindingsConfirmed int      `json:"findings_confirmed"` // 任一方已确认
+	CaseTotal         int      `json:"case_total"`
+	CaseDevPass       int      `json:"case_dev_pass"`
+	CaseTestPass      int      `json:"case_test_pass"`
+	PendingGroups     int      `json:"pending_groups"`
+	LatestPRStatus    string   `json:"latest_pr_status"`
+	BatchLabels       []string `json:"batch_labels"`
+}
+
+// LibraryProgress 单库进度。
+func (s *Store) LibraryProgress(ctx context.Context, libraryID string) (*LibraryProgress, error) {
+	p := &LibraryProgress{BatchLabels: []string{}}
+	q := func(sqlq string, dst *int) error {
+		return s.DB.QueryRowContext(ctx, sqlq, libraryID).Scan(dst)
+	}
+	inBatches := `SELECT id FROM scan_batches WHERE library_id=? AND deleted_at IS NULL`
+	if err := q(`SELECT COUNT(*) FROM whitebox_findings WHERE deleted_at IS NULL AND batch_id IN (`+inBatches+`)`, &p.FindingsTotal); err != nil {
+		return nil, err
+	}
+	if err := q(`SELECT COUNT(*) FROM whitebox_findings WHERE deleted_at IS NULL AND (dev_confirmed_at IS NOT NULL OR test_confirmed_at IS NOT NULL) AND batch_id IN (`+inBatches+`)`, &p.FindingsConfirmed); err != nil {
+		return nil, err
+	}
+	for _, t := range []string{"whitebox_demos", "blackbox_cases", "graybox_cases"} {
+		var total, dev, test int
+		if err := q(`SELECT COUNT(*) FROM `+t+` WHERE deleted_at IS NULL AND batch_id IN (`+inBatches+`)`, &total); err != nil {
+			return nil, err
+		}
+		if err := q(`SELECT COUNT(*) FROM `+t+` WHERE deleted_at IS NULL AND dev_result='通过' AND batch_id IN (`+inBatches+`)`, &dev); err != nil {
+			return nil, err
+		}
+		if err := q(`SELECT COUNT(*) FROM `+t+` WHERE deleted_at IS NULL AND test_result='通过' AND batch_id IN (`+inBatches+`)`, &test); err != nil {
+			return nil, err
+		}
+		p.CaseTotal += total
+		p.CaseDevPass += dev
+		p.CaseTestPass += test
+	}
+	if err := q(`SELECT COUNT(*) FROM fix_groups WHERE deleted_at IS NULL AND status='待确认' AND library_id=?`, &p.PendingGroups); err != nil {
+		return nil, err
+	}
+	_ = s.DB.QueryRowContext(ctx, `
+		SELECT COALESCE(status,'') FROM upstream_prs WHERE library_id=? AND deleted_at IS NULL
+		ORDER BY created_at DESC LIMIT 1`, libraryID).Scan(&p.LatestPRStatus)
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT (COALESCE(NULLIF(framework_version,''),'')||'_'||COALESCE(NULLIF(batch_date,''),''))
+		FROM scan_batches WHERE library_id=? AND deleted_at IS NULL ORDER BY created_at`, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var l string
+		if err := rows.Scan(&l); err != nil {
+			return nil, err
+		}
+		if l != "_" {
+			p.BatchLabels = append(p.BatchLabels, l)
+		}
+	}
+	return p, rows.Err()
+}

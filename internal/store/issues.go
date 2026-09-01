@@ -1,0 +1,329 @@
+// 问题详情聚合 + 综合状态派生（设计 6.2：判定按序短路，查询期计算不落列）。
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"sort"
+)
+
+// 综合状态派生（事件表优先序：回退 > 原库通过 > 已合入 > PR提交 > 验证通过 > 修复完成 > 修复中）。
+//
+// 输入：双列判定 + 关联修复组状态集 + 验证集统计 + 最新关联 PR。
+func deriveFindingStatus(devVerdict, testVerdict string, groupStatuses []string,
+	verifyTotal, verifyPass int, latestPRStatus, latestUpstream string) string {
+	effective := devVerdict == "是问题" || testVerdict == "是问题"
+	if !effective {
+		if devVerdict == "非问题" && testVerdict == "非问题" {
+			return "非问题关闭"
+		}
+		return "待确认"
+	}
+	if len(groupStatuses) == 0 {
+		return "待修复"
+	}
+	// 回退：最新 PR 被拒或原库测试不通过 → 修复中
+	if latestPRStatus == "被拒" || latestUpstream == "不通过" {
+		return "修复中"
+	}
+	if latestUpstream == "通过" && latestPRStatus == "已合入" {
+		return "原库测试通过"
+	}
+	if latestPRStatus == "已合入" {
+		return "已合入"
+	}
+	if latestPRStatus != "" {
+		return "PR已提交"
+	}
+	if verifyTotal > 0 && verifyPass == verifyTotal {
+		return "验证通过"
+	}
+	allDone := true
+	for _, st := range groupStatuses {
+		if st != "修复完成" {
+			allDone = false
+			break
+		}
+	}
+	if allDone {
+		return "修复完成"
+	}
+	return "修复中"
+}
+
+// findingChain 一个问题的修复链路数据（派生状态 + 详情页共用）。
+type findingChain struct {
+	GroupStatuses     []string
+	VerifyTotal       int
+	VerifyPass        int
+	LatestPRStatus    string
+	LatestUpstreamRes string
+}
+
+func (s *Store) loadFindingChain(ctx context.Context, findingID, findingKey string) (*findingChain, error) {
+	c := &findingChain{GroupStatuses: []string{}}
+	// 关联修复组状态（组级 link + commit 级 link 经 commit 归属组）
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT DISTINCT g.status FROM fix_groups g WHERE g.deleted_at IS NULL AND g.id IN (
+			SELECT l.owner_id FROM fix_links l WHERE l.owner_type='group' AND l.target_type='whitebox_finding' AND l.target_id=?
+			UNION
+			SELECT c.fix_group_id FROM fix_links l JOIN fix_commits c ON c.id=l.owner_id
+			WHERE l.owner_type='commit' AND l.target_type='whitebox_finding' AND l.target_id=? AND c.deleted_at IS NULL
+		)`, findingID, findingID)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var st string
+		if err := rows.Scan(&st); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		c.GroupStatuses = append(c.GroupStatuses, st)
+	}
+	rows.Close()
+	// 验证测试集：related 含本问题 key 的条目（同库范围），≥1 且全通过 → 验证通过
+	if findingKey != "" {
+		if err := s.DB.QueryRowContext(ctx, `
+			SELECT COUNT(*), COALESCE(SUM(CASE WHEN tc.test_result='通过' THEN 1 ELSE 0 END),0)
+			FROM test_suite_cases tc
+			JOIN test_suites ts ON ts.id=tc.suite_id AND ts.deleted_at IS NULL
+			JOIN scan_batches b ON b.id=ts.batch_id AND b.deleted_at IS NULL
+			JOIN whitebox_findings f ON f.id=?
+			JOIN scan_batches fb ON fb.id=f.batch_id AND fb.library_id=b.library_id
+			WHERE tc.deleted_at IS NULL AND tc.related LIKE ?`,
+			findingID, "%"+findingKey+"%").Scan(&c.VerifyTotal, &c.VerifyPass); err != nil {
+			return nil, err
+		}
+	}
+	// 最新关联 PR（经关联修复组）
+	_ = s.DB.QueryRowContext(ctx, `
+		SELECT COALESCE(p.status,''), COALESCE(p.upstream_test_result,'')
+		FROM upstream_prs p WHERE p.deleted_at IS NULL AND p.fix_group_id IN (
+			SELECT l.owner_id FROM fix_links l WHERE l.owner_type='group' AND l.target_type='whitebox_finding' AND l.target_id=?
+		) ORDER BY p.created_at DESC LIMIT 1`, findingID).
+		Scan(&c.LatestPRStatus, &c.LatestUpstreamRes)
+	return c, nil
+}
+
+// IssueDetail 问题详情页聚合（四 tab 数据一次给齐）。
+type IssueDetail struct {
+	Finding
+	Raw         string `json:"raw"`
+	FamilyID    string `json:"family_id"`
+	FamilyTitle string `json:"family_title"`
+	NeedsReview bool   `json:"needs_review"`
+	// 修复与验证链
+	FixGroups  []FixGroup      `json:"fix_groups"`
+	Demos      []Case          `json:"demos"`
+	Cases      []Case          `json:"cases"`       // 关联的黑盒/灰盒用例
+	SuiteCases []TestSuiteCase `json:"suite_cases"` // related 含本问题 key 的验证用例
+	PRs        []UpstreamPR    `json:"prs"`
+	Timeline   []TimelineEvent `json:"timeline"`
+}
+
+// TimelineEvent 时间线事件。
+type TimelineEvent struct {
+	At   int64  `json:"at"`
+	Text string `json:"text"`
+	Kind string `json:"kind"` // scan|confirm|fix|verify|pr
+}
+
+// GetIssue 问题详情（不存在返回 nil, nil）。
+func (s *Store) GetIssue(ctx context.Context, id string) (*IssueDetail, error) {
+	var d IssueDetail
+	var famID, famTitle string
+	err := s.DB.QueryRowContext(ctx, `
+		SELECT f.id,f.batch_id,f.finding_key,f.title,COALESCE(f.problem_type,''),COALESCE(f.checklist_category,''),
+		       COALESCE(f.file,''),COALESCE(f.line,0),COALESCE(f.symbol,''),
+		       COALESCE(f.dev_verdict,'待确认'),COALESCE(f.dev_problem_type,''),COALESCE(f.dev_severity,''),
+		       COALESCE(f.dev_note,''),COALESCE(f.dev_confirmed_by,''),COALESCE(f.dev_confirmed_at,0),
+		       COALESCE(f.test_verdict,'待确认'),COALESCE(f.test_note,''),COALESCE(f.test_confirmed_by,''),COALESCE(f.test_confirmed_at,0),
+		       COALESCE(f.raw,''),COALESCE(f.family_id,''),COALESCE(fam.title,''),COALESCE(f.needs_review,0),
+		       COALESCE(f.description,'')
+		FROM whitebox_findings f LEFT JOIN issue_families fam ON fam.id=f.family_id
+		WHERE f.id=? AND f.deleted_at IS NULL`, id).
+		Scan(&d.ID, &d.BatchID, &d.FindingKey, &d.Title, &d.ProblemType, &d.ChecklistCategory,
+			&d.File, &d.Line, &d.Symbol,
+			&d.DevVerdict, &d.DevProblemType, &d.DevSeverity, &d.DevNote, &d.DevConfirmedBy, &d.DevConfirmedAt,
+			&d.TestVerdict, &d.TestNote, &d.TestConfirmedBy, &d.TestConfirmedAt,
+			&d.Raw, &famID, &famTitle, &d.NeedsReview, &d.Description)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	d.FamilyID, d.FamilyTitle = famID, famTitle
+
+	chain, err := s.loadFindingChain(ctx, d.ID, d.FindingKey)
+	if err != nil {
+		return nil, err
+	}
+	d.DerivedStatus = deriveFindingStatus(d.DevVerdict, d.TestVerdict,
+		chain.GroupStatuses, chain.VerifyTotal, chain.VerifyPass, chain.LatestPRStatus, chain.LatestUpstreamRes)
+
+	// 关联修复组（组级 + commit 级）
+	grows, err := s.DB.QueryContext(ctx, `
+		SELECT DISTINCT g.id FROM fix_groups g WHERE g.deleted_at IS NULL AND g.id IN (
+			SELECT l.owner_id FROM fix_links l WHERE l.owner_type='group' AND l.target_type='whitebox_finding' AND l.target_id=?
+			UNION
+			SELECT c.fix_group_id FROM fix_links l JOIN fix_commits c ON c.id=l.owner_id
+			WHERE l.owner_type='commit' AND l.target_type='whitebox_finding' AND l.target_id=? AND c.deleted_at IS NULL
+		)`, d.ID, d.ID)
+	if err != nil {
+		return nil, err
+	}
+	groupIDs := []string{}
+	for grows.Next() {
+		var gid string
+		if err := grows.Scan(&gid); err != nil {
+			grows.Close()
+			return nil, err
+		}
+		groupIDs = append(groupIDs, gid)
+	}
+	grows.Close()
+	d.FixGroups = []FixGroup{}
+	for _, gid := range groupIDs {
+		g, err := s.GetFixGroup(ctx, gid)
+		if err != nil {
+			return nil, err
+		}
+		if g != nil {
+			d.FixGroups = append(d.FixGroups, *g)
+		}
+	}
+
+	// 验证链：demo（finding_id 或 related）、黑盒/灰盒（related）
+	d.Demos, err = s.queryCases(ctx, "demo", `t.finding_id=? OR t.related_finding_id=?`, d.ID, d.ID)
+	if err != nil {
+		return nil, err
+	}
+	d.Cases = []Case{}
+	for _, typ := range []string{"blackbox", "graybox"} {
+		cs, err := s.queryCases(ctx, typ, `t.related_finding_id=? OR t.derived_finding_id=?`, d.ID, d.ID)
+		if err != nil {
+			return nil, err
+		}
+		d.Cases = append(d.Cases, cs...)
+	}
+
+	// 验证测试集用例（related 含 key）
+	d.SuiteCases = []TestSuiteCase{}
+	if d.FindingKey != "" {
+		scrows, err := s.DB.QueryContext(ctx, `
+			SELECT tc.id,tc.suite_id,tc.case_key,COALESCE(tc.title,''),COALESCE(tc.related,'[]'),'',
+			       COALESCE(tc.dev_result,'待测试'),COALESCE(tc.dev_note,''),COALESCE(tc.dev_by,''),COALESCE(tc.dev_at,0),
+			       COALESCE(tc.test_result,'待测试'),COALESCE(tc.test_note,''),COALESCE(tc.test_by,''),COALESCE(tc.test_at,0)
+			FROM test_suite_cases tc
+			JOIN test_suites ts ON ts.id=tc.suite_id AND ts.deleted_at IS NULL
+			JOIN scan_batches b ON b.id=ts.batch_id AND b.deleted_at IS NULL
+			JOIN scan_batches fb ON fb.id=? AND fb.library_id=b.library_id
+			WHERE tc.deleted_at IS NULL AND tc.related LIKE ?`, d.BatchID, "%"+d.FindingKey+"%")
+		if err != nil {
+			return nil, err
+		}
+		for scrows.Next() {
+			var c TestSuiteCase
+			if err := scrows.Scan(&c.ID, &c.SuiteID, &c.CaseKey, &c.Title, &c.Related, &c.Raw,
+				&c.DevResult, &c.DevNote, &c.DevBy, &c.DevAt,
+				&c.TestResult, &c.TestNote, &c.TestBy, &c.TestAt); err != nil {
+				scrows.Close()
+				return nil, err
+			}
+			d.SuiteCases = append(d.SuiteCases, c)
+		}
+		scrows.Close()
+	}
+
+	// 关联 PR
+	d.PRs = []UpstreamPR{}
+	if len(groupIDs) > 0 {
+		prows, err := s.DB.QueryContext(ctx, `
+			SELECT DISTINCT p.id FROM upstream_prs p
+			WHERE p.deleted_at IS NULL AND p.fix_group_id IN (SELECT value FROM json_each(?))`, toJSON(groupIDs))
+		if err != nil {
+			return nil, err
+		}
+		prIDs := []string{}
+		for prows.Next() {
+			var pid string
+			if err := prows.Scan(&pid); err != nil {
+				prows.Close()
+				return nil, err
+			}
+			prIDs = append(prIDs, pid)
+		}
+		prows.Close()
+		for _, pid := range prIDs {
+			p, err := s.GetPR(ctx, pid)
+			if err != nil {
+				return nil, err
+			}
+			if p != nil {
+				d.PRs = append(d.PRs, *p)
+			}
+		}
+	}
+
+	d.Timeline = s.buildTimeline(&d)
+	return &d, nil
+}
+
+// buildTimeline 汇总全事件竖轴（扫描发现→双列确认→修复 commit→组确认→验证→PR）。
+func (s *Store) buildTimeline(d *IssueDetail) []TimelineEvent {
+	tl := []TimelineEvent{}
+	add := func(at int64, text, kind string) {
+		if at > 0 {
+			tl = append(tl, TimelineEvent{At: at, Text: text, Kind: kind})
+		}
+	}
+	var created int64
+	_ = s.DB.QueryRowContext(context.Background(),
+		`SELECT created_at FROM whitebox_findings WHERE id=?`, d.ID).Scan(&created)
+	add(created, "白盒扫描发现（"+d.ProblemType+"）", "scan")
+	if d.DevConfirmedAt > 0 {
+		add(d.DevConfirmedAt, "开发确认："+d.DevVerdict+"（"+d.DevConfirmedBy+"）", "confirm")
+	}
+	if d.TestConfirmedAt > 0 {
+		add(d.TestConfirmedAt, "测试确认："+d.TestVerdict+"（"+d.TestConfirmedBy+"）", "confirm")
+	}
+	for _, g := range d.FixGroups {
+		for _, cm := range g.Commits {
+			add(cm.CommittedAt, "修复 commit "+shortSHA(cm.SHA)+"（"+cm.BranchName+"）→ "+g.Title, "fix")
+		}
+		if g.DevConfirmedAt > 0 {
+			add(g.DevConfirmedAt, "修复组确认："+g.Status+"（"+g.DevConfirmedBy+"）", "fix")
+		}
+	}
+	for _, c := range d.SuiteCases {
+		if c.TestAt > 0 {
+			add(c.TestAt, "验证测试集 "+c.CaseKey+" "+c.TestResult+"（"+c.TestBy+"）", "verify")
+		}
+	}
+	for _, p := range d.PRs {
+		add(p.SubmittedAt, "原库 PR 提交："+p.PRURL+"（"+p.Status+"）", "pr")
+		if p.UpstreamTestAt > 0 {
+			add(p.UpstreamTestAt, "原库测试结果："+p.UpstreamTestResult, "pr")
+		}
+	}
+	sort.Slice(tl, func(i, j int) bool { return tl[i].At < tl[j].At })
+	return tl
+}
+
+func shortSHA(sha string) string {
+	if len(sha) > 8 {
+		return sha[:8]
+	}
+	return sha
+}
+
+func toJSON(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
+}

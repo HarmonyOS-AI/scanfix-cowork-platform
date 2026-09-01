@@ -1,0 +1,93 @@
+package db
+
+// 版本化迁移框架：所有 schema/数据整形变更收敛为「代码里的一条迁移」，随二进制部署，
+// 启动时对活数据就地应用并登记，从此不靠拉推整库改结构（避免覆盖生产数据）。
+//
+// 加新迁移的规范（新需求来了怎么改库）：
+//  1. 改 schema.sql，让【全新库】直接建成最新结构（加列/加表/加索引）。
+//  2. 在下面 migrations 末尾【追加】一条 {ID, Up}，做【幂等】的 ALTER + 任意 DML 回填/订正。
+//  3. build-linux.sh --push --restart：远端重启时先自动快照，再应用这条新迁移并登记，数据零覆盖。
+//
+// 幂等约定（重要）：Up 与「登记 INSERT」不在同一事务里，故每条迁移都必须写成幂等
+// （ALTER 忽略 duplicate column name）。这样即便在 Up 与登记之间崩溃，下次重跑也安全。
+// ID 用「NNNN_描述」顺序命名，登记后不再重跑。
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+// migration 一条有序迁移。
+type migration struct {
+	ID string
+	Up func(ctx context.Context, d *sql.DB) error
+}
+
+// migrations 有序注册表（append-only：已发布条目不改不删不重排）。
+var migrations = []migration{
+	{
+		// scanfix 首条基线：全新库由 schema.sql 直接建成最新结构，无需整形；
+		// 存量库如有历史结构，后续按需追加真正的整形迁移。
+		ID: "0001_baseline",
+		Up: func(ctx context.Context, d *sql.DB) error { return nil },
+	},
+}
+
+// runMigrations 按 schema_migrations 台账幂等重放未应用的迁移；迁移前对当前库做 VACUUM INTO 快照。
+func runMigrations(ctx context.Context, d *sql.DB, backupDir string) error {
+	if _, err := d.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations(id TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)`); err != nil {
+		return fmt.Errorf("建迁移台账失败: %w", err)
+	}
+	applied := map[string]bool{}
+	rows, err := d.QueryContext(ctx, `SELECT id FROM schema_migrations`)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		applied[id] = true
+	}
+	rows.Close()
+
+	for _, m := range migrations {
+		if applied[m.ID] {
+			continue
+		}
+		if err := preMigrateSnapshot(ctx, d, backupDir, m.ID); err != nil {
+			return fmt.Errorf("迁移 %s 前快照失败: %w", m.ID, err)
+		}
+		if err := m.Up(ctx, d); err != nil {
+			return fmt.Errorf("迁移 %s 失败: %w", m.ID, err)
+		}
+		// Up 与登记非同一事务：Up 幂等保证崩溃重跑安全。
+		if _, err := d.ExecContext(ctx, `INSERT INTO schema_migrations(id, applied_at) VALUES(?,?)`, m.ID, time.Now().Unix()); err != nil {
+			return fmt.Errorf("登记迁移 %s 失败: %w", m.ID, err)
+		}
+		slog.Info("应用迁移", "id", m.ID)
+	}
+	return nil
+}
+
+// preMigrateSnapshot 迁移前快照（VACUUM INTO），失败仅告警不阻断（目录为空时跳过）。
+func preMigrateSnapshot(ctx context.Context, d *sql.DB, dir, id string) error {
+	if dir == "" {
+		return nil
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	p := filepath.Join(dir, fmt.Sprintf("premigrate-%s-%s.db", id, time.Now().Format("20060102-150405")))
+	if _, err := d.ExecContext(ctx, `VACUUM INTO ?`, p); err != nil {
+		return fmt.Errorf("VACUUM INTO %s 失败: %w", p, err)
+	}
+	return nil
+}

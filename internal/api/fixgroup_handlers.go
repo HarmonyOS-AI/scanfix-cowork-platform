@@ -1,0 +1,130 @@
+// 修复组 API：列表/详情/组级确认/重开/人工并组移出/关联候选。
+package api
+
+import (
+	"net/http"
+
+	"scanfix/internal/auth"
+	"scanfix/internal/store"
+)
+
+// listFixGroups GET /api/fix-groups?library_id=&status=
+func (s *Server) listFixGroups(w http.ResponseWriter, r *http.Request) {
+	out, err := s.st.ListFixGroups(r.Context(), r.URL.Query().Get("library_id"), r.URL.Query().Get("status"))
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, out)
+}
+
+// getFixGroup GET /api/fix-groups/{id}
+func (s *Server) getFixGroup(w http.ResponseWriter, r *http.Request) {
+	g, err := s.st.GetFixGroup(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if g == nil {
+		writeErr(w, 404, "修复组不存在")
+		return
+	}
+	// 附带各 commit 的覆盖关联
+	overrides := map[string][]store.FixLink{}
+	for _, cm := range g.Commits {
+		links, err := s.st.GetCommitLinks(r.Context(), cm.ID)
+		if err == nil && len(links) > 0 {
+			overrides[cm.ID] = links
+		}
+	}
+	writeJSON(w, 200, map[string]any{"group": g, "commit_overrides": overrides})
+}
+
+// confirmFixGroup PUT /api/fix-groups/{id}（dev/admin）：四多选关联 + 修复状态。
+// action=reopen 时为重开（完成→修复中）。
+func (s *Server) confirmFixGroup(w http.ResponseWriter, r *http.Request) {
+	id := auth.FromContext(r.Context())
+	if !id.CanConfirmAsDev() {
+		writeErr(w, 403, "需要开发角色")
+		return
+	}
+	gid := r.PathValue("id")
+	var in struct {
+		Action string               `json:"action"` // reopen=重开
+		Status string               `json:"status"` // 修复中|修复完成
+		Links  []store.FixLinkInput `json:"links"`
+		Note   string               `json:"note"`
+	}
+	if err := decode(r, &in); err != nil {
+		writeErr(w, 400, "请求体格式错误")
+		return
+	}
+	if in.Action == "reopen" {
+		ok, err := s.st.ReopenFixGroup(r.Context(), gid)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		if !ok {
+			writeErr(w, 400, "仅「修复完成」的组可重开")
+			return
+		}
+		s.st.Audit(r.Context(), id.Username, "reopen", "fix_group", gid, nil)
+		writeJSON(w, 200, map[string]string{"status": "ok"})
+		return
+	}
+	ok, err := s.st.ConfirmFixGroup(r.Context(), gid, in.Status, in.Links, id.Username)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if !ok {
+		writeErr(w, 404, "修复组不存在")
+		return
+	}
+	s.st.Audit(r.Context(), id.Username, "confirm", "fix_group", gid, in)
+	writeJSON(w, 200, map[string]string{"status": "ok"})
+}
+
+// moveCommit PUT /api/fix-groups/{id}/commits（dev/admin）：人工并组/移出。
+// body: {commit_id, target_group_id}；target_group_id 空=移出为独立新组。
+func (s *Server) moveCommit(w http.ResponseWriter, r *http.Request) {
+	id := auth.FromContext(r.Context())
+	if !id.CanConfirmAsDev() {
+		writeErr(w, 403, "需要开发角色")
+		return
+	}
+	var in struct {
+		CommitID      string `json:"commit_id"`
+		TargetGroupID string `json:"target_group_id"`
+	}
+	if err := decode(r, &in); err != nil {
+		writeErr(w, 400, "请求体格式错误")
+		return
+	}
+	if in.CommitID == "" {
+		writeErr(w, 400, "commit_id 不能为空")
+		return
+	}
+	newGID, err := s.st.MoveCommit(r.Context(), in.CommitID, in.TargetGroupID, id.Username)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if newGID == "" {
+		writeErr(w, 404, "commit 不存在")
+		return
+	}
+	s.st.Audit(r.Context(), id.Username, "move_commit", "fix_commit", in.CommitID, in)
+	writeJSON(w, 200, map[string]string{"fix_group_id": newGID})
+}
+
+// linkCandidates GET /api/libraries/{id}/link-candidates（修复组四下拉的候选条目）。
+func (s *Server) linkCandidates(w http.ResponseWriter, r *http.Request) {
+	out, err := s.st.ListLinkCandidates(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, out)
+}

@@ -1,0 +1,257 @@
+// 同步调度器：定时/手动遍历已登记库与批次，拉 mirror、识别修复 commit 入库。
+// 产物解析由 ParseBatch 钩子注入（internal/parser 实现后装配），nil 时跳过。
+package gitfetch
+
+import (
+	"context"
+	"log/slog"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"scanfix/internal/store"
+)
+
+// Syncer 同步调度器。单库串行、多库并行（并发上限可配）。
+type Syncer struct {
+	st              *store.Store
+	gm              *Manager
+	interval        time.Duration
+	concurrency     int
+	excludePrefixes []string
+
+	// ParseBatch 产物解析钩子（item 2 装配）：在批次 head 变化后调用。
+	ParseBatch func(ctx context.Context, m *Mirror, b store.ScanBatch) error
+
+	running   atomic.Bool
+	mu        sync.Mutex
+	lastRunAt int64
+	lastErr   string
+}
+
+// NewSyncer 创建同步调度器。
+func NewSyncer(st *store.Store, gm *Manager, interval time.Duration, concurrency int, excludePrefixes string) *Syncer {
+	if concurrency <= 0 {
+		concurrency = 1
+	}
+	prefixes := []string{}
+	for _, p := range strings.Split(excludePrefixes, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			prefixes = append(prefixes, p)
+		}
+	}
+	return &Syncer{st: st, gm: gm, interval: interval, concurrency: concurrency, excludePrefixes: prefixes}
+}
+
+// Status 同步器运行状态。
+type Status struct {
+	Running   bool   `json:"running"`
+	Interval  string `json:"interval"`
+	LastRunAt int64  `json:"last_run_at"`
+	LastError string `json:"last_error"`
+}
+
+// Status 当前状态快照。
+func (s *Syncer) Status() Status {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return Status{Running: s.running.Load(), Interval: s.interval.String(), LastRunAt: s.lastRunAt, LastError: s.lastErr}
+}
+
+// PurgeMirror 删除库的 mirror 物理目录（admin 删库时调用，凭证卫生的一部分）。
+func (s *Syncer) PurgeMirror(libName string) error { return s.gm.Purge(libName) }
+
+// Start 定时循环（interval<=0 只响应手动触发）。随 ctx 退出。
+func (s *Syncer) Start(ctx context.Context) {
+	if s.interval <= 0 {
+		return
+	}
+	go func() {
+		t := time.NewTicker(s.interval)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				s.RunAsync()
+			}
+		}
+	}()
+}
+
+// RunAsync 异步触发一轮全量同步；已在跑时返回 false。
+func (s *Syncer) RunAsync() bool {
+	if !s.running.CompareAndSwap(false, true) {
+		return false
+	}
+	go func() {
+		defer s.running.Store(false)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		defer cancel()
+		err := s.RunOnce(ctx)
+		s.mu.Lock()
+		s.lastRunAt = time.Now().Unix()
+		if err != nil {
+			s.lastErr = err.Error()
+		} else {
+			s.lastErr = ""
+		}
+		s.mu.Unlock()
+	}()
+	return true
+}
+
+// RunOnce 同步全部库（并发上限内并行，库内批次串行）。
+func (s *Syncer) RunOnce(ctx context.Context) error {
+	libs, err := s.st.ListLibraries(ctx)
+	if err != nil {
+		return err
+	}
+	sem := make(chan struct{}, s.concurrency)
+	var wg sync.WaitGroup
+	for _, lib := range libs {
+		select {
+		case <-ctx.Done():
+			wg.Wait()
+			return ctx.Err()
+		default:
+		}
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(lib store.Library) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			if err := s.SyncLibrary(ctx, lib); err != nil {
+				slog.Error("同步库失败", "library", lib.Name, "err", err.Error())
+			}
+		}(lib)
+	}
+	wg.Wait()
+	return nil
+}
+
+// SyncLibrary 同步一个库：确保 mirror、拉取、逐批次处理。
+func (s *Syncer) SyncLibrary(ctx context.Context, lib store.Library) error {
+	batches, err := s.st.ListBatches(ctx, lib.ID)
+	if err != nil {
+		return err
+	}
+	if len(batches) == 0 {
+		return nil
+	}
+	m, err := s.gm.Ensure(ctx, lib.Name, lib.PrivateRepoURL)
+	if err != nil {
+		return s.failBatches(ctx, batches, err)
+	}
+	if err := m.Update(ctx, s.gm); err != nil {
+		return s.failBatches(ctx, batches, err)
+	}
+	for _, b := range batches {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		s.syncBatch(ctx, lib, m, b)
+	}
+	return nil
+}
+
+func (s *Syncer) failBatches(ctx context.Context, batches []store.ScanBatch, err error) error {
+	for _, b := range batches {
+		_ = s.st.SetBatchSyncResult(ctx, b.ID, "", "", 0, err)
+	}
+	return err
+}
+
+// syncBatch 同步单批次：检测 head 变化、定位产物基线、识别修复 commit、解析产物。
+func (s *Syncer) syncBatch(ctx context.Context, lib store.Library, m *Mirror, b store.ScanBatch) {
+	if err := s.st.SetBatchSyncing(ctx, b.ID); err != nil {
+		slog.Error("标记同步中失败", "batch", b.ID, "err", err.Error())
+		return
+	}
+	head, err := m.HeadSHA(ctx, s.gm, b.BranchName)
+	if err != nil {
+		s.finish(ctx, b, "", "", 0, err)
+		return
+	}
+	if head == "" {
+		s.finish(ctx, b, "", "", 0, errString("分支不存在: "+b.BranchName))
+		return
+	}
+	// head 未变且此前成功过：无需重扫 commit（产物解析钩子仍跑，幂等 upsert 由解析器保证）。
+	if head == b.HeadSHA && b.SyncStatus == "ok" {
+		if s.ParseBatch != nil {
+			if err := s.ParseBatch(ctx, m, b); err != nil {
+				slog.Error("解析产物失败", "batch", b.BranchName, "err", err.Error())
+			}
+		}
+		s.finish(ctx, b, head, b.BaselineSHA, 0, nil)
+		return
+	}
+
+	baseline := b.BaselineSHA
+	if baseline == "" {
+		if baseline, err = m.BaselineSHA(ctx, s.gm, b.BranchName); err != nil {
+			s.finish(ctx, b, head, "", 0, err)
+			return
+		}
+	}
+
+	commits, err := m.NewCommits(ctx, s.gm, b.BranchName, baseline)
+	if err != nil {
+		s.finish(ctx, b, head, baseline, 0, err)
+		return
+	}
+	var lastAt int64
+	newFix := 0
+	for _, c := range commits {
+		if c.CommittedAt > lastAt {
+			lastAt = c.CommittedAt
+		}
+		if !IsFixCommit(c, s.excludePrefixes) {
+			continue
+		}
+		created, err := s.st.AddFixCommitWithGroup(ctx, lib.ID, b.ID, store.FixCommitInput{
+			SHA: c.SHA, AuthorName: c.AuthorName, AuthorEmail: c.AuthorEmail,
+			Message: c.Subject, CommittedAt: c.CommittedAt, Files: c.Files, DiffStat: c.DiffStat,
+		})
+		if err != nil {
+			slog.Error("修复 commit 入库失败", "batch", b.BranchName, "sha", c.SHA, "err", err.Error())
+			continue
+		}
+		if created {
+			newFix++
+		}
+	}
+
+	if s.ParseBatch != nil {
+		b.HeadSHA, b.BaselineSHA = head, baseline
+		if err := s.ParseBatch(ctx, m, b); err != nil {
+			slog.Error("解析产物失败", "batch", b.BranchName, "err", err.Error())
+		}
+	}
+	slog.Info("批次同步完成", "library", lib.Name, "branch", b.BranchName,
+		"head", short(head), "baseline", short(baseline), "new_fix_commits", newFix)
+	s.finish(ctx, b, head, baseline, lastAt, nil)
+}
+
+func (s *Syncer) finish(ctx context.Context, b store.ScanBatch, head, baseline string, lastAt int64, err error) {
+	if e := s.st.SetBatchSyncResult(ctx, b.ID, head, baseline, lastAt, err); e != nil {
+		slog.Error("写同步结果失败", "batch", b.ID, "err", e.Error())
+	}
+	if err != nil {
+		slog.Error("批次同步失败", "branch", b.BranchName, "err", err.Error())
+	}
+}
+
+func short(sha string) string {
+	if len(sha) > 8 {
+		return sha[:8]
+	}
+	return sha
+}
+
+type errString string
+
+func (e errString) Error() string { return string(e) }

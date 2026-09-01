@@ -1,0 +1,191 @@
+// 原库 PR：一期人工录入 + 状态更新 + 原库测试结果录入。
+package store
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+)
+
+// UpstreamPR 原库 PR。
+type UpstreamPR struct {
+	ID                 string `json:"id"`
+	LibraryID          string `json:"library_id"`
+	LibraryName        string `json:"library_name"`
+	FixGroupID         string `json:"fix_group_id"`
+	FixGroupTitle      string `json:"fix_group_title"`
+	PRURL              string `json:"pr_url"`
+	PRTitle            string `json:"pr_title"`
+	TargetBranch       string `json:"target_branch"`
+	Status             string `json:"status"`
+	SubmittedBy        string `json:"submitted_by"`
+	SubmittedAt        int64  `json:"submitted_at"`
+	UpdatedBy          string `json:"updated_by"`
+	UpstreamTestResult string `json:"upstream_test_result"`
+	UpstreamTestNote   string `json:"upstream_test_note"`
+	UpstreamTestAt     int64  `json:"upstream_test_at"`
+	CreatedAt          int64  `json:"created_at"`
+}
+
+// PRInput PR 录入/更新输入（指针=可选更新）。
+type PRInput struct {
+	LibraryID          *string `json:"library_id"`
+	FixGroupID         *string `json:"fix_group_id"`
+	PRURL              *string `json:"pr_url"`
+	PRTitle            *string `json:"pr_title"`
+	TargetBranch       *string `json:"target_branch"`
+	Status             *string `json:"status"`
+	UpstreamTestResult *string `json:"upstream_test_result"`
+	UpstreamTestNote   *string `json:"upstream_test_note"`
+}
+
+func validPRStatus(s string) bool {
+	return s == "评审中" || s == "已合入" || s == "被拒" || s == "已关闭"
+}
+func validUpstreamResult(s string) bool {
+	return s == "通过" || s == "不通过" || s == "待定" || s == "无结果"
+}
+
+const prCols = `p.id,p.library_id,COALESCE(lib.name,''),COALESCE(p.fix_group_id,''),COALESCE(g.title,''),
+	p.pr_url,COALESCE(p.pr_title,''),COALESCE(p.target_branch,''),COALESCE(p.status,'评审中'),
+	COALESCE(p.submitted_by,''),COALESCE(p.submitted_at,0),COALESCE(p.updated_by,''),
+	COALESCE(p.upstream_test_result,''),COALESCE(p.upstream_test_note,''),COALESCE(p.upstream_test_at,0),p.created_at`
+
+func scanPR(sc interface{ Scan(...any) error }) (*UpstreamPR, error) {
+	var p UpstreamPR
+	if err := sc.Scan(&p.ID, &p.LibraryID, &p.LibraryName, &p.FixGroupID, &p.FixGroupTitle,
+		&p.PRURL, &p.PRTitle, &p.TargetBranch, &p.Status,
+		&p.SubmittedBy, &p.SubmittedAt, &p.UpdatedBy,
+		&p.UpstreamTestResult, &p.UpstreamTestNote, &p.UpstreamTestAt, &p.CreatedAt); err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+// ListPRs 原库 PR 列表（可按库过滤）。
+func (s *Store) ListPRs(ctx context.Context, libraryID string) ([]UpstreamPR, error) {
+	cond := `p.deleted_at IS NULL`
+	args := []any{}
+	if libraryID != "" {
+		cond += ` AND p.library_id=?`
+		args = append(args, libraryID)
+	}
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT `+prCols+` FROM upstream_prs p
+		LEFT JOIN libraries lib ON lib.id=p.library_id
+		LEFT JOIN fix_groups g ON g.id=p.fix_group_id
+		WHERE `+cond+` ORDER BY p.created_at DESC`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []UpstreamPR{}
+	for rows.Next() {
+		p, err := scanPR(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *p)
+	}
+	return out, rows.Err()
+}
+
+// GetPR 单条。
+func (s *Store) GetPR(ctx context.Context, id string) (*UpstreamPR, error) {
+	row := s.DB.QueryRowContext(ctx, `
+		SELECT `+prCols+` FROM upstream_prs p
+		LEFT JOIN libraries lib ON lib.id=p.library_id
+		LEFT JOIN fix_groups g ON g.id=p.fix_group_id
+		WHERE p.id=? AND p.deleted_at IS NULL`, id)
+	p, err := scanPR(row)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+// CreatePR 人工录入 PR（dev/admin）。
+func (s *Store) CreatePR(ctx context.Context, in PRInput, by string) (*UpstreamPR, error) {
+	if in.LibraryID == nil || *in.LibraryID == "" {
+		return nil, fmt.Errorf("library_id 不能为空")
+	}
+	if in.PRURL == nil || *in.PRURL == "" {
+		return nil, fmt.Errorf("pr_url 不能为空")
+	}
+	if in.Status != nil && *in.Status != "" && !validPRStatus(*in.Status) {
+		return nil, fmt.Errorf("status 非法")
+	}
+	if in.FixGroupID != nil && *in.FixGroupID != "" {
+		var cnt int
+		if err := s.DB.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM fix_groups WHERE id=? AND deleted_at IS NULL`, *in.FixGroupID).Scan(&cnt); err != nil {
+			return nil, err
+		}
+		if cnt == 0 {
+			return nil, fmt.Errorf("关联修复组不存在")
+		}
+	}
+	id := newID()
+	status := "评审中"
+	if in.Status != nil && *in.Status != "" {
+		status = *in.Status
+	}
+	if _, err := s.DB.ExecContext(ctx, `
+		INSERT INTO upstream_prs(id,library_id,fix_group_id,pr_url,pr_title,target_branch,status,submitted_by,submitted_at,updated_by)
+		VALUES(?,?,?,?,?,?,?,?,strftime('%s','now'),?)`,
+		id, *in.LibraryID, nz(deref(in.FixGroupID)), *in.PRURL, nz(deref(in.PRTitle)),
+		nz(deref(in.TargetBranch)), status, nz(by), nz(by)); err != nil {
+		return nil, err
+	}
+	return s.GetPR(ctx, id)
+}
+
+// UpdatePR 更新 PR 状态与原库测试结果。
+// 状态更新 dev/admin；原库测试结果三角色均可（路由层分别把关，本层不区分）。
+func (s *Store) UpdatePR(ctx context.Context, id string, in PRInput, by string) (*UpstreamPR, error) {
+	cur, err := s.GetPR(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if cur == nil {
+		return nil, nil
+	}
+	if in.PRTitle != nil {
+		cur.PRTitle = *in.PRTitle
+	}
+	if in.TargetBranch != nil {
+		cur.TargetBranch = *in.TargetBranch
+	}
+	if in.FixGroupID != nil {
+		cur.FixGroupID = *in.FixGroupID
+	}
+	if in.Status != nil {
+		if !validPRStatus(*in.Status) {
+			return nil, fmt.Errorf("status 非法")
+		}
+		cur.Status = *in.Status
+	}
+	if in.UpstreamTestResult != nil {
+		if *in.UpstreamTestResult != "" && !validUpstreamResult(*in.UpstreamTestResult) {
+			return nil, fmt.Errorf("upstream_test_result 非法")
+		}
+		cur.UpstreamTestResult = *in.UpstreamTestResult
+	}
+	if in.UpstreamTestNote != nil {
+		cur.UpstreamTestNote = *in.UpstreamTestNote
+	}
+	_, err = s.DB.ExecContext(ctx, `
+		UPDATE upstream_prs SET pr_title=?,target_branch=?,fix_group_id=?,status=?,updated_by=?,
+			upstream_test_result=?,upstream_test_note=?,
+			upstream_test_at=CASE WHEN ?='' THEN upstream_test_at ELSE strftime('%s','now') END
+		WHERE id=? AND deleted_at IS NULL`,
+		nz(cur.PRTitle), nz(cur.TargetBranch), nz(cur.FixGroupID), cur.Status, nz(by),
+		nz(cur.UpstreamTestResult), nz(cur.UpstreamTestNote), cur.UpstreamTestResult, id)
+	if err != nil {
+		return nil, err
+	}
+	return s.GetPR(ctx, id)
+}

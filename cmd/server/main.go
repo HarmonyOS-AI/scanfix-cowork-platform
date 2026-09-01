@@ -1,0 +1,153 @@
+// Command server 启动 scanfix 扫描修复协作平台（单二进制：API + 内嵌前端）。
+package main
+
+import (
+	"context"
+	"flag"
+	"io/fs"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	webui "scanfix"
+	"scanfix/internal/api"
+	"scanfix/internal/auth"
+	"scanfix/internal/backup"
+	"scanfix/internal/config"
+	"scanfix/internal/db"
+	"scanfix/internal/gitfetch"
+	"scanfix/internal/store"
+	"scanfix/internal/tlscert"
+)
+
+func main() {
+	cfgPath := flag.String("config", "config.json", "配置文件路径")
+	flag.Parse()
+
+	cfg, err := config.Load(*cfgPath)
+	if err != nil {
+		slog.Error("加载配置失败", "err", err.Error(), "path", *cfgPath)
+		os.Exit(1)
+	}
+	setupLogger(cfg)
+
+	database, err := db.Open(cfg.Server.DBPath, cfg.Server.BackupDir)
+	if err != nil {
+		slog.Error("打开数据库失败", "err", err.Error())
+		os.Exit(1)
+	}
+	defer database.Close()
+
+	st := store.New(database)
+	am := auth.NewManager(cfg)
+	bk := backup.New(database, cfg.Server.BackupDir, cfg.Server.BackupKeep, cfg.BackupInterval())
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	bk.Start(ctx)
+
+	// 同步器：定时拉私仓 mirror、识别修复 commit；产物解析钩子待 parser 包实现后装配。
+	gm := gitfetch.NewManager(cfg.Git.ReposDir, cfg.Git.Username, cfg.Git.Token)
+	sy := gitfetch.NewSyncer(st, gm,
+		time.Duration(cfg.Sync.IntervalMinutes)*time.Minute, cfg.Sync.Concurrency, cfg.Sync.ExcludePrefixes)
+	sy.Start(ctx)
+
+	webRoot, err := fs.Sub(webui.Files, "web")
+	if err != nil {
+		slog.Error("内嵌前端失败", "err", err.Error())
+		os.Exit(1)
+	}
+	srv := api.NewServer(st, am, bk, sy, webRoot, webui.OpenAPISpec)
+	httpSrv := &http.Server{Addr: cfg.Server.Addr, Handler: srv.Handler()}
+
+	// HTTPS：无域名 IP 直连场景，证书不存在则按本机 IP + 配置 IP 自动签发自签名证书。
+	if cfg.Server.TLSEnabled {
+		gen, hosts, err := tlscert.EnsureSelfSigned(cfg.Server.TLSCert, cfg.Server.TLSKey, cfg.Server.TLSHosts)
+		if err != nil {
+			slog.Error("准备 TLS 证书失败", "err", err.Error())
+			os.Exit(1)
+		}
+		if gen {
+			slog.Info("已自动生成自签名证书", "cert", cfg.Server.TLSCert, "key", cfg.Server.TLSKey, "san", hosts)
+		}
+	}
+
+	slog.Info("scanfix 启动",
+		"addr", cfg.Server.Addr,
+		"tls", cfg.Server.TLSEnabled,
+		"db", cfg.Server.DBPath,
+		"users", len(cfg.Users),
+		"tokens", len(cfg.Tokens),
+		"backup_interval", cfg.Server.BackupInterval,
+		"backup_keep", cfg.Server.BackupKeep,
+		"session_ttl", cfg.Server.SessionTTL,
+		"log_level", cfg.SlogLevel().String(),
+	)
+
+	// 可选：另起一个 HTTP 端口，把所有请求 308 跳转到 HTTPS（仅 TLS 开启时生效）。
+	var redirectSrv *http.Server
+	if cfg.Server.TLSEnabled && cfg.Server.HTTPRedirect != "" {
+		redirectSrv = &http.Server{Addr: cfg.Server.HTTPRedirect, Handler: httpsRedirect(cfg.Server.Addr)}
+		go func() {
+			if err := redirectSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				slog.Error("HTTP 跳转服务异常", "err", err.Error())
+			}
+		}()
+	}
+
+	go func() {
+		var err error
+		if cfg.Server.TLSEnabled {
+			err = httpSrv.ListenAndServeTLS(cfg.Server.TLSCert, cfg.Server.TLSKey)
+		} else {
+			err = httpSrv.ListenAndServe()
+		}
+		if err != nil && err != http.ErrServerClosed {
+			slog.Error("HTTP 服务异常", "err", err.Error())
+			os.Exit(1)
+		}
+	}()
+
+	<-ctx.Done()
+	slog.Info("收到退出信号，正在优雅关闭")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if redirectSrv != nil {
+		_ = redirectSrv.Shutdown(shutdownCtx)
+	}
+	_ = httpSrv.Shutdown(shutdownCtx)
+	slog.Info("已关闭")
+}
+
+// httpsRedirect 把进来的 HTTP 请求 308 跳到同主机的 HTTPS。
+// tlsAddr 形如 ":8443"，用于在目标 URL 上补端口（443 则省略）。
+func httpsRedirect(tlsAddr string) http.Handler {
+	_, port, _ := net.SplitHostPort(tlsAddr)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := r.Host
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h // 去掉来访的 HTTP 端口，换成 HTTPS 端口
+		}
+		target := "https://" + host
+		if port != "" && port != "443" {
+			target += ":" + port
+		}
+		target += r.URL.RequestURI()
+		http.Redirect(w, r, target, http.StatusPermanentRedirect)
+	})
+}
+
+func setupLogger(cfg *config.Config) {
+	opts := &slog.HandlerOptions{Level: cfg.SlogLevel()}
+	var h slog.Handler
+	if cfg.Server.LogFormat == "json" {
+		h = slog.NewJSONHandler(os.Stderr, opts)
+	} else {
+		h = slog.NewTextHandler(os.Stderr, opts)
+	}
+	slog.SetDefault(slog.New(h))
+}

@@ -1,0 +1,20 @@
+[Unit]
+Description=scanfix VOD-SCAN 扫描修复协作平台
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/scanfix
+ExecStart=/opt/scanfix/scanfix -config /opt/scanfix/config.json
+Restart=on-failure
+RestartSec=3
+# 数据与备份目录需可写；config.json 建议 chmod 600 且 owner=本服务用户
+User=admin
+Group=admin
+# 简单加固
+NoNewPrivileges=true
+ProtectSystem=full
+ReadWritePaths=/opt/scanfix
+
+[Install]
+WantedBy=multi-user.target

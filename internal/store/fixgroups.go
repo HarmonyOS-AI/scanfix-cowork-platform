@@ -1,0 +1,371 @@
+// 修复组：列表/详情/组级确认（四多选关联+修复状态）/人工并组移出/关联候选。
+// 关联语义（设计 6.1）：fix_links 组级行=组关联（四下拉）；commit 行=单 commit 覆盖组级。
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"strings"
+)
+
+// FixLink 一条关联（组级或 commit 级）。
+type FixLink struct {
+	ID         string  `json:"id"`
+	OwnerType  string  `json:"owner_type"` // group|commit
+	OwnerID    string  `json:"owner_id"`
+	TargetType string  `json:"target_type"` // whitebox_finding|whitebox_demo|blackbox_case|graybox_case
+	TargetID   string  `json:"target_id"`
+	TargetKey  string  `json:"target_key"` // 展示用：finding_key / case_key
+	Source     string  `json:"source"`     // ai|dev
+	Confidence float64 `json:"confidence"`
+}
+
+// FixCommit 组内一条 commit（含批次分支信息）。
+type FixCommit struct {
+	ID          string   `json:"id"`
+	FixGroupID  string   `json:"fix_group_id"`
+	BatchID     string   `json:"batch_id"`
+	BranchName  string   `json:"branch_name"`
+	BatchLabel  string   `json:"batch_label"` // 0.72_0824
+	SHA         string   `json:"sha"`
+	AuthorName  string   `json:"author_name"`
+	AuthorEmail string   `json:"author_email"`
+	Message     string   `json:"message"`
+	CommittedAt int64    `json:"committed_at"`
+	Files       []string `json:"files_changed"`
+	DiffStat    string   `json:"diff_stat"`
+}
+
+// FixGroup 修复组（列表与详情共用）。
+type FixGroup struct {
+	ID               string      `json:"id"`
+	LibraryID        string      `json:"library_id"`
+	LibraryName      string      `json:"library_name"`
+	Title            string      `json:"title"`
+	Status           string      `json:"status"`
+	DevConfirmedBy   string      `json:"dev_confirmed_by"`
+	DevConfirmedAt   int64       `json:"dev_confirmed_at"`
+	AIPrecheckStatus string      `json:"ai_precheck_status"`
+	AIPrecheckResult string      `json:"ai_precheck_result"`
+	CreatedAt        int64       `json:"created_at"`
+	CommitCount      int         `json:"commit_count"`
+	BatchLabels      []string    `json:"batch_labels"` // 覆盖批次（去重）
+	Commits          []FixCommit `json:"commits,omitempty"`
+	Links            []FixLink   `json:"links,omitempty"` // 组级关联
+}
+
+var validTargetTypes = map[string]bool{
+	"whitebox_finding": true, "whitebox_demo": true, "blackbox_case": true, "graybox_case": true,
+}
+
+// targetKeySQL fix_links → 目标条目 key 的关联查询片段。
+const targetKeySQL = `COALESCE(
+  (SELECT finding_key FROM whitebox_findings w WHERE w.id=l.target_id AND l.target_type='whitebox_finding'),
+  (SELECT case_key FROM whitebox_demos d WHERE d.id=l.target_id AND l.target_type='whitebox_demo'),
+  (SELECT case_key FROM blackbox_cases b WHERE b.id=l.target_id AND l.target_type='blackbox_case'),
+  (SELECT case_key FROM graybox_cases g WHERE g.id=l.target_id AND l.target_type='graybox_case'),
+  '')`
+
+func (s *Store) queryLinks(ctx context.Context, cond string, args ...any) ([]FixLink, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT l.id,l.owner_type,l.owner_id,l.target_type,l.target_id,`+targetKeySQL+`,
+		       COALESCE(l.source,''),COALESCE(l.confidence,0)
+		FROM fix_links l WHERE `+cond+` ORDER BY l.created_at`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []FixLink{}
+	for rows.Next() {
+		var l FixLink
+		if err := rows.Scan(&l.ID, &l.OwnerType, &l.OwnerID, &l.TargetType, &l.TargetID,
+			&l.TargetKey, &l.Source, &l.Confidence); err != nil {
+			return nil, err
+		}
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
+// ListFixGroups 修复组列表（可按库/状态过滤）。
+func (s *Store) ListFixGroups(ctx context.Context, libraryID, status string) ([]FixGroup, error) {
+	cond := `g.deleted_at IS NULL`
+	args := []any{}
+	if libraryID != "" {
+		cond += ` AND g.library_id=?`
+		args = append(args, libraryID)
+	}
+	if status != "" {
+		cond += ` AND g.status=?`
+		args = append(args, status)
+	}
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT g.id,g.library_id,COALESCE(lib.name,''),g.title,COALESCE(g.status,''),
+		       COALESCE(g.dev_confirmed_by,''),COALESCE(g.dev_confirmed_at,0),
+		       COALESCE(g.ai_precheck_status,''),COALESCE(g.ai_precheck_result,''),g.created_at,
+		       (SELECT COUNT(*) FROM fix_commits c WHERE c.fix_group_id=g.id AND c.deleted_at IS NULL),
+		       COALESCE((SELECT GROUP_CONCAT(DISTINCT (COALESCE(NULLIF(b.framework_version,''),'')||'_'||COALESCE(NULLIF(b.batch_date,''),'')))
+		         FROM fix_commits c JOIN scan_batches b ON b.id=c.batch_id
+		         WHERE c.fix_group_id=g.id AND c.deleted_at IS NULL),'')
+		FROM fix_groups g LEFT JOIN libraries lib ON lib.id=g.library_id
+		WHERE `+cond+` ORDER BY g.created_at DESC`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []FixGroup{}
+	for rows.Next() {
+		var g FixGroup
+		var labels string
+		if err := rows.Scan(&g.ID, &g.LibraryID, &g.LibraryName, &g.Title, &g.Status,
+			&g.DevConfirmedBy, &g.DevConfirmedAt, &g.AIPrecheckStatus, &g.AIPrecheckResult,
+			&g.CreatedAt, &g.CommitCount, &labels); err != nil {
+			return nil, err
+		}
+		g.BatchLabels = splitNonEmpty(labels)
+		out = append(out, g)
+	}
+	return out, rows.Err()
+}
+
+// GetFixGroup 组详情：组 + commits + 组级 links（commit 级覆盖随 commits 的 override 返回）。
+func (s *Store) GetFixGroup(ctx context.Context, id string) (*FixGroup, error) {
+	list, err := s.ListFixGroups(ctx, "", "")
+	if err != nil {
+		return nil, err
+	}
+	var g *FixGroup
+	for i := range list {
+		if list[i].ID == id {
+			g = &list[i]
+			break
+		}
+	}
+	if g == nil {
+		return nil, nil
+	}
+	// commits（含批次分支）
+	crows, err := s.DB.QueryContext(ctx, `
+		SELECT c.id,c.fix_group_id,c.batch_id,COALESCE(b.branch_name,''),
+		       (COALESCE(NULLIF(b.framework_version,''),'')||'_'||COALESCE(NULLIF(b.batch_date,''),'')),
+		       c.sha,COALESCE(c.author_name,''),COALESCE(c.author_email,''),COALESCE(c.message,''),
+		       COALESCE(c.committed_at,0),COALESCE(c.files_changed,'[]'),COALESCE(c.diff_stat,'')
+		FROM fix_commits c LEFT JOIN scan_batches b ON b.id=c.batch_id
+		WHERE c.fix_group_id=? AND c.deleted_at IS NULL ORDER BY c.committed_at`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer crows.Close()
+	g.Commits = []FixCommit{}
+	for crows.Next() {
+		var cm FixCommit
+		var files string
+		if err := crows.Scan(&cm.ID, &cm.FixGroupID, &cm.BatchID, &cm.BranchName, &cm.BatchLabel,
+			&cm.SHA, &cm.AuthorName, &cm.AuthorEmail, &cm.Message, &cm.CommittedAt, &files, &cm.DiffStat); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal([]byte(files), &cm.Files)
+		if cm.Files == nil {
+			cm.Files = []string{}
+		}
+		g.Commits = append(g.Commits, cm)
+	}
+	if err := crows.Err(); err != nil {
+		return nil, err
+	}
+	links, err := s.queryLinks(ctx, `l.owner_type='group' AND l.owner_id=?`, id)
+	if err != nil {
+		return nil, err
+	}
+	g.Links = links
+	return g, nil
+}
+
+// GetCommitLinks 单 commit 的覆盖关联（commit 级 fix_links 行）。
+func (s *Store) GetCommitLinks(ctx context.Context, commitID string) ([]FixLink, error) {
+	return s.queryLinks(ctx, `l.owner_type='commit' AND l.owner_id=?`, commitID)
+}
+
+// FixLinkInput 组级确认提交的关联项。
+type FixLinkInput struct {
+	TargetType string `json:"target_type"`
+	TargetID   string `json:"target_id"`
+}
+
+// ConfirmFixGroup 组级确认：单事务重写组级 fix_links（source=dev）+ 状态 + 归因。
+// status ∈ 修复中|修复完成；AI 预审预选保留不动（ai_precheck_* 由预审 job 维护）。
+func (s *Store) ConfirmFixGroup(ctx context.Context, id, status string, links []FixLinkInput, by string) (bool, error) {
+	if status != "修复中" && status != "修复完成" {
+		return false, fmt.Errorf("status 非法（应为 修复中|修复完成）")
+	}
+	g, err := s.GetFixGroup(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	if g == nil {
+		return false, nil
+	}
+	for _, l := range links {
+		if !validTargetTypes[l.TargetType] || l.TargetID == "" {
+			return false, fmt.Errorf("关联目标非法: %q", l.TargetType)
+		}
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM fix_links WHERE owner_type='group' AND owner_id=?`, id); err != nil {
+		return false, err
+	}
+	for _, l := range links {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO fix_links(id,owner_type,owner_id,target_type,target_id,source) VALUES(?,?,?,?,?,'dev')`,
+			newID(), "group", id, l.TargetType, l.TargetID); err != nil {
+			return false, err
+		}
+	}
+	res, err := tx.ExecContext(ctx, `
+		UPDATE fix_groups SET status=?,dev_confirmed_by=?,dev_confirmed_at=strftime('%s','now')
+		WHERE id=? AND deleted_at IS NULL`, status, nz(by), id)
+	if err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// ReopenFixGroup 重开已完成组（修复完成 → 修复中，恢复参与聚合）。
+func (s *Store) ReopenFixGroup(ctx context.Context, id string) (bool, error) {
+	res, err := s.DB.ExecContext(ctx,
+		`UPDATE fix_groups SET status='修复中' WHERE id=? AND status='修复完成' AND deleted_at IS NULL`, id)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// MoveCommit 人工调整归组：targetGroupID 非空=并入既有组；为空=移出为独立新组（状态待确认）。
+func (s *Store) MoveCommit(ctx context.Context, commitID, targetGroupID, by string) (string, error) {
+	var batchID, oldGroup string
+	err := s.DB.QueryRowContext(ctx,
+		`SELECT batch_id,fix_group_id FROM fix_commits WHERE id=? AND deleted_at IS NULL`, commitID).
+		Scan(&batchID, &oldGroup)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if targetGroupID == "" {
+		// 移出：新建单 commit 组
+		var libraryID, message string
+		if err := s.DB.QueryRowContext(ctx,
+			`SELECT b.library_id,COALESCE(c.message,'') FROM scan_batches b, fix_commits c WHERE c.id=? AND b.id=c.batch_id`,
+			commitID).Scan(&libraryID, &message); err != nil {
+			return "", err
+		}
+		title := message
+		if i := indexByte(title, '\n'); i >= 0 {
+			title = title[:i]
+		}
+		if title == "" {
+			title = commitID
+		}
+		targetGroupID = newID()
+		if _, err := s.DB.ExecContext(ctx,
+			`INSERT INTO fix_groups(id,library_id,title,status) VALUES(?,?,?,'待确认')`,
+			targetGroupID, libraryID, title); err != nil {
+			return "", err
+		}
+	} else {
+		var cnt int
+		if err := s.DB.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM fix_groups WHERE id=? AND deleted_at IS NULL`, targetGroupID).Scan(&cnt); err != nil {
+			return "", err
+		}
+		if cnt == 0 {
+			return "", fmt.Errorf("目标修复组不存在")
+		}
+	}
+	if _, err := s.DB.ExecContext(ctx,
+		`UPDATE fix_commits SET fix_group_id=? WHERE id=?`, targetGroupID, commitID); err != nil {
+		return "", err
+	}
+	return targetGroupID, nil
+}
+
+func indexByte(s string, b byte) int {
+	for i := 0; i < len(s); i++ {
+		if s[i] == b {
+			return i
+		}
+	}
+	return -1
+}
+
+// LinkCandidates 修复组确认四个多选下拉的候选：该库未闭环四类条目。
+type LinkCandidate struct {
+	ID    string `json:"id"`
+	Key   string `json:"key"`
+	Title string `json:"title"`
+}
+
+// ListLinkCandidates 返回四类候选清单（key + title + id）。
+func (s *Store) ListLinkCandidates(ctx context.Context, libraryID string) (map[string][]LinkCandidate, error) {
+	out := map[string][]LinkCandidate{
+		"whitebox_finding": {}, "whitebox_demo": {}, "blackbox_case": {}, "graybox_case": {},
+	}
+	queries := map[string]string{
+		"whitebox_finding": `SELECT f.id,f.finding_key,f.title FROM whitebox_findings f
+			JOIN scan_batches b ON b.id=f.batch_id
+			WHERE b.library_id=? AND f.deleted_at IS NULL AND b.deleted_at IS NULL
+			  AND NOT (f.dev_verdict='非问题' AND f.test_verdict='非问题')
+			ORDER BY f.finding_key`,
+		"whitebox_demo": `SELECT t.id,t.case_key,COALESCE(t.title,'') FROM whitebox_demos t
+			JOIN scan_batches b ON b.id=t.batch_id
+			WHERE b.library_id=? AND t.deleted_at IS NULL AND b.deleted_at IS NULL ORDER BY t.case_key`,
+		"blackbox_case": `SELECT t.id,t.case_key,t.title FROM blackbox_cases t
+			JOIN scan_batches b ON b.id=t.batch_id
+			WHERE b.library_id=? AND t.deleted_at IS NULL AND b.deleted_at IS NULL ORDER BY t.case_key`,
+		"graybox_case": `SELECT t.id,t.case_key,COALESCE(t.title,'') FROM graybox_cases t
+			JOIN scan_batches b ON b.id=t.batch_id
+			WHERE b.library_id=? AND t.deleted_at IS NULL AND b.deleted_at IS NULL ORDER BY t.case_key`,
+	}
+	for typ, q := range queries {
+		rows, err := s.DB.QueryContext(ctx, q, libraryID)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var c LinkCandidate
+			if err := rows.Scan(&c.ID, &c.Key, &c.Title); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[typ] = append(out[typ], c)
+		}
+		rows.Close()
+	}
+	return out, nil
+}
+
+func splitNonEmpty(s string) []string {
+	if s == "" {
+		return []string{}
+	}
+	parts := []string{}
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimSpace(p); p != "" && p != "_" {
+			parts = append(parts, p)
+		}
+	}
+	return parts
+}

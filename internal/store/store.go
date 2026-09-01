@@ -1,0 +1,569 @@
+// Package store 封装所有数据库读写（软删、审计、库/批次 CRUD、双角色确认更新）。
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"github.com/google/uuid"
+)
+
+// Store 数据访问层。
+type Store struct {
+	DB *sql.DB
+}
+
+// New 创建 Store。
+func New(db *sql.DB) *Store { return &Store{DB: db} }
+
+func newID() string { return uuid.NewString() }
+
+// nz 空串转 NULL；nzi 0 转 NULL。
+func nz(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+func nzi(n int) any {
+	if n == 0 {
+		return nil
+	}
+	return n
+}
+
+// Audit 写一条审计记录（失败仅忽略，不影响主流程）。
+func (s *Store) Audit(ctx context.Context, username, action, entityType, entityID string, detail any) {
+	var d string
+	if detail != nil {
+		if b, err := json.Marshal(detail); err == nil {
+			d = string(b)
+		}
+	}
+	_, _ = s.DB.ExecContext(ctx,
+		`INSERT INTO audit_log(id,username,action,entity_type,entity_id,detail) VALUES(?,?,?,?,?,?)`,
+		newID(), username, action, entityType, nz(entityID), d)
+}
+
+// ---------- Library ----------
+
+// Library 一个三方库（原始仓 A + 备份私仓 B）。
+type Library struct {
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	PrivateRepoURL  string `json:"private_repo_url"`
+	UpstreamRepoURL string `json:"upstream_repo_url"`
+	ProjectType     string `json:"project_type"`
+	DevOwner        string `json:"dev_owner"`
+	TestOwner       string `json:"test_owner"`
+	CreatedBy       string `json:"created_by"`
+	CreatedAt       int64  `json:"created_at"`
+	UpdatedAt       int64  `json:"updated_at"`
+	BatchCount      int    `json:"batch_count"` // 列表附带：未删批次数
+}
+
+type LibraryInput struct {
+	Name            *string `json:"name"`
+	PrivateRepoURL  *string `json:"private_repo_url"`
+	UpstreamRepoURL *string `json:"upstream_repo_url"`
+	ProjectType     *string `json:"project_type"`
+	DevOwner        *string `json:"dev_owner"`
+	TestOwner       *string `json:"test_owner"`
+}
+
+func (s *Store) ListLibraries(ctx context.Context) ([]Library, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT l.id,l.name,l.private_repo_url,l.upstream_repo_url,COALESCE(l.project_type,''),
+		       COALESCE(l.dev_owner,''),COALESCE(l.test_owner,''),COALESCE(l.created_by,''),
+		       l.created_at,l.updated_at,
+		       (SELECT COUNT(*) FROM scan_batches b WHERE b.library_id=l.id AND b.deleted_at IS NULL)
+		FROM libraries l WHERE l.deleted_at IS NULL ORDER BY l.created_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Library{}
+	for rows.Next() {
+		var l Library
+		if err := rows.Scan(&l.ID, &l.Name, &l.PrivateRepoURL, &l.UpstreamRepoURL, &l.ProjectType,
+			&l.DevOwner, &l.TestOwner, &l.CreatedBy, &l.CreatedAt, &l.UpdatedAt, &l.BatchCount); err != nil {
+			return nil, err
+		}
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetLibrary(ctx context.Context, id string) (*Library, error) {
+	var l Library
+	err := s.DB.QueryRowContext(ctx, `
+		SELECT l.id,l.name,l.private_repo_url,l.upstream_repo_url,COALESCE(l.project_type,''),
+		       COALESCE(l.dev_owner,''),COALESCE(l.test_owner,''),COALESCE(l.created_by,''),
+		       l.created_at,l.updated_at,0
+		FROM libraries l WHERE l.id=? AND l.deleted_at IS NULL`, id).
+		Scan(&l.ID, &l.Name, &l.PrivateRepoURL, &l.UpstreamRepoURL, &l.ProjectType,
+			&l.DevOwner, &l.TestOwner, &l.CreatedBy, &l.CreatedAt, &l.UpdatedAt, &l.BatchCount)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &l, nil
+}
+
+func (s *Store) CreateLibrary(ctx context.Context, in LibraryInput, createdBy string) (*Library, error) {
+	if in.Name == nil || *in.Name == "" {
+		return nil, fmt.Errorf("name 不能为空")
+	}
+	if in.PrivateRepoURL == nil || *in.PrivateRepoURL == "" {
+		return nil, fmt.Errorf("private_repo_url 不能为空")
+	}
+	if in.UpstreamRepoURL == nil || *in.UpstreamRepoURL == "" {
+		return nil, fmt.Errorf("upstream_repo_url 不能为空")
+	}
+	if in.ProjectType != nil && *in.ProjectType != "" &&
+		*in.ProjectType != "flutter" && *in.ProjectType != "rn" && *in.ProjectType != "sdk" {
+		return nil, fmt.Errorf("project_type 非法，应为 flutter|rn|sdk")
+	}
+	id := newID()
+	if _, err := s.DB.ExecContext(ctx, `
+		INSERT INTO libraries(id,name,private_repo_url,upstream_repo_url,project_type,dev_owner,test_owner,created_by)
+		VALUES(?,?,?,?,?,?,?,?)`,
+		id, *in.Name, *in.PrivateRepoURL, *in.UpstreamRepoURL,
+		nz(deref(in.ProjectType)), nz(deref(in.DevOwner)), nz(deref(in.TestOwner)), nz(createdBy)); err != nil {
+		if strings.Contains(err.Error(), "UNIQUE") {
+			return nil, fmt.Errorf("已存在同 private_repo_url 的库")
+		}
+		return nil, err
+	}
+	return s.GetLibrary(ctx, id)
+}
+
+func (s *Store) UpdateLibrary(ctx context.Context, id string, in LibraryInput) (*Library, error) {
+	cur, err := s.GetLibrary(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if cur == nil {
+		return nil, nil
+	}
+	if in.Name != nil {
+		cur.Name = *in.Name
+	}
+	if in.PrivateRepoURL != nil {
+		cur.PrivateRepoURL = *in.PrivateRepoURL
+	}
+	if in.UpstreamRepoURL != nil {
+		cur.UpstreamRepoURL = *in.UpstreamRepoURL
+	}
+	if in.ProjectType != nil {
+		cur.ProjectType = *in.ProjectType
+	}
+	if in.DevOwner != nil {
+		cur.DevOwner = *in.DevOwner
+	}
+	if in.TestOwner != nil {
+		cur.TestOwner = *in.TestOwner
+	}
+	if _, err := s.DB.ExecContext(ctx, `
+		UPDATE libraries SET name=?,private_repo_url=?,upstream_repo_url=?,project_type=?,dev_owner=?,test_owner=? WHERE id=?`,
+		cur.Name, cur.PrivateRepoURL, cur.UpstreamRepoURL, nz(cur.ProjectType), nz(cur.DevOwner), nz(cur.TestOwner), id); err != nil {
+		return nil, err
+	}
+	return s.GetLibrary(ctx, id)
+}
+
+// DeleteLibrary 软删库（单事务内级联软删：批次→四类条目/测试集/修复commit；库级：修复组/问题族/PR）。
+func (s *Store) DeleteLibrary(ctx context.Context, id string) (bool, error) {
+	return s.cascadeDelete(ctx, func(tx *sql.Tx) (int64, error) {
+		for _, t := range []string{"issue_families", "upstream_prs", "fix_groups"} {
+			if _, err := tx.ExecContext(ctx, `UPDATE `+t+` SET deleted_at=strftime('%s','now') WHERE library_id=? AND deleted_at IS NULL`, id); err != nil {
+				return 0, err
+			}
+		}
+		if err := cascadeDeleteBatches(ctx, tx, `library_id=?`, id); err != nil {
+			return 0, err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE scan_batches SET deleted_at=strftime('%s','now') WHERE library_id=? AND deleted_at IS NULL`, id); err != nil {
+			return 0, err
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE libraries SET deleted_at=strftime('%s','now') WHERE id=? AND deleted_at IS NULL`, id)
+		if err != nil {
+			return 0, err
+		}
+		return res.RowsAffected()
+	})
+}
+
+// ---------- ScanBatch ----------
+
+// ScanBatch 一个扫描批次（库 × 私仓扫描分支）。
+type ScanBatch struct {
+	ID               string `json:"id"`
+	LibraryID        string `json:"library_id"`
+	BranchName       string `json:"branch_name"`
+	FrameworkVersion string `json:"framework_version"`
+	BatchDate        string `json:"batch_date"`
+	BaseBranch       string `json:"base_branch"`
+	HeadSHA          string `json:"head_sha"`
+	BaselineSHA      string `json:"baseline_sha"`
+	LastSyncedAt     int64  `json:"last_synced_at"`
+	SyncStatus       string `json:"sync_status"`
+	SyncError        string `json:"sync_error"`
+	CreatedBy        string `json:"created_by"`
+	CreatedAt        int64  `json:"created_at"`
+}
+
+type BatchInput struct {
+	BranchName       *string `json:"branch_name"`
+	FrameworkVersion *string `json:"framework_version"`
+	BatchDate        *string `json:"batch_date"`
+	BaseBranch       *string `json:"base_branch"`
+}
+
+const batchCols = `id,library_id,branch_name,COALESCE(framework_version,''),COALESCE(batch_date,''),
+	COALESCE(base_branch,''),COALESCE(head_sha,''),COALESCE(baseline_sha,''),
+	COALESCE(last_synced_at,0),COALESCE(sync_status,'pending'),COALESCE(sync_error,''),
+	COALESCE(created_by,''),created_at`
+
+func scanBatch(sc interface{ Scan(...any) error }) (*ScanBatch, error) {
+	var b ScanBatch
+	if err := sc.Scan(&b.ID, &b.LibraryID, &b.BranchName, &b.FrameworkVersion, &b.BatchDate,
+		&b.BaseBranch, &b.HeadSHA, &b.BaselineSHA, &b.LastSyncedAt, &b.SyncStatus, &b.SyncError,
+		&b.CreatedBy, &b.CreatedAt); err != nil {
+		return nil, err
+	}
+	return &b, nil
+}
+
+func (s *Store) ListBatches(ctx context.Context, libraryID string) ([]ScanBatch, error) {
+	rows, err := s.DB.QueryContext(ctx,
+		`SELECT `+batchCols+` FROM scan_batches WHERE library_id=? AND deleted_at IS NULL ORDER BY created_at DESC`, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ScanBatch{}
+	for rows.Next() {
+		b, err := scanBatch(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *b)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetBatch(ctx context.Context, id string) (*ScanBatch, error) {
+	row := s.DB.QueryRowContext(ctx,
+		`SELECT `+batchCols+` FROM scan_batches WHERE id=? AND deleted_at IS NULL`, id)
+	b, err := scanBatch(row)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+func (s *Store) CreateBatch(ctx context.Context, libraryID string, in BatchInput, createdBy string) (*ScanBatch, error) {
+	if in.BranchName == nil || *in.BranchName == "" {
+		return nil, fmt.Errorf("branch_name 不能为空")
+	}
+	if _, err := s.GetLibrary(ctx, libraryID); err != nil {
+		return nil, err
+	}
+	id := newID()
+	if _, err := s.DB.ExecContext(ctx, `
+		INSERT INTO scan_batches(id,library_id,branch_name,framework_version,batch_date,base_branch,created_by,sync_status)
+		VALUES(?,?,?,?,?,?,?,'pending')`,
+		id, libraryID, *in.BranchName, nz(deref(in.FrameworkVersion)), nz(deref(in.BatchDate)), nz(deref(in.BaseBranch)), nz(createdBy)); err != nil {
+		if strings.Contains(err.Error(), "UNIQUE") {
+			return nil, fmt.Errorf("该库已登记同名分支")
+		}
+		return nil, err
+	}
+	return s.GetBatch(ctx, id)
+}
+
+func (s *Store) UpdateBatch(ctx context.Context, id string, in BatchInput) (*ScanBatch, error) {
+	cur, err := s.GetBatch(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if cur == nil {
+		return nil, nil
+	}
+	if in.BranchName != nil {
+		cur.BranchName = *in.BranchName
+	}
+	if in.FrameworkVersion != nil {
+		cur.FrameworkVersion = *in.FrameworkVersion
+	}
+	if in.BatchDate != nil {
+		cur.BatchDate = *in.BatchDate
+	}
+	if in.BaseBranch != nil {
+		cur.BaseBranch = *in.BaseBranch
+	}
+	if _, err := s.DB.ExecContext(ctx, `
+		UPDATE scan_batches SET branch_name=?,framework_version=?,batch_date=?,base_branch=? WHERE id=?`,
+		cur.BranchName, nz(cur.FrameworkVersion), nz(cur.BatchDate), nz(cur.BaseBranch), id); err != nil {
+		return nil, err
+	}
+	return s.GetBatch(ctx, id)
+}
+
+// DeleteBatch 软删批次（单事务内级联软删四类条目/测试集/修复commit）。
+func (s *Store) DeleteBatch(ctx context.Context, id string) (bool, error) {
+	return s.cascadeDelete(ctx, func(tx *sql.Tx) (int64, error) {
+		if err := cascadeDeleteBatches(ctx, tx, `id=?`, id); err != nil {
+			return 0, err
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE scan_batches SET deleted_at=strftime('%s','now') WHERE id=? AND deleted_at IS NULL`, id)
+		if err != nil {
+			return 0, err
+		}
+		return res.RowsAffected()
+	})
+}
+
+func (s *Store) cascadeDelete(ctx context.Context, fn func(tx *sql.Tx) (int64, error)) (bool, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	n, err := fn(tx)
+	if err != nil {
+		_ = tx.Rollback()
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+// cascadeDeleteBatches 软删批次的全部子表，cond 是 scan_batches 的 WHERE 片段（不含 deleted_at 过滤）。
+func cascadeDeleteBatches(ctx context.Context, tx *sql.Tx, cond string, args ...any) error {
+	for _, t := range []string{
+		"whitebox_findings", "whitebox_demos", "blackbox_cases", "graybox_cases",
+		"test_suites", "fix_commits",
+	} {
+		if _, err := tx.ExecContext(ctx, `UPDATE `+t+` SET deleted_at=strftime('%s','now')
+			WHERE deleted_at IS NULL AND batch_id IN (SELECT id FROM scan_batches WHERE `+cond+` AND deleted_at IS NULL)`, args...); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE test_suite_cases SET deleted_at=strftime('%s','now')
+		WHERE deleted_at IS NULL AND suite_id IN (SELECT id FROM test_suites WHERE batch_id IN (SELECT id FROM scan_batches WHERE `+cond+` AND deleted_at IS NULL))`, args...); err != nil {
+		return err
+	}
+	return nil
+}
+
+// ---------- 白盒问题（骨架：列表 + 双角色确认） ----------
+
+// Finding 列表行。
+type Finding struct {
+	ID                string `json:"id"`
+	BatchID           string `json:"batch_id"`
+	FindingKey        string `json:"finding_key"`
+	Title             string `json:"title"`
+	ProblemType       string `json:"problem_type"`
+	ChecklistCategory string `json:"checklist_category"`
+	File              string `json:"file"`
+	Line              int    `json:"line"`
+	Symbol            string `json:"symbol"`
+	Description       string `json:"description"`
+	NeedsReview       bool   `json:"needs_review"`
+	FamilyID          string `json:"family_id"`
+	FamilyTitle       string `json:"family_title"`
+	DerivedStatus     string `json:"derived_status"` // 综合状态（设计 6.2，查询期派生）
+	DevVerdict        string `json:"dev_verdict"`
+	DevProblemType    string `json:"dev_problem_type"`
+	DevSeverity       string `json:"dev_severity"`
+	DevNote           string `json:"dev_note"`
+	DevConfirmedBy    string `json:"dev_confirmed_by"`
+	DevConfirmedAt    int64  `json:"dev_confirmed_at"`
+	TestVerdict       string `json:"test_verdict"`
+	TestNote          string `json:"test_note"`
+	TestConfirmedBy   string `json:"test_confirmed_by"`
+	TestConfirmedAt   int64  `json:"test_confirmed_at"`
+}
+
+func (s *Store) ListFindings(ctx context.Context, batchID string) ([]Finding, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT f.id,f.batch_id,f.finding_key,f.title,COALESCE(f.problem_type,''),COALESCE(f.checklist_category,''),
+		       COALESCE(f.file,''),COALESCE(f.line,0),COALESCE(f.symbol,''),COALESCE(f.description,''),
+		       COALESCE(f.needs_review,0),COALESCE(f.family_id,''),COALESCE(fam.title,''),
+		       COALESCE(f.dev_verdict,'待确认'),COALESCE(f.dev_problem_type,''),COALESCE(f.dev_severity,''),
+		       COALESCE(f.dev_note,''),COALESCE(f.dev_confirmed_by,''),COALESCE(f.dev_confirmed_at,0),
+		       COALESCE(f.test_verdict,'待确认'),COALESCE(f.test_note,''),COALESCE(f.test_confirmed_by,''),COALESCE(f.test_confirmed_at,0)
+		FROM whitebox_findings f LEFT JOIN issue_families fam ON fam.id=f.family_id
+		WHERE f.batch_id=? AND f.deleted_at IS NULL ORDER BY f.finding_key`, batchID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Finding{}
+	for rows.Next() {
+		var f Finding
+		if err := rows.Scan(&f.ID, &f.BatchID, &f.FindingKey, &f.Title, &f.ProblemType, &f.ChecklistCategory,
+			&f.File, &f.Line, &f.Symbol, &f.Description,
+			&f.NeedsReview, &f.FamilyID, &f.FamilyTitle,
+			&f.DevVerdict, &f.DevProblemType, &f.DevSeverity, &f.DevNote, &f.DevConfirmedBy, &f.DevConfirmedAt,
+			&f.TestVerdict, &f.TestNote, &f.TestConfirmedBy, &f.TestConfirmedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// 综合状态派生（逐行小查询；批次规模 < 千级，可接受。将来可优化为批量子查询）
+	for i := range out {
+		chain, err := s.loadFindingChain(ctx, out[i].ID, out[i].FindingKey)
+		if err != nil {
+			return nil, err
+		}
+		out[i].DerivedStatus = deriveFindingStatus(out[i].DevVerdict, out[i].TestVerdict,
+			chain.GroupStatuses, chain.VerifyTotal, chain.VerifyPass, chain.LatestPRStatus, chain.LatestUpstreamRes)
+	}
+	return out, nil
+}
+
+// DevConfirm 写开发确认列。
+func (s *Store) DevConfirm(ctx context.Context, id, verdict, problemType, severity, note, by string) (bool, error) {
+	if verdict != "是问题" && verdict != "非问题" && verdict != "待确认" {
+		return false, fmt.Errorf("verdict 非法")
+	}
+	res, err := s.DB.ExecContext(ctx, `
+		UPDATE whitebox_findings SET dev_verdict=?,dev_problem_type=?,dev_severity=?,dev_note=?,dev_confirmed_by=?,dev_confirmed_at=strftime('%s','now')
+		WHERE id=? AND deleted_at IS NULL`, verdict, nz(problemType), nz(severity), nz(note), nz(by), id)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// TestConfirm 写测试确认列。
+func (s *Store) TestConfirm(ctx context.Context, id, verdict, note, by string) (bool, error) {
+	if verdict != "是问题" && verdict != "非问题" && verdict != "待确认" {
+		return false, fmt.Errorf("verdict 非法")
+	}
+	res, err := s.DB.ExecContext(ctx, `
+		UPDATE whitebox_findings SET test_verdict=?,test_note=?,test_confirmed_by=?,test_confirmed_at=strftime('%s','now')
+		WHERE id=? AND deleted_at IS NULL`, verdict, nz(note), nz(by), id)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// ---------- 概览统计 ----------
+
+// StatItem 一个分组计数。
+type StatItem struct {
+	Key   string `json:"key"`
+	Count int    `json:"count"`
+}
+
+// Stats 概览。
+type Stats struct {
+	Libraries        int        `json:"libraries"`
+	Batches          int        `json:"batches"`
+	Findings         int        `json:"findings"`
+	FindingsDevDone  int        `json:"findings_dev_done"`
+	FindingsTestDone int        `json:"findings_test_done"`
+	FixGroupsPending int        `json:"fix_groups_pending"`
+	ByFramework      []StatItem `json:"by_framework"`
+}
+
+func (s *Store) Stats(ctx context.Context) (*Stats, error) {
+	st := &Stats{ByFramework: []StatItem{}}
+	q := func(sqlq string, dst *int) error {
+		return s.DB.QueryRowContext(ctx, sqlq).Scan(dst)
+	}
+	if err := q(`SELECT COUNT(*) FROM libraries WHERE deleted_at IS NULL`, &st.Libraries); err != nil {
+		return nil, err
+	}
+	if err := q(`SELECT COUNT(*) FROM scan_batches WHERE deleted_at IS NULL`, &st.Batches); err != nil {
+		return nil, err
+	}
+	if err := q(`SELECT COUNT(*) FROM whitebox_findings WHERE deleted_at IS NULL`, &st.Findings); err != nil {
+		return nil, err
+	}
+	if err := q(`SELECT COUNT(*) FROM whitebox_findings WHERE deleted_at IS NULL AND dev_confirmed_at IS NOT NULL`, &st.FindingsDevDone); err != nil {
+		return nil, err
+	}
+	if err := q(`SELECT COUNT(*) FROM whitebox_findings WHERE deleted_at IS NULL AND test_confirmed_at IS NOT NULL`, &st.FindingsTestDone); err != nil {
+		return nil, err
+	}
+	if err := q(`SELECT COUNT(*) FROM fix_groups WHERE deleted_at IS NULL AND status='待确认'`, &st.FixGroupsPending); err != nil {
+		return nil, err
+	}
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT COALESCE(NULLIF(framework_version,''),'(未标注)') k, COUNT(*) c
+		FROM scan_batches WHERE deleted_at IS NULL GROUP BY k ORDER BY c DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var it StatItem
+		if err := rows.Scan(&it.Key, &it.Count); err != nil {
+			return nil, err
+		}
+		st.ByFramework = append(st.ByFramework, it)
+	}
+	return st, rows.Err()
+}
+
+// ---------- 审计查询 ----------
+
+type AuditRow struct {
+	ID         string `json:"id"`
+	Username   string `json:"username"`
+	Action     string `json:"action"`
+	EntityType string `json:"entity_type"`
+	EntityID   string `json:"entity_id"`
+	Detail     string `json:"detail"`
+	CreatedAt  int64  `json:"created_at"`
+}
+
+func (s *Store) AuditLog(ctx context.Context, limit int) ([]AuditRow, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT id,COALESCE(username,''),COALESCE(action,''),COALESCE(entity_type,''),COALESCE(entity_id,''),COALESCE(detail,''),created_at
+		FROM audit_log ORDER BY created_at DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []AuditRow{}
+	for rows.Next() {
+		var r AuditRow
+		if err := rows.Scan(&r.ID, &r.Username, &r.Action, &r.EntityType, &r.EntityID, &r.Detail, &r.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func deref(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
+}

@@ -1,0 +1,76 @@
+// 验证测试集 API：列表、逐条验证（测试列/开发自验列）、空模板下载。
+package api
+
+import (
+	"net/http"
+
+	"scanfix/internal/auth"
+)
+
+// listTestSuites GET /api/batches/{id}/test-suites
+func (s *Server) listTestSuites(w http.ResponseWriter, r *http.Request) {
+	out, err := s.st.ListTestSuites(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, out)
+}
+
+// verifySuiteCase 测试列：PUT /api/test-suite-cases/{id}/verify（test/admin）。
+func (s *Server) verifySuiteCase(w http.ResponseWriter, r *http.Request) {
+	s.suiteCaseVerify(w, r, "test")
+}
+
+// devVerifySuiteCase 开发自验列：PUT /api/test-suite-cases/{id}/dev-verify（dev/admin）。
+func (s *Server) devVerifySuiteCase(w http.ResponseWriter, r *http.Request) {
+	s.suiteCaseVerify(w, r, "dev")
+}
+
+func (s *Server) suiteCaseVerify(w http.ResponseWriter, r *http.Request, role string) {
+	id := auth.FromContext(r.Context())
+	if role == "test" && !id.CanConfirmAsTest() {
+		writeErr(w, 403, "需要测试角色")
+		return
+	}
+	if role == "dev" && !id.CanConfirmAsDev() {
+		writeErr(w, 403, "需要开发角色")
+		return
+	}
+	var in struct {
+		Result string `json:"result"`
+		Note   string `json:"note"`
+	}
+	if err := decode(r, &in); err != nil {
+		writeErr(w, 400, "请求体格式错误")
+		return
+	}
+	ok, err := s.st.VerifySuiteCase(r.Context(), r.PathValue("id"), role, in.Result, in.Note, id.Username)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if !ok {
+		writeErr(w, 404, "用例不存在")
+		return
+	}
+	s.st.Audit(r.Context(), id.Username, role+"_verify", "test_suite_case", r.PathValue("id"), in)
+	writeJSON(w, 200, map[string]string{"status": "ok"})
+}
+
+// suiteTemplate GET /api/test-suites/template — 下载 fix_verify/test-cases.json 空模板。
+func (s *Server) suiteTemplate(w http.ResponseWriter, r *http.Request) {
+	tpl := `{
+  "suite": {"id": "fix-verify-<批次>", "name": "<库名> 修复验证"},
+  "cases": [
+    {"id": "FX-001", "title": "<验证点标题>",
+     "related": ["<关联的问题/用例 key，如 C03-M01-P01-005 或 F-01-01>"],
+     "steps": [{"action": "<操作>", "checkpoint": "<检查点>"}],
+     "expected_result": "<预期结果>"}
+  ]
+}
+`
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="test-cases-template.json"`)
+	_, _ = w.Write([]byte(tpl))
+}

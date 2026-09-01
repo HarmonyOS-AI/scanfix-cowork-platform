@@ -1,0 +1,40 @@
+{
+  "_comment": "复制本文件为 config.json 后按需修改。明文凭证，务必 chmod 600、勿提交 git、勿打进二进制。",
+  "server": {
+    "addr": ":8081",
+    "db_path": "./data/app.db",
+    "backup_dir": "./backups",
+    "backup_interval": "24h",
+    "backup_keep": 30,
+    "session_ttl": "168h",
+    "log_level": "info",
+    "log_format": "text",
+    "tls_enabled": false,
+    "tls_cert": "",
+    "tls_key": "",
+    "tls_hosts": [],
+    "http_redirect": ""
+  },
+  "users": [
+    { "username": "admin", "password": "123456", "role": "admin" },
+    { "username": "dev1", "password": "123456", "role": "dev" },
+    { "username": "test1", "password": "123456", "role": "test" }
+  ],
+  "tokens": [
+    { "name": "ci", "token": "change-me-to-a-long-random-string", "role": "dev" }
+  ],
+  "git": {
+    "username": "",
+    "token": "",
+    "repos_dir": "./data/repos"
+  },
+  "sync": {
+    "interval_minutes": 30,
+    "concurrency": 2,
+    "exclude_prefixes": "chore(vodscan):,chore: 提交扫描 HAP 产物"
+  },
+  "opencode": {
+    "bin": "opencode",
+    "timeout": "10m"
+  }
+}

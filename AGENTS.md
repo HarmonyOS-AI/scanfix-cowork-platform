@@ -1,0 +1,118 @@
+# AGENTS.md — scanfix
+
+> 供 AI 编码代理阅读，假设读者对本项目一无所知。**首次接手先读 [HANDOVER.md](HANDOVER.md)**（完整交接：背景、决策原因、现状、坑点、建议动作）。本文与 HANDOVER/记忆冲突时，裁决顺序：**用户最新指示 > `.codebuddy/memory/`（事实源）> 本文**，裁决后务必回写修正文档。**`docs/scanfix-design.md` 是唯一设计依据**（第 2 节是用户原话级需求全景，含完整流程叙述），**`docs/scanfix-prototype.html` 是前端视觉/交互基准**（浏览器直接打开可交互）。跨会话记忆在 `.codebuddy/memory/`（MEMORY.md 存长期事实，按日期日志存进展）。**文档与注释一律用中文。**
+
+## 项目定位
+
+VOD-SCAN 扫描修复协作平台：定时拉取私仓（gitcode.com/example-scan 组织）扫描分支，解析 `.ohos-scan/` 产物（白盒问题 / 白盒 Bug Demo / 黑盒用例 / 灰盒用例），网页上开发/测试**双角色分列**确认，跟踪修复 commit（跨版本分支自动聚合为修复组 + opencode AI 预审关联），解析验证测试集，跟踪原库 PR，直至全链路闭环。
+
+- 上游工具 VOD-SCAN 位于 `/Users/maintainer/Documents/GitHub/VOD-SCAN/`，**只读依赖**（拉其产物），不要改动它。
+- 技术底座复制自姊妹工程 `../sister-platform`（账号运维、部署门禁等平台经验可参考其 memory）。
+- 原始仓 A（如 gitcode.com/EXAMPLE-RN/...）由 VOD-SCAN 复制出备份仓 B（example-scan 组织私仓）作扫描输入；开发把修复 commit 推到 B 的扫描分支，验证后 PR 回 A。**平台只拉 B**。
+
+## 12 项关键设计决策（已与用户对齐，勿擅改）
+
+1. 数据接入：平台主动定时 `git fetch` 私仓 mirror 解析产物（VOD-SCAN 侧零改动）
+2. 「白盒demo」= 白盒线 bug-demo 阶段产物（BUG-DEMO-{key}）
+3. 批次迭代：批次独立入库确认；同一问题跨批次再现按规则关联「问题族」继承共性上下文，确认状态重新走
+4. 技术栈：Go + SQLite(modernc 纯 Go) + 原生 HTML/JS go:embed + 版本化迁移 + 阿里云单二进制
+5. 跨版本 commit（0.72/0.77/0.82）自动聚合修复组：同作者 + 72h 窗口 + 标题/文件相似 → 组级四个多选下拉一次确认，组内各分支 commit 继承，单 commit 可覆盖（override_links）
+6. AI 预审：服务器子进程调 opencode CLI（保持登录态），失败降级开发手动全选
+7. 验证测试集：开发在私仓分支提交 `fix_verify/test-cases.json`（related 字段声明关联），平台解析展示、测试点选；平台提供模板下载，内容只读
+8. 权限：三角色 admin/dev/test + 按库指派 dev_owner/test_owner；开发列 dev 写、测试列 test 写、admin 兼管
+9. 库/批次 admin 手动注册（网页 + API 双通道）
+10. 原库 PR 一期人工录入（自动拉取混入非我方 PR，过滤不可靠；二期白名单再评估）
+11. 部署：同服务器 203.0.113.11 新端口 :8081，systemd 服务 `scanfix`，路径 `/opt/scanfix/`
+12. 命名：项目 scanfix，仓库 scanfix-platform
+
+## 技术栈与代码组织
+
+单 Go 二进制（module `scanfix`，go 1.26.4），直接依赖仅三个：`modernc.org/sqlite`（纯 Go SQLite，WAL 模式）、`github.com/google/uuid`（主键）、`github.com/xuri/excelize/v2`（为二期 Excel 导出预留）。前端为原生 HTML/JS，经 `webfs.go` 的 `go:embed` 内嵌，**改完前端必须重新 build 重启并浏览器强刷**。无 *_test.go 测试文件，验证靠启动+接口冒烟。
+
+```
+cmd/server/main.go        装配流程：config.Load → db.Open(建库+迁移+迁移前快照) → store/auth/backup → api.NewServer → HTTP/TLS。先看这个。
+webfs.go                  go:embed web/ → webui.Files（包名即 scanfix）。
+internal/config/          读 config.json：server/users/tokens + git(GitCode 凭证/repos_dir)/sync(interval/concurrency/exclude_prefixes)/opencode(bin/timeout)；校验至少 1 个 admin。
+internal/db/              schema.sql（16 个 CREATE TABLE：13 张业务表 + audit_log + schema_migrations，权威 DDL）+ migrations.go 版本化迁移框架。
+internal/store/           纯 SQL 数据访问：nz/nzi NULL 辅助、Audit、库/批次 CRUD（含级联软删）、Finding 列表、DevConfirm/TestConfirm、Stats、AuditLog。
+internal/auth/            三角色会话：cookie + Bearer/X-API-Token；CanConfirmAsDev/CanConfirmAsTest 是确认接口的权限门。
+internal/api/             路由（Go 1.22+ method+path 语法）+ auth 中间件 + SPA 回退；handler 在 handlers.go/backup_handlers.go/sync_handlers.go；docs.go 内嵌 openapi.yaml 提供 /api/docs 在线文档。
+internal/gitfetch/        私仓 mirror 管理（clone/update/purge、git show/ls-tree 读产物、凭证 redact）+ commit 识别（基线定位、三级判定）+ Syncer 调度器（定时/手动，ParseBatch 钩子待 parser 装配）。
+internal/backup/          定时 VACUUM INTO 快照 + 裁剪（keep 可配）。
+internal/tlscert/         自签名 TLS 证书签发（按 tls_hosts + 本机 IP 生成 SAN；已存在则复用，换 IP 需 --regen-cert 删旧重签）。
+web/                      完整 SPA（照 docs/scanfix-prototype.html 实现）：hash 路由 #/xxx，11 页（工作台/批次四 tab/问题详情/用例详情/修复组列表+详情/测试集/PR/统计漏斗/admin），js/app.js 单文件，cookie 会话 api() 封装 + esc() 转义 + fmtTime()。
+deploy/                   systemd/scanfix.service + nginx/scanfix.conf（:8081）。
+docs/                     scanfix-design.md（设计依据）、scanfix-prototype.html（前端基准）、openapi.yaml（API 契约）。
+```
+
+已实现的 API 面（`internal/api/server.go` 路由表）：health、登录/me、库与批次 CRUD（admin 写）、白盒问题 `GET /api/batches/{id}/findings` + `PUT /api/findings/{id}/dev-confirm|test-confirm` + 详情 `GET /api/issues/{id}`（四 tab 聚合+时间线）、用例三表 `GET /api/batches/{id}/cases?tab=demo|blackbox|graybox` + `PUT /api/cases/{type}/{id}/dev-confirm|test-confirm` + `POST .../to-issue`（转问题/关联）、修复组 `GET/PUT /api/fix-groups[/...]`（四多选关联+状态+reopen+人工并组移出）+ `GET /api/libraries/{id}/link-candidates`、测试集 `GET /api/batches/{id}/test-suites` + `PUT /api/test-suite-cases/{id}/verify|dev-verify` + 模板下载、原库 PR `GET|POST /api/upstream-prs` + `PUT /api/upstream-prs/{id}`（状态 dev/admin，原库测试结果三角色）、统计 `GET /api/stats` + `/api/stats/funnel`（三线漏斗+按库矩阵）+ `/api/libraries/{id}/progress`、问题族 `GET|POST /api/libraries/{id}/families` + `DELETE /api/families/{id}` + `PUT /api/families/{id}/findings` + `DELETE /api/families/{id}/findings/{findingId}`（挂摘自动重算 cross_versions）、`GET /api/meta/filters`、同步 `POST /api/sync/run`(admin)/`GET /api/sync/status`、admin 备份/审计接口。
+
+## VOD-SCAN 产物结构（解析器输入）
+
+全部在被扫仓库（分支上）：
+- 白盒（review 优先，crash/malfunction 兜底）：`.ohos-scan/review/current/manifest.json` → `review/runs/<id>/stages/review-findings.json`（索引）→ `stages/findings/review-finding-*.json`（单条，与原始 Finding 同构，**含 defect_kind 中文缺陷类别**，可作问题类型参考）；fallback `crash|malfunction/<run>/stages/findings/index.json`（`{count, findings:[{id,file,title,problem_type,source_phase}]}` 清单式，单条在 file 指向文件）；Finding id 形如 `C03-M01-P01-005`
+- 产物结构一致性已抽查 6 库确认：核心五类（crash/malfunction/review/test-cases.json/demo-gen.json/graybox-report.md + case-quality-report.json/case-review-*）全库一致，个别库多 boot-contract.json/launches/logs 等杂项
+- 白盒 Demo：**仓库根 `bug_demo/` 完整 RN demo 工程**（`.ohos-scan/` 下无 bug-demo 目录；10/25 库有实跑样本）。用例数据源 `bug_demo/data/testCases.ts` + `data/cases/chunk_*.ts`（**TS 常量非 JSON**，TestCase 含 id/displayId/title/level/moduleCode/moduleName/testSteps/expectedResult/normalExpected/reproObservation）；每用例一页 `pages/TestCase_BUG_DEMO_*.tsx`；产物 `dist/entry-default-unsigned.hap`（**unsigned**；signed 在黑盒 outputs/）。用例 key 形如 `BUG-DEMO-crash-C03-M01-P01-01`
+- 黑盒：`.ohos-scan/test-cases.json`（`{suite, modules[]→test_cases[]}`，用例 `F-01-01`，level L0/L1，字段 test_steps/expected_result/postconditions；**尾部已实测闭合无额外字段**）+ `.ohos-scan/demo-gen.json`
+- 灰盒：`.ohos-scan/graybox-report.md`（类 C01，用例 `GB-C01-NNN` 在 **markdown 表格行** `| GB-Cxx-nnn | 场景 | APIs | 断言 |`，按行提取）
+- 验证测试集（开发提交）：仓库根 `fix_verify/test-cases.json`
+- **分支命名不统一**（br_rnoh0.72_0824 / 0.72_0823dev_0824 / br_0.72_0824 混用）→ 批次的框架版本/批次日期由 admin 登记时人工标注，**不做分支名解析**
+
+## 常用命令
+
+- `go run ./cmd/server -config config.json` 启动（先 `cp config.example.json config.json`；本地 `tls_enabled=false`）。预置 admin/dev1/test1，密码均 123456，访问 http://localhost:8081。
+- `./scripts/seed-demo.sh` 注入本地演示数据（固定 UUID + INSERT OR IGNORE，幂等；2 库/3 批次/四类条目/修复组/测试集/PR 各若干，覆盖各种确认状态）。**仅限本地，勿用于生产**。
+- `go vet ./... && go build ./...`、`go test ./...` 冒烟（无测试用例，作编译级检查）。
+- `./build-linux.sh` 交叉编译（CGO_ENABLED=0，linux/amd64）→ `scanfix-linux-x86_64`；`--push --restart` 编译+推送+重启远端 systemd 服务（自动过迁移门禁；`--skip-migration-gate` 跳过）。SSH 私钥/生产配置放 `.codebuddy/scanfix/`（`sshconfig/deploy-key.pem` 目前需从 autofix 工程复制）。
+- `--push-config` 推配置、`--push-db`/`--pull-db` 仅限播种/灾备，禁止日常改库；`--status` 只读查看远端。
+- 远端运维注意：scp 后属主是 root，必须 `chown` 对齐 admin，否则 WAL 报 readonly；远端 sqlite3 3.26 不支持 VACUUM INTO，`--pull-db` 走「停服→连同 -wal/-shm 拉回→本地折叠」。
+
+## 铁律（违反会出生产事故）
+
+- **数据库变更**：① 改 `internal/db/schema.sql` ② `internal/db/migrations.go` 的 `migrations` 数组**末尾追加**幂等迁移 ③ `--push --restart`（重启时对生产活数据就地应用，迁移前自动快照）。**绝不拉推整库**（生产是活数据）。
+- 时间列存 Unix 秒；软删 `deleted_at` + 部分唯一索引；主键 TEXT UUID；空值 `nz()/nzi()` 存 NULL；`updated_at` 触发器自动维护；排序白名单、查询全参数化。
+- 审计 `store.Audit` 失败仅忽略；统计归因落业务表 `*_by/*_at` 列，不依赖可清理的 audit_log。
+- **禁止自动 git commit**（用户全局规则，只有用户明确说提交才提交）。
+- 确认操作必须区分角色列：`CanConfirmAsDev()`（admin/dev）/`CanConfirmAsTest()`（admin/test）。
+- **安全**：config.json 是明文凭证（用户口令、API token、GitCode token）——`chmod 600`、不入 git、不打进二进制；凭证全在 config.json 不落地数据库。自动化走 `Authorization: Bearer <token>` 或 `X-API-Token`，UI 走 cookie 会话。
+
+## 域模型（13 张业务表）
+
+```
+libraries（库：private_repo_url=B + upstream_repo_url=A + dev_owner/test_owner）
+ └─ scan_batches（批次 = 库×扫描分支，framework_version/batch_date 人工标注，baseline_sha=产物基线）
+     ├─ whitebox_findings / whitebox_demos / blackbox_cases / graybox_cases（四类条目，各带 dev_*/test_* 双列）
+     │   └─ 用例三表有 related_finding_id（关联既有问题）/derived_finding_id（转出 case_found 问题）
+     ├─ test_suites → test_suite_cases（验证测试集，(batch_id,path) 唯一，重提交=更新）
+     └─ fix_commits ──归属──> fix_groups（跨批次聚合；完成组关闭不再聚合）
+                                └─ fix_links（group/commit ↔ 四类条目；commit 行=覆盖组级）
+issue_families（问题族：cross_versions 由族内批次自动计算）+ upstream_prs + audit_log
+```
+
+关键口径（2026-08-31 二次评审定稿，详见设计文档 6.2 状态推进事件表）：
+- 有效问题 = 任一方（dev/test）判「是问题」；双方确认非问题 → 非问题关闭；漏斗统计两口径（任一方有效 / 测试确认有效）并存不混用。
+- 用例测试不通过 → 可关联既有问题或转出 `problem_type='case_found'` 问题（转出后 test_verdict 预填「是问题」），走同一状态机。
+- 回退：原库测试不通过 / PR 被拒 → 问题回「修复中」。
+- 删库/删批单事务级联软删全部子表（`store.cascadeDeleteBatches`）。
+- 白盒问题的 L0/L1/L2 等级 = 开发确认时人工选的 `dev_severity`（Finding JSON 本身无等级字段，只有 evidence_level/checklist_category）；黑盒用例的 level L0/L1 才是扫描产物自带。
+
+## 当前进度（gitfetch 同步器完成 2026-08-31）
+
+**已实现**：三角色认证（cookie+Bearer/X-API-Token）、库/批次 CRUD（API+简易前端）、白盒问题列表+双角色确认（`PUT /api/findings/{id}/dev-confirm|test-confirm`）、概览统计、备份（VACUUM INTO）、审计、TLS 自签名证书、部署链路（build 脚本/systemd/nginx 均已改名 scanfix:8081）、**gitfetch 同步器**（mirror clone/fetch/purge + `git show`/`ls-tree` 读产物不 checkout + 产物基线定位 + 基线后 commit 三级判定入池；调度器定时/手动、单库串行多库并行；`POST /api/sync/run`(admin)/`GET /api/sync/status`；删库同步清 mirror 目录）。修复 commit 暂按「一 commit 一组」朴素入库（待 aggregate 合并增强）。冒烟全过（基线定位/三级判定/幂等重同步/权限隔离 403/purge 清理）。git 已 add 未 commit（等用户指示）。
+
+**待实现**（按设计文档一期顺序）：
+1. ~~`internal/gitfetch` 同步器~~ ✅ 2026-08-31 完成（产物解析经 `Syncer.ParseBatch` 钩子待装配）
+2. 五类解析器（接口化 `Parse(ctx, fileReader) ([]Entity, error)`）：whitebox / bugdemo / blackbox / graybox / testsuite；自然键 upsert，人工确认保留，产物变化打 needs_review
+3. `internal/aggregate` 修复组聚合（同作者+时间窗+标题/文件相似度，参数可配）
+4. `internal/precheck` opencode 预审（异步 job，输出 JSON links 预选四下拉）
+5. ~~前端四标签页/详情页/漏斗（照原型实现）~~ ✅ 2026-08-31 完成（`web/` 全量重写为 hash 路由 SPA，11 页照原型，数据全走后端 API，Playwright 截图验证三角色）
+6. 测试集解析+测试验证、PR 管理、问题族
+
+## 坑点（踩过的）
+
+- macOS BSD sed 不支持 `\b`（`\bstj\b` 静默失败）；批量改名/重编号后必须 grep 验证残留。
+- schema 首启报 duplicate column name：用 python 按 CREATE TABLE 块逐表查重复列定位；**改 schema 后必跑一次启动冒烟**。
+- 前端验证：Playwright 禁 file://，需 `python3 -m http.server` 起临时服务。
+- `build-linux.sh` 的 `--push-db`/`--pull-db` 统计语句仍查从 autofix 继承的 `issues` 表（本项目无此表），有 `|| echo '?'` 兜底仅显示 `?`，不影响流程；用到时再改。
+- bash `set -e` 下 `cond && cmd` 在 cond 为假时整行返回 1 会静默杀脚本（迁移门禁里已规避）。
+- 长文档分段写入，防单次写入截断。

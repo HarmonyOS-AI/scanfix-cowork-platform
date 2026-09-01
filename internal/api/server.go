@@ -1,0 +1,245 @@
+// Package api 提供 HTTP 路由、中间件、认证接口与静态资源服务。
+package api
+
+import (
+	"encoding/json"
+	"io/fs"
+	"net/http"
+	"strconv"
+	"time"
+
+	"scanfix/internal/auth"
+	"scanfix/internal/backup"
+	"scanfix/internal/gitfetch"
+	"scanfix/internal/store"
+)
+
+// Server 持有依赖并构建路由。
+type Server struct {
+	st          *store.Store
+	am          *auth.Manager
+	bk          *backup.Service
+	sync        *gitfetch.Syncer
+	webFS       fs.FS
+	openapiSpec []byte
+}
+
+// NewServer 创建 API server。webRoot 是内嵌前端的子文件系统(根为 web/)；
+// openapiSpec 是内嵌的 OpenAPI 规范字节，供在线文档使用。sync 可为 nil（未启用同步）。
+func NewServer(st *store.Store, am *auth.Manager, bk *backup.Service, sync *gitfetch.Syncer, webRoot fs.FS, openapiSpec []byte) *Server {
+	return &Server{st: st, am: am, bk: bk, sync: sync, webFS: webRoot, openapiSpec: openapiSpec}
+}
+
+// Handler 返回完整的 http.Handler。
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, map[string]string{"status": "ok"})
+	})
+
+	// 在线 API 文档（免认证）
+	mux.HandleFunc("GET /api/docs", s.serveDocs)
+	mux.HandleFunc("GET /api/openapi.yaml", s.serveOpenAPISpec)
+
+	// 认证
+	mux.HandleFunc("POST /api/auth/login", s.login)
+	mux.HandleFunc("POST /api/auth/logout", s.auth(s.logout, false))
+	mux.HandleFunc("GET /api/auth/me", s.auth(s.me, false))
+
+	// 库
+	mux.HandleFunc("GET /api/libraries", s.auth(s.listLibraries, false))
+	mux.HandleFunc("POST /api/libraries", s.auth(s.createLibrary, true))
+	mux.HandleFunc("GET /api/libraries/{id}", s.auth(s.getLibrary, false))
+	mux.HandleFunc("PUT /api/libraries/{id}", s.auth(s.updateLibrary, true))
+	mux.HandleFunc("DELETE /api/libraries/{id}", s.auth(s.deleteLibrary, true))
+	mux.HandleFunc("GET /api/libraries/{id}/batches", s.auth(s.listBatches, false))
+
+	// 扫描批次
+	mux.HandleFunc("POST /api/libraries/{id}/batches", s.auth(s.createBatch, true))
+	mux.HandleFunc("GET /api/batches/{id}", s.auth(s.getBatch, false))
+	mux.HandleFunc("PUT /api/batches/{id}", s.auth(s.updateBatch, true))
+	mux.HandleFunc("DELETE /api/batches/{id}", s.auth(s.deleteBatch, true))
+
+	// 白盒问题（骨架：列表 + 双角色确认；黑盒/灰盒/Demo/测试集/修复组接口随迭代追加）
+	mux.HandleFunc("GET /api/batches/{id}/findings", s.auth(s.listFindings, false))
+	mux.HandleFunc("PUT /api/findings/{id}/dev-confirm", s.auth(s.devConfirm, false))
+	mux.HandleFunc("PUT /api/findings/{id}/test-confirm", s.auth(s.testConfirm, false))
+	mux.HandleFunc("GET /api/issues/{id}", s.auth(s.getIssue, false))
+
+	// 用例三表（demo/blackbox/graybox）
+	mux.HandleFunc("GET /api/batches/{id}/cases", s.auth(s.listCases, false))
+	mux.HandleFunc("GET /api/cases/{type}/{id}", s.auth(s.getCase, false))
+	mux.HandleFunc("PUT /api/cases/{type}/{id}/dev-confirm", s.auth(s.caseConfirm("dev"), false))
+	mux.HandleFunc("PUT /api/cases/{type}/{id}/test-confirm", s.auth(s.caseConfirm("test"), false))
+	mux.HandleFunc("POST /api/cases/{type}/{id}/to-issue", s.auth(s.caseToIssue, false))
+
+	// 修复组
+	mux.HandleFunc("GET /api/fix-groups", s.auth(s.listFixGroups, false))
+	mux.HandleFunc("GET /api/fix-groups/{id}", s.auth(s.getFixGroup, false))
+	mux.HandleFunc("PUT /api/fix-groups/{id}", s.auth(s.confirmFixGroup, false))
+	mux.HandleFunc("PUT /api/fix-groups/{id}/commits", s.auth(s.moveCommit, false))
+	mux.HandleFunc("GET /api/libraries/{id}/link-candidates", s.auth(s.linkCandidates, false))
+
+	// 验证测试集
+	mux.HandleFunc("GET /api/batches/{id}/test-suites", s.auth(s.listTestSuites, false))
+	mux.HandleFunc("PUT /api/test-suite-cases/{id}/verify", s.auth(s.verifySuiteCase, false))
+	mux.HandleFunc("PUT /api/test-suite-cases/{id}/dev-verify", s.auth(s.devVerifySuiteCase, false))
+	mux.HandleFunc("GET /api/test-suites/template", s.auth(s.suiteTemplate, false))
+
+	// 原库 PR
+	mux.HandleFunc("GET /api/upstream-prs", s.auth(s.listPRs, false))
+	mux.HandleFunc("POST /api/upstream-prs", s.auth(s.createPR, false))
+	mux.HandleFunc("PUT /api/upstream-prs/{id}", s.auth(s.updatePR, false))
+
+	// 统计
+	mux.HandleFunc("GET /api/stats", s.auth(s.stats, false))
+	mux.HandleFunc("GET /api/stats/funnel", s.auth(s.statsFunnel, false))
+	mux.HandleFunc("GET /api/libraries/{id}/progress", s.auth(s.libraryProgress, false))
+	mux.HandleFunc("GET /api/meta/filters", s.auth(s.metaFilters, false))
+
+	// 问题族（人工建族/挂族/摘族，写操作 dev/admin）
+	mux.HandleFunc("GET /api/libraries/{id}/families", s.auth(s.listFamilies, false))
+	mux.HandleFunc("POST /api/libraries/{id}/families", s.auth(s.createFamily, false))
+	mux.HandleFunc("DELETE /api/families/{id}", s.auth(s.deleteFamily, false))
+	mux.HandleFunc("PUT /api/families/{id}/findings", s.auth(s.attachFinding, false))
+	mux.HandleFunc("DELETE /api/families/{id}/findings/{findingId}", s.auth(s.detachFinding, false))
+
+	// 同步
+	mux.HandleFunc("POST /api/sync/run", s.auth(s.syncRun, true))
+	mux.HandleFunc("GET /api/sync/status", s.auth(s.syncStatus, false))
+
+	// 管理(admin)
+	mux.HandleFunc("GET /api/admin/backups", s.auth(s.listBackups, true))
+	mux.HandleFunc("POST /api/admin/backups", s.auth(s.runBackup, true))
+	mux.HandleFunc("GET /api/admin/backups/{name}", s.auth(s.downloadBackup, true))
+	mux.HandleFunc("GET /api/admin/audit-log", s.auth(s.auditLog, true))
+
+	// 静态前端（SPA 回退到 index.html）
+	mux.Handle("/", s.spa())
+
+	return s.chain(mux)
+}
+
+// auth 包装：要求登录；adminOnly 时要求 admin。
+func (s *Server) auth(next http.HandlerFunc, adminOnly bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, ok := s.am.Resolve(r)
+		if !ok {
+			writeErr(w, 401, "未登录或凭证无效")
+			return
+		}
+		if adminOnly && !id.IsAdmin() {
+			writeErr(w, 403, "需要管理员权限")
+			return
+		}
+		if ri := reqInfoFrom(r.Context()); ri != nil {
+			ri.user, ri.role = id.Username, id.Role
+		}
+		next(w, r.WithContext(auth.WithIdentity(r.Context(), id)))
+	}
+}
+
+// spa 服务内嵌前端：命中文件则返回，否则回退 index.html。
+func (s *Server) spa() http.Handler {
+	fileServer := http.FileServer(http.FS(s.webFS))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		if p == "/" {
+			p = "/index.html"
+		}
+		if _, err := fs.Stat(s.webFS, p[1:]); err != nil {
+			// 未命中静态文件 -> 返回 index.html（前端路由）
+			b, e := fs.ReadFile(s.webFS, "index.html")
+			if e != nil {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write(b)
+			return
+		}
+		fileServer.ServeHTTP(w, r)
+	})
+}
+
+// ---------- 认证接口 ----------
+
+func (s *Server) login(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		writeErr(w, 400, "请求体格式错误")
+		return
+	}
+	tok, role, ok := s.am.Login(in.Username, in.Password)
+	if !ok {
+		writeErr(w, 401, "用户名或密码错误")
+		return
+	}
+	if ri := reqInfoFrom(r.Context()); ri != nil {
+		ri.user, ri.role = in.Username, role
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     auth.CookieName,
+		Value:    tok,
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   int((7 * 24 * time.Hour).Seconds()),
+	})
+	writeJSON(w, 200, map[string]any{"username": in.Username, "role": role})
+}
+
+func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
+	if c, err := r.Cookie(auth.CookieName); err == nil {
+		s.am.Logout(c.Value)
+	}
+	http.SetCookie(w, &http.Cookie{Name: auth.CookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true})
+	writeJSON(w, 200, map[string]string{"status": "ok"})
+}
+
+func (s *Server) me(w http.ResponseWriter, r *http.Request) {
+	id := auth.FromContext(r.Context())
+	writeJSON(w, 200, map[string]any{
+		"username": id.Username,
+		"role":     id.Role,
+		"is_token": id.IsToken,
+	})
+}
+
+// ---------- 公共 helper ----------
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeErr(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+// pathID 取路径中的 {id}；空则视为非法。
+func pathID(r *http.Request) (string, bool) {
+	v := r.PathValue("id")
+	if v == "" {
+		return "", false
+	}
+	return v, true
+}
+
+func decode(r *http.Request, v any) error {
+	return json.NewDecoder(r.Body).Decode(v)
+}
+
+func intQuery(r *http.Request, key string, def int) int {
+	if v := r.URL.Query().Get(key); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			return n
+		}
+	}
+	return def
+}

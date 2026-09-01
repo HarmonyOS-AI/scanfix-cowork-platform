@@ -1,0 +1,233 @@
+// Package config 负责从 config.json 读取账号/Token/服务参数与同步、AI 预审配置（明文）并校验。
+// 设计：认证凭证全部来自配置文件，应用只读不改；无 users 表。
+package config
+
+import (
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"os"
+	"strings"
+	"time"
+)
+
+// User 一个登录账号（明文密码）。username 为唯一键。
+type User struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+	Role     string `json:"role"` // admin | dev | test
+}
+
+// Token 一个自动化 API Token（明文）。
+type Token struct {
+	Name  string `json:"name"`
+	Token string `json:"token"`
+	Role  string `json:"role"` // admin | dev | test
+}
+
+// Git 拉取私仓所需的 GitCode 凭证与 mirror 存放位置。
+type Git struct {
+	Username string `json:"username"` // GitCode 用户名（https 拉取用）
+	Token    string `json:"token"`    // GitCode Access Token
+	ReposDir string `json:"repos_dir"`
+}
+
+// Sync 定时同步参数。
+type Sync struct {
+	IntervalMinutes int    `json:"interval_minutes"` // 定时拉取周期（分钟），<=0 关闭
+	Concurrency     int    `json:"concurrency"`      // 多库并行拉取上限
+	ExcludePrefixes string `json:"exclude_prefixes"` // 修复 commit 识别时排除的 message 前缀（逗号分隔）
+}
+
+// OpenCode AI 预审后端（服务器需装 opencode CLI 并保持登录）。
+type OpenCode struct {
+	Bin     string `json:"bin"`     // 可执行路径，默认 opencode
+	Timeout string `json:"timeout"` // 单次预审超时，默认 10m
+}
+
+// Server 服务运行参数。
+type Server struct {
+	Addr           string `json:"addr"`
+	DBPath         string `json:"db_path"`
+	BackupDir      string `json:"backup_dir"`
+	BackupInterval string `json:"backup_interval"` // 形如 "24h"
+	BackupKeep     int    `json:"backup_keep"`
+	SessionTTL     string `json:"session_ttl"` // 形如 "168h"
+	LogLevel       string `json:"log_level"`   // debug|info|warn|error，默认 info
+	LogFormat      string `json:"log_format"`  // text|json，默认 text
+
+	// HTTPS（无域名 IP 直连场景：用自签名证书）
+	TLSEnabled   bool     `json:"tls_enabled"`
+	TLSCert      string   `json:"tls_cert"`
+	TLSKey       string   `json:"tls_key"`
+	TLSHosts     []string `json:"tls_hosts"`
+	HTTPRedirect string   `json:"http_redirect"`
+}
+
+// Config 整个配置文件。
+type Config struct {
+	Server   Server   `json:"server"`
+	Users    []User   `json:"users"`
+	Tokens   []Token  `json:"tokens"`
+	Git      Git      `json:"git"`
+	Sync     Sync     `json:"sync"`
+	OpenCode OpenCode `json:"opencode"`
+
+	backupInterval  time.Duration
+	sessionTTL      time.Duration
+	opencodeTimeout time.Duration
+}
+
+// Load 读取并校验配置文件。
+func Load(path string) (*Config, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("读取配置文件 %s 失败: %w", path, err)
+	}
+	var c Config
+	if err := json.Unmarshal(b, &c); err != nil {
+		return nil, fmt.Errorf("解析配置文件 %s 失败: %w", path, err)
+	}
+	if err := c.normalizeAndValidate(); err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
+func validRole(r string) bool { return r == "admin" || r == "dev" || r == "test" }
+
+func (c *Config) normalizeAndValidate() error {
+	if c.Server.Addr == "" {
+		c.Server.Addr = ":8081"
+	}
+	if c.Server.DBPath == "" {
+		c.Server.DBPath = "./data/app.db"
+	}
+	if c.Server.BackupDir == "" {
+		c.Server.BackupDir = "./backups"
+	}
+	if c.Server.BackupKeep <= 0 {
+		c.Server.BackupKeep = 30
+	}
+	var err error
+	if c.Server.BackupInterval == "" {
+		c.Server.BackupInterval = "24h"
+	}
+	if c.backupInterval, err = time.ParseDuration(c.Server.BackupInterval); err != nil {
+		return fmt.Errorf("server.backup_interval 非法: %w", err)
+	}
+	if c.Server.SessionTTL == "" {
+		c.Server.SessionTTL = "168h"
+	}
+	if c.sessionTTL, err = time.ParseDuration(c.Server.SessionTTL); err != nil {
+		return fmt.Errorf("server.session_ttl 非法: %w", err)
+	}
+	if c.Server.TLSEnabled {
+		if c.Server.TLSCert == "" {
+			c.Server.TLSCert = "./certs/server.crt"
+		}
+		if c.Server.TLSKey == "" {
+			c.Server.TLSKey = "./certs/server.key"
+		}
+	}
+
+	if len(c.Users) == 0 {
+		return fmt.Errorf("config.users 为空：至少需要一个账号")
+	}
+	seen := map[string]bool{}
+	admins := 0
+	for i, u := range c.Users {
+		if u.Username == "" || u.Password == "" {
+			return fmt.Errorf("config.users[%d] username/password 不能为空", i)
+		}
+		if !validRole(u.Role) {
+			return fmt.Errorf("config.users[%d] role 非法(%q)，应为 admin|dev|test", i, u.Role)
+		}
+		if seen[u.Username] {
+			return fmt.Errorf("config.users 中 username 重复: %q", u.Username)
+		}
+		seen[u.Username] = true
+		if u.Role == "admin" {
+			admins++
+		}
+	}
+	if admins == 0 {
+		return fmt.Errorf("config.users 中至少需要一个 admin")
+	}
+	tseen := map[string]bool{}
+	for i, t := range c.Tokens {
+		if t.Token == "" {
+			return fmt.Errorf("config.tokens[%d] token 不能为空", i)
+		}
+		if !validRole(t.Role) {
+			return fmt.Errorf("config.tokens[%d] role 非法(%q)，应为 admin|dev|test", i, t.Role)
+		}
+		if tseen[t.Token] {
+			return fmt.Errorf("config.tokens 中 token 重复")
+		}
+		tseen[t.Token] = true
+	}
+
+	if c.Git.ReposDir == "" {
+		c.Git.ReposDir = "./data/repos"
+	}
+	if c.Sync.IntervalMinutes == 0 {
+		c.Sync.IntervalMinutes = 30
+	}
+	if c.Sync.Concurrency <= 0 {
+		c.Sync.Concurrency = 2
+	}
+	if c.OpenCode.Bin == "" {
+		c.OpenCode.Bin = "opencode"
+	}
+	if c.OpenCode.Timeout == "" {
+		c.OpenCode.Timeout = "10m"
+	}
+	if c.opencodeTimeout, err = time.ParseDuration(c.OpenCode.Timeout); err != nil {
+		return fmt.Errorf("opencode.timeout 非法: %w", err)
+	}
+	return nil
+}
+
+// SlogLevel 解析日志级别（默认 info）。
+func (c *Config) SlogLevel() slog.Level {
+	switch strings.ToLower(c.Server.LogLevel) {
+	case "debug":
+		return slog.LevelDebug
+	case "warn":
+		return slog.LevelWarn
+	case "error":
+		return slog.LevelError
+	default:
+		return slog.LevelInfo
+	}
+}
+
+// BackupInterval 已解析的备份周期。
+func (c *Config) BackupInterval() time.Duration { return c.backupInterval }
+
+// SessionTTL 已解析的会话有效期。
+func (c *Config) SessionTTL() time.Duration { return c.sessionTTL }
+
+// OpenCodeTimeout 已解析的预审超时。
+func (c *Config) OpenCodeTimeout() time.Duration { return c.opencodeTimeout }
+
+// FindUser 按 username 明文查账号。
+func (c *Config) FindUser(username, password string) (*User, bool) {
+	for i := range c.Users {
+		if c.Users[i].Username == username && c.Users[i].Password == password {
+			return &c.Users[i], true
+		}
+	}
+	return nil, false
+}
+
+// FindToken 按 token 明文查 Token。
+func (c *Config) FindToken(token string) (*Token, bool) {
+	for i := range c.Tokens {
+		if c.Tokens[i].Token == token {
+			return &c.Tokens[i], true
+		}
+	}
+	return nil, false
+}

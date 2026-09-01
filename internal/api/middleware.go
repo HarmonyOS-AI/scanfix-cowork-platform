@@ -1,0 +1,140 @@
+package api
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"log/slog"
+	"net/http"
+	"runtime/debug"
+	"strings"
+	"time"
+)
+
+// reqInfo 请求级上下文：请求 ID + 解析出的身份（供访问日志/错误日志关联）。
+type reqInfo struct {
+	id   string
+	user string
+	role string
+}
+
+type reqInfoKey struct{}
+
+func reqInfoFrom(ctx context.Context) *reqInfo {
+	ri, _ := ctx.Value(reqInfoKey{}).(*reqInfo)
+	return ri
+}
+
+func reqID(ctx context.Context) string {
+	if ri := reqInfoFrom(ctx); ri != nil {
+		return ri.id
+	}
+	return ""
+}
+
+func newReqID() string {
+	b := make([]byte, 6)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// statusRecorder 捕获响应状态码与字节数，供访问日志使用。
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+	bytes  int
+}
+
+func (w *statusRecorder) WriteHeader(code int) {
+	if w.status == 0 {
+		w.status = code
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusRecorder) Write(b []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	n, err := w.ResponseWriter.Write(b)
+	w.bytes += n
+	return n, err
+}
+
+func (w *statusRecorder) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+// chain 组合中间件：requestID -> 访问日志 -> panic 兜底 -> 业务 handler。
+func (s *Server) chain(h http.Handler) http.Handler {
+	return s.withRequestID(s.accessLog(s.recoverPanic(h)))
+}
+
+func (s *Server) withRequestID(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ri := &reqInfo{id: newReqID()}
+		w.Header().Set("X-Request-ID", ri.id)
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), reqInfoKey{}, ri)))
+	})
+}
+
+func (s *Server) accessLog(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		rec := &statusRecorder{ResponseWriter: w}
+		next.ServeHTTP(rec, r)
+
+		ri := reqInfoFrom(r.Context())
+		args := []any{
+			"req_id", reqID(r.Context()),
+			"method", r.Method,
+			"path", r.URL.Path,
+			"status", rec.status,
+			"dur_ms", time.Since(start).Milliseconds(),
+			"bytes", rec.bytes,
+			"ip", clientIP(r),
+		}
+		if ri != nil && ri.user != "" {
+			args = append(args, "user", ri.user)
+		}
+		switch {
+		case rec.status >= 500:
+			slog.Error("http", args...)
+		case rec.status >= 400:
+			slog.Warn("http", args...)
+		default:
+			slog.Info("http", args...)
+		}
+	})
+}
+
+func (s *Server) recoverPanic(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if rv := recover(); rv != nil {
+				slog.Error("panic",
+					"req_id", reqID(r.Context()),
+					"method", r.Method, "path", r.URL.Path,
+					"recover", rv,
+					"stack", string(debug.Stack()))
+				writeErr(w, http.StatusInternalServerError, "服务器内部错误")
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
+}
+
+func clientIP(r *http.Request) string {
+	if f := r.Header.Get("X-Forwarded-For"); f != "" {
+		if i := strings.IndexByte(f, ','); i >= 0 {
+			return strings.TrimSpace(f[:i])
+		}
+		return strings.TrimSpace(f)
+	}
+	if f := r.Header.Get("X-Real-IP"); f != "" {
+		return f
+	}
+	return r.RemoteAddr
+}
