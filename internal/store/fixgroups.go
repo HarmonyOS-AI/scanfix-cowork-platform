@@ -207,6 +207,9 @@ func (s *Store) ConfirmFixGroup(ctx context.Context, id, status string, links []
 	if g == nil {
 		return false, nil
 	}
+	if len(g.Commits) == 0 {
+		return false, fmt.Errorf("空组（无 commit）不可确认")
+	}
 	for _, l := range links {
 		if !validTargetTypes[l.TargetType] || l.TargetID == "" {
 			return false, fmt.Errorf("关联目标非法: %q", l.TargetType)
@@ -380,4 +383,38 @@ func splitNonEmpty(s string) []string {
 		}
 	}
 	return parts
+}
+
+// SetCommitLinks 设置单 commit 的覆盖关联（commit 级 fix_links，source=dev；读取时该 commit 用自己的关联替代组级）。
+func (s *Store) SetCommitLinks(ctx context.Context, commitID string, links []FixLinkInput) error {
+	var cnt int
+	if err := s.DB.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM fix_commits WHERE id=? AND deleted_at IS NULL`, commitID).Scan(&cnt); err != nil {
+		return err
+	}
+	if cnt == 0 {
+		return fmt.Errorf("commit 不存在")
+	}
+	for _, l := range links {
+		if !validTargetTypes[l.TargetType] || l.TargetID == "" {
+			return fmt.Errorf("关联目标非法: %q", l.TargetType)
+		}
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM fix_links WHERE owner_type='commit' AND owner_id=?`, commitID); err != nil {
+		return err
+	}
+	for _, l := range links {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO fix_links(id,owner_type,owner_id,target_type,target_id,source) VALUES(?,?,?,?,?,'dev')`,
+			newID(), "commit", commitID, l.TargetType, l.TargetID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }

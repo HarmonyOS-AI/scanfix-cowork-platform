@@ -130,3 +130,15 @@ func (s *Store) SetGroupPrecheckPending(ctx context.Context, groupID string) err
 
 // ErrGroupNotFound 组不存在（预审时可能已被删除）。
 var ErrGroupNotFound = fmt.Errorf("修复组不存在")
+
+// ResetStalePrechecks 启动时重置卡死的 pending（预审队列在内存，重启后永远等不到 fire）。
+func (s *Store) ResetStalePrechecks(ctx context.Context) (int64, error) {
+	res, err := s.DB.ExecContext(ctx, `
+		UPDATE fix_groups SET ai_precheck_status='failed',
+			ai_precheck_result='{"error":"服务重启导致预审中断，请重试"}'
+		WHERE ai_precheck_status='pending' AND deleted_at IS NULL`)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}

@@ -135,6 +135,10 @@ func (s *Server) createBatch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	// 登记后立即触发首次同步（异步；批次页稍等即有数据）
+	if s.sync != nil {
+		s.sync.RunAsync()
+	}
 	s.st.Audit(r.Context(), who.Username, "create", "scan_batch", b.ID, in)
 	writeJSON(w, 201, b)
 }

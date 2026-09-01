@@ -199,7 +199,7 @@ func (s *Store) GetIssue(ctx context.Context, id string) (*IssueDetail, error) {
 	}
 
 	// 验证链：demo（finding_id 或 related）、黑盒/灰盒（related）
-	d.Demos, err = s.queryCases(ctx, "demo", `t.finding_id=? OR t.related_finding_id=?`, d.ID, d.ID)
+	d.Demos, err = s.queryCases(ctx, "demo", `t.finding_id=? OR t.related_finding_id=? OR t.derived_finding_id=?`, d.ID, d.ID, d.ID)
 	if err != nil {
 		return nil, err
 	}

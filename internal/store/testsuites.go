@@ -101,3 +101,25 @@ func (s *Store) VerifySuiteCase(ctx context.Context, id, role, result, note, by 
 	n, _ := res.RowsAffected()
 	return n > 0, nil
 }
+
+// TestSuiteCounts 每批次测试集用例数（批次下拉标注用，一次查询）。
+func (s *Store) TestSuiteCounts(ctx context.Context) (map[string]int, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT ts.batch_id, COUNT(tc.id) FROM test_suites ts
+		JOIN test_suite_cases tc ON tc.suite_id=ts.id AND tc.deleted_at IS NULL
+		WHERE ts.deleted_at IS NULL GROUP BY ts.batch_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int{}
+	for rows.Next() {
+		var bid string
+		var n int
+		if err := rows.Scan(&bid, &n); err != nil {
+			return nil, err
+		}
+		out[bid] = n
+	}
+	return out, rows.Err()
+}

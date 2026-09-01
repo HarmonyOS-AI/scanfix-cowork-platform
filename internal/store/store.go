@@ -478,6 +478,17 @@ func (s *Store) DevConfirm(ctx context.Context, id, verdict, problemType, severi
 	if verdict != "是问题" && verdict != "非问题" && verdict != "待确认" {
 		return false, fmt.Errorf("verdict 非法")
 	}
+	if verdict == "待确认" {
+		// 撤销确认：清空归因，统计口径（confirmed_at IS NOT NULL）不再计入
+		res, err := s.DB.ExecContext(ctx, `
+			UPDATE whitebox_findings SET dev_verdict='待确认',dev_problem_type=NULL,dev_severity=NULL,dev_note=NULL,dev_confirmed_by=NULL,dev_confirmed_at=NULL,needs_review=0
+			WHERE id=? AND deleted_at IS NULL`, id)
+		if err != nil {
+			return false, err
+		}
+		n, _ := res.RowsAffected()
+		return n > 0, nil
+	}
 	res, err := s.DB.ExecContext(ctx, `
 		UPDATE whitebox_findings SET dev_verdict=?,dev_problem_type=?,dev_severity=?,dev_note=?,dev_confirmed_by=?,dev_confirmed_at=strftime('%s','now'),needs_review=0
 		WHERE id=? AND deleted_at IS NULL`, verdict, nz(problemType), nz(severity), nz(note), nz(by), id)
@@ -492,6 +503,16 @@ func (s *Store) DevConfirm(ctx context.Context, id, verdict, problemType, severi
 func (s *Store) TestConfirm(ctx context.Context, id, verdict, note, by string) (bool, error) {
 	if verdict != "是问题" && verdict != "非问题" && verdict != "待确认" {
 		return false, fmt.Errorf("verdict 非法")
+	}
+	if verdict == "待确认" {
+		res, err := s.DB.ExecContext(ctx, `
+			UPDATE whitebox_findings SET test_verdict='待确认',test_note=NULL,test_confirmed_by=NULL,test_confirmed_at=NULL,needs_review=0
+			WHERE id=? AND deleted_at IS NULL`, id)
+		if err != nil {
+			return false, err
+		}
+		n, _ := res.RowsAffected()
+		return n > 0, nil
 	}
 	res, err := s.DB.ExecContext(ctx, `
 		UPDATE whitebox_findings SET test_verdict=?,test_note=?,test_confirmed_by=?,test_confirmed_at=strftime('%s','now'),needs_review=0

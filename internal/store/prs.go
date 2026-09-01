@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 )
 
 // UpstreamPR 原库 PR。
@@ -118,14 +119,26 @@ func (s *Store) CreatePR(ctx context.Context, in PRInput, by string) (*UpstreamP
 	if in.Status != nil && *in.Status != "" && !validPRStatus(*in.Status) {
 		return nil, fmt.Errorf("status 非法")
 	}
+	if !strings.HasPrefix(*in.PRURL, "http://") && !strings.HasPrefix(*in.PRURL, "https://") {
+		return nil, fmt.Errorf("pr_url 必须是 http(s) 链接")
+	}
+	var dup int
+	if err := s.DB.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM upstream_prs WHERE library_id=? AND pr_url=? AND deleted_at IS NULL`,
+		*in.LibraryID, *in.PRURL).Scan(&dup); err != nil {
+		return nil, err
+	}
+	if dup > 0 {
+		return nil, fmt.Errorf("该库已存在相同 URL 的 PR，请直接更新既有记录")
+	}
 	if in.FixGroupID != nil && *in.FixGroupID != "" {
-		var cnt int
+		var gLib string
 		if err := s.DB.QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM fix_groups WHERE id=? AND deleted_at IS NULL`, *in.FixGroupID).Scan(&cnt); err != nil {
-			return nil, err
-		}
-		if cnt == 0 {
+			`SELECT library_id FROM fix_groups WHERE id=? AND deleted_at IS NULL`, *in.FixGroupID).Scan(&gLib); err != nil {
 			return nil, fmt.Errorf("关联修复组不存在")
+		}
+		if gLib != *in.LibraryID {
+			return nil, fmt.Errorf("修复组与所选库不一致")
 		}
 	}
 	id := newID()
@@ -186,6 +199,15 @@ func (s *Store) UpdatePR(ctx context.Context, id string, in PRInput, by string) 
 		nz(cur.UpstreamTestResult), nz(cur.UpstreamTestNote), cur.UpstreamTestResult, id)
 	if err != nil {
 		return nil, err
+	}
+	// 回退闭环（设计 6.2）：PR 被拒或原库测试不通过 → 关联修复组自动重开（修复完成→修复中），
+	// 开发能在修复组列表看到需要继续修复，而非静默断裂。
+	if (cur.Status == "被拒" || cur.UpstreamTestResult == "不通过") && cur.FixGroupID != "" {
+		if _, err := s.DB.ExecContext(ctx,
+			`UPDATE fix_groups SET status='修复中' WHERE id=? AND status='修复完成' AND deleted_at IS NULL`,
+			cur.FixGroupID); err != nil {
+			return nil, err
+		}
 	}
 	return s.GetPR(ctx, id)
 }

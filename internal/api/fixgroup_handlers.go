@@ -154,11 +154,33 @@ func (s *Server) retryPrecheck(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "库不存在")
 		return
 	}
-	batchID := ""
-	if len(g.Commits) > 0 {
-		batchID = g.Commits[0].BatchID
+	if len(g.Commits) == 0 {
+		writeErr(w, 400, "空组（无 commit）不可预审")
+		return
 	}
-	s.pc.EnqueueNow(*lib, batchID, g.ID)
+	s.pc.EnqueueNow(*lib, g.Commits[0].BatchID, g.ID)
 	s.st.Audit(r.Context(), id.Username, "precheck", "fix_group", g.ID, nil)
 	writeJSON(w, 202, map[string]string{"status": "started"})
+}
+
+// setCommitLinks PUT /api/fix-commits/{id}/links（dev/admin）：单 commit 覆盖关联。
+func (s *Server) setCommitLinks(w http.ResponseWriter, r *http.Request) {
+	id := auth.FromContext(r.Context())
+	if !id.CanConfirmAsDev() {
+		writeErr(w, 403, "需要开发角色")
+		return
+	}
+	var in struct {
+		Links []store.FixLinkInput `json:"links"`
+	}
+	if err := decode(r, &in); err != nil {
+		writeErr(w, 400, "请求体格式错误")
+		return
+	}
+	if err := s.st.SetCommitLinks(r.Context(), r.PathValue("id"), in.Links); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	s.st.Audit(r.Context(), id.Username, "set_links", "fix_commit", r.PathValue("id"), in)
+	writeJSON(w, 200, map[string]string{"status": "ok"})
 }

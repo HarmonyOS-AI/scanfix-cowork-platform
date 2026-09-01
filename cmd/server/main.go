@@ -47,6 +47,11 @@ func main() {
 	defer database.Close()
 
 	st := store.New(database)
+	if n, err := st.ResetStalePrechecks(context.Background()); err != nil {
+		slog.Error("重置卡死预审失败", "err", err.Error())
+	} else if n > 0 {
+		slog.Info("已重置卡死的预审组", "count", n)
+	}
 	am := auth.NewManager(cfg)
 	bk := backup.New(database, cfg.Server.BackupDir, cfg.Server.BackupKeep, cfg.BackupInterval())
 

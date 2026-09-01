@@ -83,6 +83,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/fix-groups/{id}", s.auth(s.getFixGroup, false))
 	mux.HandleFunc("PUT /api/fix-groups/{id}", s.auth(s.confirmFixGroup, false))
 	mux.HandleFunc("PUT /api/fix-groups/{id}/commits", s.auth(s.moveCommit, false))
+	mux.HandleFunc("PUT /api/fix-commits/{id}/links", s.auth(s.setCommitLinks, false))
 	mux.HandleFunc("POST /api/fix-groups/{id}/precheck", s.auth(s.retryPrecheck, false))
 	mux.HandleFunc("GET /api/libraries/{id}/link-candidates", s.auth(s.linkCandidates, false))
 
@@ -91,6 +92,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/test-suite-cases/{id}/verify", s.auth(s.verifySuiteCase, false))
 	mux.HandleFunc("PUT /api/test-suite-cases/{id}/dev-verify", s.auth(s.devVerifySuiteCase, false))
 	mux.HandleFunc("GET /api/test-suites/template", s.auth(s.suiteTemplate, false))
+	mux.HandleFunc("GET /api/test-suites/counts", s.auth(s.suiteCounts, false))
 
 	// 原库 PR
 	mux.HandleFunc("GET /api/upstream-prs", s.auth(s.listPRs, false))

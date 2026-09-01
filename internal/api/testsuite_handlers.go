@@ -74,3 +74,13 @@ func (s *Server) suiteTemplate(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", `attachment; filename="test-cases-template.json"`)
 	_, _ = w.Write([]byte(tpl))
 }
+
+// suiteCounts GET /api/test-suites/counts（批次下拉条数标注，一次返回全量）。
+func (s *Server) suiteCounts(w http.ResponseWriter, r *http.Request) {
+	out, err := s.st.TestSuiteCounts(r.Context())
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, out)
+}

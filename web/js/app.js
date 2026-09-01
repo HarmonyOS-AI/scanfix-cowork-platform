@@ -167,7 +167,9 @@ function setNav(name) {
 function renderInto(html, seq) {
   // seq 代次检查：慢页面的旧响应不覆盖新页面（路由竞态防护）
   if (seq !== undefined && seq !== PG._seq) return;
-  document.getElementById('content').innerHTML = html; window.scrollTo(0, 0);
+  document.getElementById('content').innerHTML = html;
+  window.scrollTo(0, PG._keepScroll || 0);
+  PG._keepScroll = 0;
 }
 // renderIntoS(seq, html) 代次守卫版
 function renderIntoS(seq, html) { renderInto(html, seq); }
@@ -177,7 +179,12 @@ function route() {
   if (!me) return;
   PG._seq = (PG._seq || 0) + 1; // 每次路由换代次令牌
   closeModal(); // 关掉悬挂弹窗
-  const h = location.hash || '#/dash';
+  // 同页重载（确认保存等）保持滚动位置；真正跳页回顶部
+  const h0 = location.hash || '#/dash';
+  if (h0 === PG._lastHash) PG._keepScroll = window.scrollY;
+  else PG._keepScroll = 0;
+  PG._lastHash = h0;
+  const h = h0;
   const parts = h.slice(2).split('/');
   window.scrollTo(0, 0);
   switch (parts[0]) {
@@ -215,7 +222,8 @@ async function pageDash() {
     }));
     const exMap = Object.fromEntries(extras.map((e) => [e.id, e]));
     PG.libs = libs; PG.prog = exMap;
-    const pend = stats.findings - stats.findings_dev_done;
+    // 待确认口径按角色：dev 看开发列、test 看测试列、admin 并列展示
+    const pend = me.role === 'test' ? stats.findings - stats.findings_test_done : stats.findings - stats.findings_dev_done;
     const rows = libs
       .filter((l) => !dashOnlyMine || l.dev_owner === me.username || l.test_owner === me.username)
       .map((l) => {
@@ -223,8 +231,10 @@ async function pageDash() {
         const batches = exMap[l.id]?.batches || [];
         const total = p.findings_total || 0, done = p.findings_confirmed || 0;
         const pct = total ? Math.round((done / total) * 100) : 0;
-        const batchTags = (p.batch_labels || []).map((b) => tag('t-gray', b)).join(' ') || '<span class="mono">—</span>';
-        const groups = p.pending_groups ? tag('t-warn', `${p.pending_groups} 待确认`) : tag('t-ok', '已确认');
+        const batchTags = batches.length
+          ? batches.map((x) => `<span class="tag t-gray" style="cursor:pointer" title="进入批次 ${esc(x.branch_name)}" onclick="go('#/batch/${x.id}')">${esc(batchLabel(x))}</span>`).join(' ')
+          : '<span class="mono">—</span>';
+        const groups = p.pending_groups ? tag('t-warn', `${p.pending_groups} 待确认`) : '<span class="mono">无待确认</span>';
         const latestBatch = batches[0];
         const enterBtn = latestBatch
           ? `<button class="btn btn-sm btn-pri" onclick="go('#/batch/${latestBatch.id}')">进入批次</button>` : '';
@@ -301,6 +311,7 @@ async function pageBatch(batchId) {
   try {
     const b = await api(`/api/batches/${batchId}`);
     const lib = await api(`/api/libraries/${b.library_id}`);
+    const libBatches = await api(`/api/libraries/${b.library_id}/batches`);
     // 四个标签页数据并发拉取（badge 需要计数）
     const [findings, demos, bbs, gbs] = await Promise.all([
       api(`/api/batches/${batchId}/findings`),
@@ -318,7 +329,9 @@ async function pageBatch(batchId) {
           <button class="btn btn-sm" onclick="go('#/dash')">← 返回</button>
           <b style="font-size:17px">${esc(lib.name)}</b>
           ${lib.project_type ? tag('t-pri', lib.project_type.toUpperCase()) : ''}
-          ${tag('t-gray', '批次 ' + batchLabel(b))}
+          <span>批次</span><select style="width:auto" onchange="go('#/batch/'+this.value)">
+            ${libBatches.map((x) => `<option value="${x.id}" ${x.id === b.id ? 'selected' : ''}>${esc(batchLabel(x))} · ${esc(x.branch_name)}</option>`).join('')}
+          </select>
           <span class="mono">${esc(b.branch_name)} @ ${sha8(b.head_sha)}</span>
           <div class="spacer"></div>
           <span class="mono">上次同步 ${fmtTime(b.last_synced_at)}</span>
@@ -331,7 +344,7 @@ async function pageBatch(batchId) {
           <div class="k">私仓（备份 B）</div><div class="mono">${esc(lib.private_repo_url)}</div>
           <div class="k">原仓（A）</div><div class="mono">${esc(lib.upstream_repo_url)}</div>
           <div class="k">开发 / 测试</div><div>${esc(lib.dev_owner || '—')} / ${esc(lib.test_owner || '—')}</div>
-          <div class="k">基线 / 同步状态</div><div class="mono">${sha8(b.baseline_sha)} · ${esc(b.sync_status || 'pending')}</div>
+          <div class="k">基线 / 同步状态</div><div class="mono">${sha8(b.baseline_sha)} · ${{ok:'正常',failed:'失败',syncing:'同步中',pending:'待同步'}[b.sync_status] || esc(b.sync_status || '待同步')}</div>
         </div>
       </div></div>
       <div class="tabs">
@@ -531,7 +544,13 @@ function openConfirm(kind, role, id, caseType) {
       <div class="f-row"><label><b>*</b> 判定</label>${segHTML(verdicts, cur).replace('class="seg"', 'class="seg" id="cfSeg"')}</div>
       ${isWb && role === 'dev' ? `
       <div class="f-row"><label>问题类型（开发填）</label>
-        <select id="cfPType">${['崩溃','功能异常','性能','兼容性'].map((o) => `<option ${o === prePType ? 'selected' : ''}>${o}</option>`).join('')}</select></div>
+        <select id="cfPType">${(() => {
+          // 兼容存量英文产物值（crash/malfunction/case_found）与「不指定」
+          const map = { crash: '崩溃', malfunction: '功能异常', case_found: '用例发现' };
+          const cur = map[prePType] || prePType;
+          return '<option value="" ' + (cur === '' ? 'selected' : '') + '>不指定</option>' +
+            ['崩溃','功能异常','性能','兼容性','用例发现'].map((o) => `<option ${o === cur ? 'selected' : ''}>${o}</option>`).join('');
+        })()}</select></div>
       <div class="f-row"><label>问题等级（开发填）</label>
         <select id="cfSev"><option value="" ${preSev === '' ? 'selected' : ''}>不指定</option>${['L0','L1','L2'].map((o) => `<option ${o === preSev ? 'selected' : ''}>${o}</option>`).join('')}</select></div>` : ''}
       <div class="f-row"><label>说明 / 现象备注</label><textarea id="cfNote" placeholder="开发：分析结论；测试：真机现象">${esc(preNote)}</textarea></div>
@@ -581,7 +600,7 @@ async function pageIssue(id) {
         <button class="btn btn-sm" onclick="go('#/batch/${x.batch_id}')">← 返回</button>
         <b style="font-size:17px">${esc(x.finding_key)}</b>
         ${problemTypeTag(x.problem_type)}${severityTag(x.dev_severity)}${statusTag(x.derived_status)}
-        ${x.needs_review ? tag('t-warn', '需复核') : ''}
+        ${x.needs_review ? `<span title="扫描产物已更新且此前已有确认，请重新复核（任一方重新确认后标记消失）">${tag('t-warn', '需复核')}</span>` : ''}
         ${x.family_title ? tag('t-purple', '问题族 · ' + x.family_title) : ''}
         ${canDev() ? `<button class="btn btn-sm" onclick="openFamilyModal()">${x.family_title ? '调整问题族' : '挂入问题族'}</button>` : ''}
       </div>
@@ -867,6 +886,7 @@ async function submitToIssue() {
 PG.fgStatusFilter = PG.fgStatusFilter || '';
 async function pageFixGroups() {
   const _s = PG._seq;
+  refreshNavBadge();
   setNav('fixgroups'); setCrumb('修复组');
   renderIntoS(_s, '<div class="empty">加载中…</div>');
   try {
@@ -916,16 +936,27 @@ async function pageFixGroup(id) {
     const d = await api(`/api/fix-groups/${id}`);
     const g = d.group;
     PG.fg = g; PG.fgOverrides = d.commit_overrides || {};
-    const cand = await api(`/api/libraries/${g.library_id}/link-candidates`);
+    const [cand, libPrs] = await Promise.all([
+      api(`/api/libraries/${g.library_id}/link-candidates`),
+      api(`/api/upstream-prs?library_id=${g.library_id}`).catch(() => []),
+    ]);
     PG.fgCand = cand;
+    PG.fgPrs = (libPrs || []).filter((p) => p.fix_group_id === g.id);
     // 已选关联：{target_type: [{target_id, target_key, source}]}
     PG.fgLinks = {};
     (g.links || []).filter((l) => l.owner_type === 'group').forEach((l) => {
       (PG.fgLinks[l.target_type] = PG.fgLinks[l.target_type] || []).push(l);
     });
     PG.fgStatus = g.status === '修复完成' ? '修复完成' : '修复中';
+    // AI 理由：target_key → reason（chips tooltip 展示）
+    PG.fgAiReasons = {};
+    try {
+      const rr = JSON.parse(g.ai_precheck_result || '{}');
+      (rr.result?.links || rr.links || []).forEach((l) => { PG.fgAiReasons[l.target_type + ':' + l.target_key] = l.reason || ''; });
+      PG.fgAiUnmatched = rr.unmatched || [];
+    } catch { PG.fgAiUnmatched = []; }
     setCrumb(`修复组 · ${esc(g.title)}`);
-    const editable = canDev();
+    const editable = canDev() && (g.commits || []).length > 0;
     const commitCards = (g.commits || []).map((c) => {
       const ov = PG.fgOverrides[c.id] || [];
       return `
@@ -945,17 +976,22 @@ async function pageFixGroup(id) {
         <b style="font-size:17px">${esc(g.title)}</b>
         ${statusTag(g.status)}${aiPrecheckTag(g.ai_precheck_status)}
         <div class="spacer"></div>
-        ${g.status === '修复完成' && editable ? `<button class="btn btn-sm" onclick="reopenGroup('${g.id}')">重开</button>` : ''}
+        ${g.status === '修复完成' && canDev() ? `<button class="btn btn-sm" onclick="reopenGroup('${g.id}')">重开</button>` : ''}
       </div>
       ${g.ai_precheck_status === 'failed' ? `<div class="hint" style="display:flex;align-items:center">⚠ opencode 预审失败：登录态可能过期，AI 预审已降级为手动全选确认。
         <div class="spacer"></div>${editable ? `<button class="btn btn-sm" onclick="retryPrecheck('${g.id}')">重试预审</button>` : ''}</div>` : ''}
       ${!g.ai_precheck_status && !g.dev_confirmed_by ? `<div class="hint blue" style="display:flex;align-items:center">本组尚未进行 AI 预审（新组会在同库合并窗口后自动预审）。
         <div class="spacer"></div>${editable ? `<button class="btn btn-sm" onclick="retryPrecheck('${g.id}')">立即预审</button>` : ''}</div>` : ''}
-      ${g.ai_precheck_status === 'pending' ? '<div class="hint blue">AI 预审进行中，稍候刷新查看预选结果（不阻塞手动确认）。</div>' : ''}
+      ${(PG.fgAiUnmatched || []).length ? `<div class="hint" style="font-size:12px">AI 预审返回了平台未匹配的 key：${PG.fgAiUnmatched.map(esc).join('、')}（已忽略）</div>` : ''}
+      ${g.ai_precheck_status === 'pending' ? `<div class="hint blue" style="display:flex;align-items:center">AI 预审进行中（长时间未完成可能是服务重启中断，可重试）。
+        <div class="spacer"></div>${editable ? `<button class="btn btn-sm" onclick="retryPrecheck('${g.id}')">重试预审</button>` : ''}</div>` : ''}
       <div class="card">
         <div class="card-h"><b>组内 commit（跨分支自动聚合）</b><span class="mono">${g.library_name}</span></div>
         <div class="card-b">
-          ${commitCards || '<div class="empty">组内暂无 commit</div>'}
+          ${commitCards || '<div class="empty">组内暂无 commit（空组不可确认、不可预审；可由同步重聚或人工并入清理）</div>'}
+          ${PG.fgPrs.length ? `<div class="subttl">关联 PR</div>` + PG.fgPrs.map((p) => `
+            <div class="commit"><div class="msg">${safeUrl(p.pr_url) ? `<a href="${esc(p.pr_url)}" target="_blank" rel="noopener noreferrer">${esc(p.pr_title || p.pr_url)}</a>` : esc(p.pr_title || p.pr_url)}</div>
+            <div class="meta"><span>目标分支 <b>${esc(p.target_branch || '—')}</b></span>${prStatusTag(p.status)}<span>原库测试 ${upstreamResultTag(p.upstream_test_result)}</span></div></div>`).join('') : ''}
           <div style="font-size:12px;color:var(--sub)">聚合依据：同作者 · 72h 窗口 · 标题/文件相似。个别分支差异可通过单 commit 覆盖关联。</div>
         </div>
       </div>
@@ -967,7 +1003,7 @@ async function pageFixGroup(id) {
             <div class="f-row"><label>${label}</label>
               <div class="ms">
                 <div class="ms-chips" id="ms-${t}">
-                  ${(PG.fgLinks[t] || []).map((l) => `<span class="chip ${l.source === 'ai' ? 'ai' : ''}"${l.source === 'ai' && l.confidence ? ` title="AI 置信度 ${l.confidence}"` : ''}>${esc(l.target_key)}${l.source === 'ai' && l.confidence ? `<span style="opacity:.75;font-size:11px"> ${l.confidence}</span>` : ''}
+                  ${(PG.fgLinks[t] || []).map((l) => `<span class="chip ${l.source === 'ai' ? 'ai' : ''}"${l.source === 'ai' ? ` title="AI 置信度 ${l.confidence || '—'}${PG.fgAiReasons[l.target_type + ':' + l.target_key] ? '：' + esc(PG.fgAiReasons[l.target_type + ':' + l.target_key]) : ''}"` : ''}>${esc(l.target_key)}${l.source === 'ai' && l.confidence ? `<span style="opacity:.75;font-size:11px"> ${l.confidence}</span>` : ''}
                     ${editable ? `<span class="x" onclick="rmLink('${t}','${l.target_id}')">×</span>` : ''}</span>`).join('')}
                   ${editable ? `<span class="chip add" onclick="toggleMsPanel('${t}')">+ 添加关联</span>` : ''}
                 </div>
@@ -996,6 +1032,22 @@ function toggleMsPanel(t) {
   if (p) p.classList.toggle('show');
 }
 // 勾选候选 → 更新已选集合并重绘 chips
+async function jumpRelated(key) {
+  // related key → 问题/用例详情（经 link-candidates 反查 id；找不到提示）
+  try {
+    const libId = PG.lib?.id || PG.tsLib;
+    if (!libId) return alert('无法确定所属库');
+    const cand = await api(`/api/libraries/${libId}/link-candidates`);
+    for (const [typ, list] of Object.entries(cand)) {
+      const hit = (list || []).find((c) => c.key === key);
+      if (hit) {
+        if (typ === 'whitebox_finding') return go(`#/issue/${hit.id}`);
+        return go(`#/case/${typ.replace('whitebox_demo', 'demo').replace('_case', '')}/${hit.id}`);
+      }
+    }
+    alert(`未找到 ${key}（可能跨库或已删除）`);
+  } catch (err) { alert(err.message); }
+}
 async function retryPrecheck(id) {
   try {
     await apiPost(`/api/fix-groups/${id}/precheck`);
@@ -1040,10 +1092,36 @@ async function saveFixGroup(id) {
   } catch (err) { alert(err.message); }
 }
 async function moveCommitOut(commitId) {
-  if (!confirm('将该 commit 移出为独立新组？')) return;
   try {
-    await apiPut(`/api/fix-groups/${PG.fg.id}/commits`, { commit_id: commitId });
-    route();
+    // 人工并组/移出（设计 8.1）：移出为新组，或并入同库其他未完成组
+    const groups = await api(`/api/fix-groups?library_id=${PG.fg.library_id}`);
+    const others = groups.filter((g) => g.id !== PG.fg.id && g.status !== '修复完成');
+    openModal(`
+      <div class="modal-h"><b>调整 commit 归组</b><div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
+      <div class="modal-b">
+        <div class="f-row"><label>方式</label>
+          <div class="seg" id="mvSeg">
+            <div class="opt on" onclick="segPick(this);document.getElementById('mvGrpRow').style.display='none'">移出为独立新组</div>
+            <div class="opt" onclick="segPick(this);document.getElementById('mvGrpRow').style.display=''">并入既有组</div>
+          </div></div>
+        <div class="f-row" id="mvGrpRow" style="display:none"><label>目标组（不含已完成组）</label>
+          <select id="mvGrp">${others.map((g) => `<option value="${g.id}">${esc(g.title)}（${esc(g.status)}）</option>`).join('')}</select></div>
+        <div class="hint blue" style="font-size:12px">移出/并入后新组不带当前组的关联，需要重新确认。</div>
+      </div>
+      <div class="modal-f"><button class="btn" onclick="closeModal()">取消</button>
+        <button class="btn btn-pri" onclick="doMoveCommit('${commitId}')">确定</button></div>`);
+  } catch (err) { alert(err.message); }
+}
+async function doMoveCommit(commitId) {
+  const merge = document.querySelector('#mvSeg .opt.on').textContent.includes('并入');
+  const body = { commit_id: commitId };
+  if (merge) body.target_group_id = document.getElementById('mvGrp').value;
+  try {
+    const r = await apiPut(`/api/fix-groups/${PG.fg.id}/commits`, body);
+    closeModal();
+    refreshNavBadge();
+    if (r.fix_group_id) go(`#/fixgroup/${r.fix_group_id}`); // 跳到目标组（新组或并入组）
+    else route();
   } catch (err) { alert(err.message); }
 }
 async function reopenGroup(id) {
@@ -1070,17 +1148,14 @@ async function pageTestSuites() {
   renderIntoS(_s, '<div class="empty">加载中…</div>');
   try {
     const batches = await allBatches();
-    // 预取各批次测试集条数（默认选首个有数据的批次，下拉标注条数）
-    const counts = {};
-    await Promise.all(batches.map(async (b) => {
-      try { counts[b.id] = (await api(`/api/batches/${b.id}/test-suites`)).reduce((n, s) => n + (s.cases || []).length, 0); }
-      catch { counts[b.id] = 0; }
-    }));
+    // 各批次测试集条数（批量接口，一次请求）
+    const counts = await api('/api/test-suites/counts').catch(() => ({}));
     if (!PG.tsBatch || !(PG.tsBatch in counts)) {
       const withData = batches.find((b) => counts[b.id] > 0);
       PG.tsBatch = withData ? withData.id : (batches[0] && batches[0].id);
     }
     const suites = PG.tsBatch ? await api(`/api/batches/${PG.tsBatch}/test-suites`) : [];
+    try { PG.tsLib = (await api(`/api/batches/${PG.tsBatch}`)).library_id; } catch {}
     PG.suiteCases = suites.flatMap((s) => s.cases || []);
     const opts = batches.map((b) =>
       `<option value="${b.id}" ${b.id === PG.tsBatch ? 'selected' : ''}>${esc(b.library_name)} · ${esc(batchLabel(b))}（${counts[b.id] || 0} 条）</option>`).join('');
@@ -1092,13 +1167,20 @@ async function pageTestSuites() {
         <table>
           <tr><th>用例</th><th>标题</th><th>关联（开发声明）</th><th>开发自验</th><th>测试验证</th><th>备注</th></tr>
           ${(s.cases || []).map((c) => {
-            let rel = [], unmatched = [];
+            let rel = [], unmatched = [], steps = [], expected = '';
             try { rel = JSON.parse(c.related || '[]'); } catch {}
-            try { unmatched = JSON.parse(c.raw || '{}').unmatched_related || []; } catch {}
+            try {
+              const raw = JSON.parse(c.raw || '{}');
+              unmatched = raw.unmatched_related || [];
+              steps = raw.steps || [];
+              expected = raw.expected_result || '';
+            } catch {}
             return `<tr>
               <td class="mono">${esc(c.case_key)}</td>
-              <td>${esc(c.title)}</td>
-              <td class="mono">${rel.map(esc).join(' · ') || '—'}
+              <td>${esc(c.title)}
+                ${steps.length ? `<div style="font-size:12px;color:var(--sub)">${steps.map((st, i) => `${i + 1}. ${esc(st.action || st.checkpoint || '')}`).join('<br>')}</div>` : ''}
+                ${expected ? `<div style="font-size:12px;color:var(--sub)">预期：${esc(expected)}</div>` : ''}</td>
+              <td class="mono">${rel.map((k) => `<span class="link" onclick="jumpRelated('${esc(k)}')">${esc(k)}</span>`).join(' · ') || '—'}
                 ${unmatched.length ? `<div>${tag('t-warn', '未匹配: ' + unmatched.join(' · '))}</div>` : ''}</td>
               <td>${ccSuiteCell(c, 'dev')}</td>
               <td>${ccSuiteCell(c, 'test')}</td>
@@ -1133,7 +1215,7 @@ async function pagePRs() {
       <td class="mono">${p.fix_group_id
         ? `<span class="link" onclick="go('#/fixgroup/${p.fix_group_id}')">${esc(p.fix_group_title || p.fix_group_id.slice(0, 8))}</span>` : '—'}</td>
       <td>${prStatusTag(p.status)}</td>
-      <td>${upstreamResultTag(p.upstream_test_result)}</td>
+      <td>${upstreamResultTag(p.upstream_test_result)}${p.upstream_test_note ? `<div style="font-size:12px;color:var(--sub)" title="${esc(p.upstream_test_note)}">${esc(p.upstream_test_note.slice(0, 30))}</div>` : ''}</td>
       <td><button class="btn btn-sm" onclick="openPRUpdate('${p.id}')">更新</button></td>
     </tr>`).join('');
     renderIntoS(_s, `
@@ -1146,6 +1228,7 @@ async function pagePRs() {
           <tr><th>PR</th><th>库 / 目标分支</th><th>关联修复组</th><th>状态</th><th>原库测试结果</th><th></th></tr>
           ${rows || emptyRow(6)}
         </table>
+        <div style="padding:8px 12px;font-size:12px;color:var(--sub)">状态改为「被拒」或原库测试「不通过」时，关联修复组自动重开为修复中。</div>
         </div>
       </div>`);
   } catch (err) { pageError(err); }
@@ -1187,15 +1270,24 @@ async function submitAddPR() {
     pagePRs();
   } catch (err) { alert(err.message); }
 }
-// 更新 PR：状态（dev/admin）+ 原库测试结果与说明（三角色）
-function openPRUpdate(id) {
+// 更新 PR：状态（dev/admin）+ 原库测试结果与说明（三角色）+ 关联修复组（dev/admin，可补挂/改挂）
+async function openPRUpdate(id) {
   const p = PG.prs.find((x) => x.id === id);
   if (!p) return;
+  let groupOpts = '';
+  if (canDev()) {
+    try {
+      const groups = await api(`/api/fix-groups?library_id=${p.library_id}`);
+      groupOpts = '<option value="">不关联</option>' +
+        groups.map((g) => `<option value="${g.id}" ${g.id === p.fix_group_id ? 'selected' : ''}>${esc(g.title)}（${esc(g.status)}）</option>`).join('');
+    } catch {}
+  }
   openModal(`
     <div class="modal-h"><b>更新 PR — ${esc(p.pr_title || p.pr_url)}</b><div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
     <div class="modal-b">
       ${canDev() ? `<div class="f-row"><label>状态（dev/admin）</label>
-        <select id="pu_status">${['评审中', '已合入', '被拒', '已关闭'].map((s) => `<option ${s === p.status ? 'selected' : ''}>${s}</option>`).join('')}</select></div>` : ''}
+        <select id="pu_status">${['评审中', '已合入', '被拒', '已关闭'].map((s) => `<option ${s === p.status ? 'selected' : ''}>${s}</option>`).join('')}</select></div>
+      <div class="f-row"><label>关联修复组（可补挂/改挂）</label><select id="pu_group">${groupOpts}</select></div>` : ''}
       <div class="f-row"><label>原库测试结果</label>
         <select id="pu_result">${['待定', '通过', '不通过', '无结果'].map((s) => `<option ${s === (p.upstream_test_result || '待定') ? 'selected' : ''}>${s}</option>`).join('')}</select></div>
       <div class="f-row"><label>说明</label><textarea id="pu_note">${esc(p.upstream_test_note || '')}</textarea></div>
@@ -1208,7 +1300,10 @@ async function submitPRUpdate(id) {
     upstream_test_result: document.getElementById('pu_result').value,
     upstream_test_note: document.getElementById('pu_note').value,
   };
-  if (canDev()) body.status = document.getElementById('pu_status').value;
+  if (canDev()) {
+    body.status = document.getElementById('pu_status').value;
+    body.fix_group_id = document.getElementById('pu_group').value;
+  }
   try {
     await apiPut(`/api/upstream-prs/${id}`, body);
     closeModal();
@@ -1276,7 +1371,7 @@ async function pageStats() {
       </div>
       <div class="card"><div class="card-h"><b>按库过程矩阵</b><span class="mono">发现 → 确认 → 修复 → 验证 → 合入 → 原库通过</span></div><div class="card-b" style="padding:0">
       <table>
-        <tr><th>库</th><th>批次</th><th>发现</th><th>确认有效</th><th>修复完成</th><th>验证通过</th><th>PR/合入</th><th>原库通过</th><th>用例通过(开/测)</th></tr>
+        <tr><th>库</th><th>批次</th><th>发现</th><th>任一方有效</th><th>修复完成</th><th>验证通过</th><th>PR/合入</th><th>原库通过</th><th>用例通过(开/测)</th></tr>
         ${matrixRows || emptyRow(9)}
       </table>
       </div></div>`);
@@ -1301,11 +1396,12 @@ async function pageAdmin() {
     const precheckFailed = groups.filter((g) => g.ai_precheck_status === 'failed');
     PG.adminBatches = batches;
     const rows = batches.map((b) => `<tr>
-      <td>${esc(b.library_name)} · ${esc(batchLabel(b))}</td>
+      <td class="link" onclick="go('#/batch/${b.id}')">${esc(b.library_name)} · ${esc(batchLabel(b))}</td>
       <td class="mono">${esc(b.branch_name)}</td>
       <td class="mono">${fmtTime(b.last_synced_at)}</td>
       <td>${syncStatusTag(b.sync_status)}</td>
-      <td class="mono" style="max-width:360px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(b.sync_error || '')}">${esc(b.sync_error || '—')}</td>
+      <td class="mono" style="max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(b.sync_error || '')}">${esc(b.sync_error || '—')}</td>
+      <td>${b.sync_status === 'failed' ? `<button class="btn btn-sm" onclick="resetBaseline('${b.id}')">重置基线</button>` : ''}</td>
     </tr>`).join('');
     renderIntoS(_s, `
       <div class="card">
@@ -1318,8 +1414,8 @@ async function pageAdmin() {
           ${st.last_error ? errHint('上次同步错误：' + st.last_error) : ''}
           ${precheckFailed.length ? `<div class="hint">⚠ opencode 预审 ${precheckFailed.length} 组失败（${precheckFailed.map((g) => esc(g.title)).join('、')}）：登录态可能过期，AI 预审已降级为手动确认。</div>` : ''}
           <table>
-            <tr><th>库 / 批次</th><th>分支</th><th>上次同步</th><th>状态</th><th>错误</th></tr>
-            ${rows || emptyRow(5)}
+            <tr><th>库 / 批次</th><th>分支</th><th>上次同步</th><th>状态</th><th>错误</th><th></th></tr>
+            ${rows || emptyRow(6)}
           </table>
         </div>
       </div>
@@ -1336,11 +1432,54 @@ async function pageAdmin() {
           </div>
           <button class="btn btn-pri" onclick="submitAddBatch()">登记并首次同步</button>
         </div>
-      </div>`);
+      </div>
+      <div id="adminExtras"></div>`);
     // 库下拉单独异步填充
     const libs = await api('/api/libraries');
     document.getElementById('nb_lib').innerHTML = libs.map((l) => `<option value="${l.id}">${esc(l.name)}</option>`).join('');
+    adminExtras();
   } catch (err) { pageError(err); }
+}
+async function resetBaseline(bid) {
+  if (!confirm('清空该批次的产物基线与 head，下次同步重新定位？（force push 后修复）')) return;
+  try {
+    await apiPost(`/api/batches/${bid}/reset-baseline`);
+    await apiPost('/api/sync/run');
+    pageAdmin();
+  } catch (err) { alert(err.message); }
+}
+// 审计/备份卡数据加载（admin 页底部两块）
+async function adminExtras() {
+  try {
+    const [logs, bks] = await Promise.all([api('/api/admin/audit-log?limit=50'), api('/api/admin/backups')]);
+    const el = document.getElementById('adminExtras');
+    if (!el) return;
+    el.innerHTML = `
+      <div class="card">
+        <div class="card-h"><b>备份</b><div class="spacer"></div>
+          <button class="btn btn-sm" onclick="runBackupNow()">立即备份</button></div>
+        <div class="card-b" style="padding:0"><table>
+          <tr><th>文件</th><th>大小</th><th>时间</th><th></th></tr>
+          ${(bks || []).slice(0, 10).map((k) => `<tr><td class="mono">${esc(k.name)}</td><td class="mono">${k.size ? (k.size / 1048576).toFixed(1) + ' MB' : '—'}</td>
+            <td class="mono">${fmtTime(k.created_at || k.time)}</td>
+            <td><a class="btn btn-sm" href="/api/admin/backups/${esc(k.name)}">下载</a></td></tr>`).join('') || emptyRow(4)}
+        </table></div>
+      </div>
+      <div class="card">
+        <div class="card-h"><b>审计日志（近 50 条）</b></div>
+        <div class="card-b" style="padding:0"><table>
+          <tr><th>时间</th><th>账号</th><th>动作</th><th>对象</th></tr>
+          ${(logs || []).map((a) => `<tr><td class="mono">${fmtTime(a.created_at)}</td><td>${esc(a.username)}</td>
+            <td class="mono">${esc(a.action)}</td><td class="mono">${esc(a.entity_type)} ${esc((a.entity_id || '').slice(0, 8))}</td></tr>`).join('') || emptyRow(4)}
+        </table></div>
+      </div>`;
+  } catch {}
+}
+async function runBackupNow() {
+  try {
+    await apiPost('/api/admin/backups');
+    adminExtras();
+  } catch (err) { alert(err.message); }
 }
 async function runSync() {
   try {
@@ -1350,7 +1489,10 @@ async function runSync() {
     const t = setInterval(async () => {
       try {
         const st = await api('/api/sync/status');
-        if (!st.running) { clearInterval(t); if (PG._seq) pageAdmin(); }
+        if (!st.running) {
+          clearInterval(t);
+          if (location.hash === '#/admin') pageAdmin(); // 已离开 admin 页不强行拉回
+        }
       } catch { clearInterval(t); }
     }, 5000);
   } catch (err) {
