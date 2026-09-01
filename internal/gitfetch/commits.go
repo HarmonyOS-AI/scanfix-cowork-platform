@@ -87,8 +87,15 @@ func parseLog(s string) []Commit {
 	return commits
 }
 
-// IsFixCommit 三级判定（设计 7.3）：前缀黑名单 → 纯产物目录跳过 → 其余入修复池。
-func IsFixCommit(c Commit, excludePrefixes []string) bool {
+// IsFixCommit 三级判定（设计 7.3）：作者黑名单 → 前缀黑名单 → 纯产物目录跳过 → 其余入修复池。
+// 作者黑名单用于排除 VOD-SCAN 工具自身的开发提交（如 vodscan@local，message 无规律前缀挡不住）。
+func IsFixCommit(c Commit, excludePrefixes, excludeAuthors []string) bool {
+	email := strings.ToLower(strings.TrimSpace(c.AuthorEmail))
+	for _, a := range excludeAuthors {
+		if a = strings.ToLower(strings.TrimSpace(a)); a != "" && email == a {
+			return false
+		}
+	}
 	subject := strings.TrimSpace(c.Subject)
 	for _, p := range excludePrefixes {
 		if p = strings.TrimSpace(p); p != "" && strings.HasPrefix(subject, p) {

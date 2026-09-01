@@ -188,6 +188,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		Path:     "/",
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
+		Secure:   r.TLS != nil, // TLS 部署时只允许加密通道携带会话
 		MaxAge:   int((7 * 24 * time.Hour).Seconds()),
 	})
 	writeJSON(w, 200, map[string]any{"username": in.Username, "role": role})

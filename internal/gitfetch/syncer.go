@@ -20,6 +20,7 @@ type Syncer struct {
 	interval        time.Duration
 	concurrency     int
 	excludePrefixes []string
+	excludeAuthors  []string
 
 	// ParseBatch 产物解析钩子（item 2 装配）：在批次 head 变化后调用。
 	ParseBatch func(ctx context.Context, m *Mirror, b store.ScanBatch) error
@@ -31,7 +32,7 @@ type Syncer struct {
 }
 
 // NewSyncer 创建同步调度器。
-func NewSyncer(st *store.Store, gm *Manager, interval time.Duration, concurrency int, excludePrefixes string) *Syncer {
+func NewSyncer(st *store.Store, gm *Manager, interval time.Duration, concurrency int, excludePrefixes, excludeAuthors string) *Syncer {
 	if concurrency <= 0 {
 		concurrency = 1
 	}
@@ -41,7 +42,14 @@ func NewSyncer(st *store.Store, gm *Manager, interval time.Duration, concurrency
 			prefixes = append(prefixes, p)
 		}
 	}
-	return &Syncer{st: st, gm: gm, interval: interval, concurrency: concurrency, excludePrefixes: prefixes}
+	authors := []string{}
+	for _, a := range strings.Split(excludeAuthors, ",") {
+		if a = strings.TrimSpace(a); a != "" {
+			authors = append(authors, a)
+		}
+	}
+	return &Syncer{st: st, gm: gm, interval: interval, concurrency: concurrency,
+		excludePrefixes: prefixes, excludeAuthors: authors}
 }
 
 // Status 同步器运行状态。
@@ -209,7 +217,7 @@ func (s *Syncer) syncBatch(ctx context.Context, lib store.Library, m *Mirror, b 
 		if c.CommittedAt > lastAt {
 			lastAt = c.CommittedAt
 		}
-		if !IsFixCommit(c, s.excludePrefixes) {
+		if !IsFixCommit(c, s.excludePrefixes, s.excludeAuthors) {
 			continue
 		}
 		created, err := s.st.AddFixCommitWithGroup(ctx, lib.ID, b.ID, store.FixCommitInput{
