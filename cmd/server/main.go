@@ -14,6 +14,7 @@ import (
 	"time"
 
 	webui "scanfix"
+	"scanfix/internal/aggregate"
 	"scanfix/internal/api"
 	"scanfix/internal/auth"
 	"scanfix/internal/backup"
@@ -59,6 +60,16 @@ func main() {
 	sy.ParseBatch = func(ctx context.Context, m *gitfetch.Mirror, b store.ScanBatch) error {
 		return parser.ParseBatch(ctx, st, gm, m, b)
 	}
+	// 修复组聚合（设计 8.1）：新 commit 增量归组，参数可配。
+	agg := aggregate.New(st, aggregate.Params{
+		WindowHours:      cfg.Aggregate.WindowHours,
+		JaccardThreshold: cfg.Aggregate.JaccardThreshold,
+		TitleRatio:       cfg.Aggregate.TitleRatio,
+	})
+	sy.AggregateCommit = func(ctx context.Context, lib store.Library, b store.ScanBatch, in store.FixCommitInput) (bool, error) {
+		_, created, err := agg.AssignOrCreate(ctx, lib.ID, b.ID, in)
+		return created, err
+	}
 	sy.Start(ctx)
 
 	webRoot, err := fs.Sub(webui.Files, "web")
@@ -66,7 +77,7 @@ func main() {
 		slog.Error("内嵌前端失败", "err", err.Error())
 		os.Exit(1)
 	}
-	srv := api.NewServer(st, am, bk, sy, webRoot, webui.OpenAPISpec)
+	srv := api.NewServer(st, am, bk, sy, agg, webRoot, webui.OpenAPISpec)
 	httpSrv := &http.Server{Addr: cfg.Server.Addr, Handler: srv.Handler()}
 
 	// HTTPS：无域名 IP 直连场景，证书不存在则按本机 IP + 配置 IP 自动签发自签名证书。

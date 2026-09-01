@@ -20,8 +20,13 @@ type Commit struct {
 }
 
 // 产物目录前缀：改动全部落在这些目录内的 commit 视为纯产物提交，跳过。
-// 含 .ohos-scan（扫描产物）、outputs（HAP 输出）、bug_demo/example_scan/ohos_graybox（三条线的 demo 工程）、fix_verify。
-var artifactDirs = []string{".ohos-scan/", "outputs/", "bug_demo/", "example_scan/", "ohos_graybox/", "fix_verify/"}
+// 含 .ohos-scan（扫描产物）、outputs（HAP 输出）、bug_demo/example_scan/ohos_graybox（三条线 demo 工程）、
+// signed-hap/fixed-hap（签名/修复后 HAP 包目录）、fix_verify。
+var artifactDirs = []string{".ohos-scan/", "outputs/", "bug_demo/", "example_scan/", "ohos_graybox/",
+	"signed-hap/", "fixed-hap/", "fix_verify/"}
+
+// 元文件：仅改这些文件的 commit 同样视为非源码提交（如 HAP 的 git LFS 登记）。
+var artifactFiles = map[string]bool{".gitattributes": true, ".gitignore": true}
 
 // BaselineSHA 找「产物基线 commit」：分支上最后一次变更产物目录的 commit。
 // 无产物提交时返回 ("", nil)。基线一经入库不前移（防 VOD-SCAN 补推产物漏收修复）。
@@ -74,7 +79,7 @@ func parseLog(s string) []Commit {
 			if len(parts) != 3 {
 				continue
 			}
-			c.Files = append(c.Files, parts[2])
+			c.Files = append(c.Files, unquoteGitPath(parts[2]))
 			if n, err := strconv.Atoi(parts[0]); err == nil {
 				adds += n
 			}
@@ -119,10 +124,56 @@ func IsFixCommit(c Commit, excludePrefixes, excludeAuthors []string) bool {
 }
 
 func isArtifactPath(p string) bool {
+	if artifactFiles[p] {
+		return true
+	}
 	for _, d := range artifactDirs {
 		if strings.HasPrefix(p, d) {
 			return true
 		}
 	}
 	return false
+}
+
+// unquoteGitPath 解码 git 的 C 风格引号路径（core.quotepath：非 ASCII 路径输出为
+// "signed-hap/\347\201\260\347\233\222.hap" 形式）。无引号原样返回。
+func unquoteGitPath(p string) string {
+	if len(p) < 2 || p[0] != '"' || p[len(p)-1] != '"' {
+		return p
+	}
+	s := p[1 : len(p)-1]
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			switch s[i+1] {
+			case '0', '1', '2', '3':
+				// \NNN 八进制
+				if i+3 < len(s) {
+					if v, err := strconv.ParseUint(s[i+1:i+4], 8, 8); err == nil {
+						b.WriteByte(byte(v))
+						i += 3
+						continue
+					}
+				}
+			case '\\':
+				b.WriteByte('\\')
+				i++
+				continue
+			case '"':
+				b.WriteByte('"')
+				i++
+				continue
+			case 'n':
+				b.WriteByte('\n')
+				i++
+				continue
+			case 't':
+				b.WriteByte('\t')
+				i++
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
 }

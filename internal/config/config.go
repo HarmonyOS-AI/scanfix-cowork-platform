@@ -46,6 +46,13 @@ type OpenCode struct {
 	Timeout string `json:"timeout"` // 单次预审超时，默认 10m
 }
 
+// Aggregate 修复组聚合参数（设计 8.1）。
+type Aggregate struct {
+	WindowHours      int     `json:"window_hours"` // 时间窗口（小时），默认 72
+	JaccardThreshold float64 `json:"jaccard"`      // 文件集合 Jaccard 阈值，默认 0.5
+	TitleRatio       float64 `json:"title_ratio"`  // 标题编辑距离相似度阈值，默认 0.7
+}
+
 // Server 服务运行参数。
 type Server struct {
 	Addr           string `json:"addr"`
@@ -67,12 +74,13 @@ type Server struct {
 
 // Config 整个配置文件。
 type Config struct {
-	Server   Server   `json:"server"`
-	Users    []User   `json:"users"`
-	Tokens   []Token  `json:"tokens"`
-	Git      Git      `json:"git"`
-	Sync     Sync     `json:"sync"`
-	OpenCode OpenCode `json:"opencode"`
+	Server    Server    `json:"server"`
+	Users     []User    `json:"users"`
+	Tokens    []Token   `json:"tokens"`
+	Git       Git       `json:"git"`
+	Sync      Sync      `json:"sync"`
+	OpenCode  OpenCode  `json:"opencode"`
+	Aggregate Aggregate `json:"aggregate"`
 
 	backupInterval  time.Duration
 	sessionTTL      time.Duration
@@ -183,6 +191,15 @@ func (c *Config) normalizeAndValidate() error {
 	}
 	if c.OpenCode.Timeout == "" {
 		c.OpenCode.Timeout = "10m"
+	}
+	if c.Aggregate.WindowHours <= 0 {
+		c.Aggregate.WindowHours = 72
+	}
+	if c.Aggregate.JaccardThreshold <= 0 {
+		c.Aggregate.JaccardThreshold = 0.5
+	}
+	if c.Aggregate.TitleRatio <= 0 {
+		c.Aggregate.TitleRatio = 0.7
 	}
 	if c.opencodeTimeout, err = time.ParseDuration(c.OpenCode.Timeout); err != nil {
 		return fmt.Errorf("opencode.timeout 非法: %w", err)

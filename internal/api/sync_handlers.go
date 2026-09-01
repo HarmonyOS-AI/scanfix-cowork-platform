@@ -37,3 +37,36 @@ func (s *Server) syncStatus(w http.ResponseWriter, r *http.Request) {
 		"last_error":  st.LastError,
 	})
 }
+
+// reaggregate 手动重聚修复组（admin）：把「待确认且无关联无确认」的朴素组按聚合规则重新归组。
+// 返回每库的 解散组数/新组数/移动 commit 数。
+func (s *Server) reaggregate(w http.ResponseWriter, r *http.Request) {
+	if s.agg == nil {
+		writeErr(w, 503, "聚合器未启用")
+		return
+	}
+	libs, err := s.st.ListLibraries(r.Context())
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	type res struct {
+		Library   string `json:"library"`
+		Dissolved int    `json:"dissolved"`
+		Created   int    `json:"created"`
+		Moved     int    `json:"moved"`
+	}
+	out := []res{}
+	for _, lib := range libs {
+		d, c, m, err := s.agg.Reaggregate(r.Context(), lib.ID)
+		if err != nil {
+			writeErr(w, 500, lib.Name+": "+err.Error())
+			return
+		}
+		if d > 0 || m > 0 {
+			out = append(out, res{Library: lib.Name, Dissolved: d, Created: c, Moved: m})
+		}
+	}
+	s.st.Audit(r.Context(), auth.FromContext(r.Context()).Username, "reaggregate", "", "", out)
+	writeJSON(w, 200, out)
+}

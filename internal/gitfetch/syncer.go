@@ -25,6 +25,10 @@ type Syncer struct {
 	// ParseBatch 产物解析钩子（item 2 装配）：在批次 head 变化后调用。
 	ParseBatch func(ctx context.Context, m *Mirror, b store.ScanBatch) error
 
+	// AggregateCommit 修复 commit 归组钩子（item 3 装配）：返回是否新插入；
+	// nil 时退化为「一 commit 一组」朴素策略。
+	AggregateCommit func(ctx context.Context, lib store.Library, b store.ScanBatch, in store.FixCommitInput) (bool, error)
+
 	running   atomic.Bool
 	mu        sync.Mutex
 	lastRunAt int64
@@ -220,10 +224,17 @@ func (s *Syncer) syncBatch(ctx context.Context, lib store.Library, m *Mirror, b 
 		if !IsFixCommit(c, s.excludePrefixes, s.excludeAuthors) {
 			continue
 		}
-		created, err := s.st.AddFixCommitWithGroup(ctx, lib.ID, b.ID, store.FixCommitInput{
+		in := store.FixCommitInput{
 			SHA: c.SHA, AuthorName: c.AuthorName, AuthorEmail: c.AuthorEmail,
 			Message: c.Subject, CommittedAt: c.CommittedAt, Files: c.Files, DiffStat: c.DiffStat,
-		})
+		}
+		var created bool
+		var err error
+		if s.AggregateCommit != nil {
+			created, err = s.AggregateCommit(ctx, lib, b, in)
+		} else {
+			created, err = s.st.AddFixCommit(ctx, lib.ID, b.ID, "", in)
+		}
 		if err != nil {
 			slog.Error("修复 commit 入库失败", "batch", b.BranchName, "sha", c.SHA, "err", err.Error())
 			continue

@@ -265,3 +265,8 @@ paths:
       summary: 前端筛选器候选值（枚举 + 实际存在的框架版本）
       responses:
         '200': { description: 元数据 }
+  /api/admin/reaggregate:
+    post:
+      summary: 重聚修复组（admin；解散「待确认且无关联无确认」朴素组按聚合规则重组）
+      responses:
+        '200': { description: 每库 解散/新建/移动 统计 }

@@ -4,6 +4,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 )
 
@@ -44,10 +45,9 @@ type FixCommitInput struct {
 	DiffStat    string
 }
 
-// AddFixCommitWithGroup 以「一 commit 一组」的朴素策略入库（自然键 (batch_id,sha) 去重）。
-// 跨版本相似聚合由 internal/aggregate 后续增强（合并既有组）。
-// 返回是否新插入。
-func (s *Store) AddFixCommitWithGroup(ctx context.Context, libraryID, batchID string, in FixCommitInput) (bool, error) {
+// AddFixCommit 把 commit 插入指定组；groupID 为空时先建新组（标题取 message 首行）。
+// 自然键 (batch_id,sha) 去重，返回是否新插入。
+func (s *Store) AddFixCommit(ctx context.Context, libraryID, batchID, groupID string, in FixCommitInput) (bool, error) {
 	var exists int
 	if err := s.DB.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM fix_commits WHERE batch_id=? AND sha=? AND deleted_at IS NULL`, batchID, in.SHA).
@@ -61,27 +61,29 @@ func (s *Store) AddFixCommitWithGroup(ctx context.Context, libraryID, batchID st
 	if err != nil {
 		return false, err
 	}
-	title := in.Message
-	if i := strings.IndexByte(title, '\n'); i >= 0 {
-		title = title[:i]
-	}
-	if title == "" {
-		title = in.SHA
-	}
-	if len([]rune(title)) > 80 {
-		title = string([]rune(title)[:80])
-	}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	groupID := newID()
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO fix_groups(id,library_id,title,status) VALUES(?,?,?,'待确认')`,
-		groupID, libraryID, title); err != nil {
-		return false, err
+	if groupID == "" {
+		title := in.Message
+		if i := strings.IndexByte(title, '\n'); i >= 0 {
+			title = title[:i]
+		}
+		if title == "" {
+			title = in.SHA
+		}
+		if len([]rune(title)) > 80 {
+			title = string([]rune(title)[:80])
+		}
+		groupID = newID()
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO fix_groups(id,library_id,title,status) VALUES(?,?,?,'待确认')`,
+			groupID, libraryID, title); err != nil {
+			return false, err
+		}
 	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO fix_commits(id,fix_group_id,batch_id,sha,author_name,author_email,message,committed_at,files_changed,diff_stat)
@@ -94,6 +96,64 @@ func (s *Store) AddFixCommitWithGroup(ctx context.Context, libraryID, batchID st
 		return false, err
 	}
 	return true, nil
+}
+
+// GroupIDOfCommit 查 commit 所属组（用于 AddFixCommit 新建组后取回组 ID）。
+func (s *Store) GroupIDOfCommit(ctx context.Context, batchID, sha string) (string, error) {
+	var gid string
+	err := s.DB.QueryRowContext(ctx,
+		`SELECT fix_group_id FROM fix_commits WHERE batch_id=? AND sha=? AND deleted_at IS NULL`, batchID, sha).Scan(&gid)
+	return gid, err
+}
+
+// GroupHasLinks 组是否有任何关联（组级或组内 commit 级 fix_links）。
+func (s *Store) GroupHasLinks(ctx context.Context, groupID string) (bool, error) {
+	var cnt int
+	err := s.DB.QueryRowContext(ctx, `
+		SELECT (SELECT COUNT(*) FROM fix_links WHERE owner_type='group' AND owner_id=?) +
+		       (SELECT COUNT(*) FROM fix_links l JOIN fix_commits c ON c.id=l.owner_id
+		        WHERE l.owner_type='commit' AND c.fix_group_id=? AND c.deleted_at IS NULL)`,
+		groupID, groupID).Scan(&cnt)
+	return cnt > 0, err
+}
+
+// ReplaceGroups 重聚落库（单事务）：建新组 → 移动 commit → 软删旧组。
+// 调用方保证旧组均「待确认且无关联无确认」，commit 总数守恒。
+func (s *Store) ReplaceGroups(ctx context.Context, libraryID string, oldIDs []string, titles []string, commitIDs [][]string) error {
+	if len(titles) != len(commitIDs) {
+		return fmt.Errorf("titles 与 commitIDs 长度不一致")
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for i, title := range titles {
+		gid := newID()
+		if len([]rune(title)) > 80 {
+			title = string([]rune(title)[:80])
+		}
+		if title == "" {
+			title = "修复组"
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO fix_groups(id,library_id,title,status) VALUES(?,?,?,'待确认')`, gid, libraryID, title); err != nil {
+			return err
+		}
+		for _, cid := range commitIDs[i] {
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE fix_commits SET fix_group_id=? WHERE id=? AND deleted_at IS NULL`, gid, cid); err != nil {
+				return err
+			}
+		}
+	}
+	for _, oid := range oldIDs {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE fix_groups SET deleted_at=strftime('%s','now') WHERE id=? AND deleted_at IS NULL`, oid); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // nzi64 0 转 NULL（int64 版）。

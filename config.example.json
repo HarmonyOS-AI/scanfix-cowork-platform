@@ -16,12 +16,28 @@
     "http_redirect": ""
   },
   "users": [
-    { "username": "admin", "password": "123456", "role": "admin" },
-    { "username": "dev1", "password": "123456", "role": "dev" },
-    { "username": "test1", "password": "123456", "role": "test" }
+    {
+      "username": "admin",
+      "password": "123456",
+      "role": "admin"
+    },
+    {
+      "username": "dev1",
+      "password": "123456",
+      "role": "dev"
+    },
+    {
+      "username": "test1",
+      "password": "123456",
+      "role": "test"
+    }
   ],
   "tokens": [
-    { "name": "ci", "token": "change-me-to-a-long-random-string", "role": "dev" }
+    {
+      "name": "ci",
+      "token": "change-me-to-a-long-random-string",
+      "role": "dev"
+    }
   ],
   "git": {
     "username": "",
@@ -37,5 +53,10 @@
   "opencode": {
     "bin": "opencode",
     "timeout": "10m"
+  },
+  "aggregate": {
+    "window_hours": 72,
+    "jaccard": 0.5,
+    "title_ratio": 0.7
   }
 }

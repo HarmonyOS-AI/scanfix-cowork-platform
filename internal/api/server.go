@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"scanfix/internal/aggregate"
 	"scanfix/internal/auth"
 	"scanfix/internal/backup"
 	"scanfix/internal/gitfetch"
@@ -20,14 +21,15 @@ type Server struct {
 	am          *auth.Manager
 	bk          *backup.Service
 	sync        *gitfetch.Syncer
+	agg         *aggregate.Aggregator
 	webFS       fs.FS
 	openapiSpec []byte
 }
 
 // NewServer 创建 API server。webRoot 是内嵌前端的子文件系统(根为 web/)；
 // openapiSpec 是内嵌的 OpenAPI 规范字节，供在线文档使用。sync 可为 nil（未启用同步）。
-func NewServer(st *store.Store, am *auth.Manager, bk *backup.Service, sync *gitfetch.Syncer, webRoot fs.FS, openapiSpec []byte) *Server {
-	return &Server{st: st, am: am, bk: bk, sync: sync, webFS: webRoot, openapiSpec: openapiSpec}
+func NewServer(st *store.Store, am *auth.Manager, bk *backup.Service, sync *gitfetch.Syncer, agg *aggregate.Aggregator, webRoot fs.FS, openapiSpec []byte) *Server {
+	return &Server{st: st, am: am, bk: bk, sync: sync, agg: agg, webFS: webRoot, openapiSpec: openapiSpec}
 }
 
 // Handler 返回完整的 http.Handler。
@@ -107,6 +109,7 @@ func (s *Server) Handler() http.Handler {
 
 	// 同步
 	mux.HandleFunc("POST /api/sync/run", s.auth(s.syncRun, true))
+	mux.HandleFunc("POST /api/admin/reaggregate", s.auth(s.reaggregate, true))
 	mux.HandleFunc("GET /api/sync/status", s.auth(s.syncStatus, false))
 
 	// 管理(admin)
