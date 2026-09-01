@@ -230,6 +230,7 @@ func (s *Syncer) syncBatch(ctx context.Context, lib store.Library, m *Mirror, b 
 		return
 	}
 	var lastAt int64
+	var commitErr error
 	newFix := 0
 	for _, c := range commits {
 		if c.CommittedAt > lastAt {
@@ -251,6 +252,9 @@ func (s *Syncer) syncBatch(ctx context.Context, lib store.Library, m *Mirror, b 
 		}
 		if err != nil {
 			slog.Error("修复 commit 入库失败", "batch", b.BranchName, "sha", c.SHA, "err", err.Error())
+			if commitErr == nil {
+				commitErr = err // 任一失败则批次标 failed：下轮全路径重扫（自然键幂等），防永久丢失
+			}
 			continue
 		}
 		if created {
@@ -262,6 +266,9 @@ func (s *Syncer) syncBatch(ctx context.Context, lib store.Library, m *Mirror, b 
 		b.HeadSHA, b.BaselineSHA = head, baseline
 		if err := s.ParseBatch(ctx, m, b); err != nil {
 			slog.Error("解析产物失败", "batch", b.BranchName, "err", err.Error())
+			if commitErr == nil {
+				commitErr = err // 解析失败必须可见（sync_error），否则列表悄悄停在旧数据
+			}
 		}
 	}
 	if s.AfterParse != nil {
@@ -271,7 +278,7 @@ func (s *Syncer) syncBatch(ctx context.Context, lib store.Library, m *Mirror, b 
 	}
 	slog.Info("批次同步完成", "library", lib.Name, "branch", b.BranchName,
 		"head", short(head), "baseline", short(baseline), "new_fix_commits", newFix)
-	s.finish(ctx, b, head, baseline, lastAt, nil)
+	s.finish(ctx, b, head, baseline, lastAt, commitErr)
 }
 
 func (s *Syncer) finish(ctx context.Context, b store.ScanBatch, head, baseline string, lastAt int64, err error) {

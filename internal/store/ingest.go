@@ -289,9 +289,10 @@ func (s *Store) UpsertTestSuite(ctx context.Context, batchID, path, commitSHA st
 		}
 		seen = append(seen, it.CaseKey)
 		var id string
+		var deletedAt any
 		err := tx.QueryRowContext(ctx,
-			`SELECT id FROM test_suite_cases WHERE suite_id=? AND case_key=? AND deleted_at IS NULL`,
-			suiteID, it.CaseKey).Scan(&id)
+			`SELECT id, deleted_at FROM test_suite_cases WHERE suite_id=? AND case_key=?`,
+			suiteID, it.CaseKey).Scan(&id, &deletedAt)
 		if err == sql.ErrNoRows {
 			if _, err := tx.ExecContext(ctx, `
 				INSERT INTO test_suite_cases(id,suite_id,case_key,title,related,raw) VALUES(?,?,?,?,?,?)`,
@@ -304,8 +305,9 @@ func (s *Store) UpsertTestSuite(ctx context.Context, batchID, path, commitSHA st
 		if err != nil {
 			return n, err
 		}
+		// 命中已软删行则复活（人工验证列天然保留，不随软删丢失）
 		if _, err := tx.ExecContext(ctx, `
-			UPDATE test_suite_cases SET title=?,related=?,raw=? WHERE id=?`,
+			UPDATE test_suite_cases SET title=?,related=?,raw=?,deleted_at=NULL WHERE id=?`,
 			nz(it.Title), nz(it.Related), nz(it.Raw), id); err != nil {
 			return n, err
 		}

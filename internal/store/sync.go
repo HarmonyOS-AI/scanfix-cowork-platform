@@ -118,7 +118,7 @@ func (s *Store) GroupHasLinks(ctx context.Context, groupID string) (bool, error)
 }
 
 // ReplaceGroups 重聚落库（单事务）：建新组 → 移动 commit → 软删旧组。
-// 调用方保证旧组均「待确认且无关联无确认」，commit 总数守恒。
+// 事务内复查旧组仍「待确认且无确认无关联」（防读快照到提交之间被确认/并入新 commit 的 TOCTOU）。
 func (s *Store) ReplaceGroups(ctx context.Context, libraryID string, oldIDs []string, titles []string, commitIDs [][]string) error {
 	if len(titles) != len(commitIDs) {
 		return fmt.Errorf("titles 与 commitIDs 长度不一致")
@@ -128,6 +128,29 @@ func (s *Store) ReplaceGroups(ctx context.Context, libraryID string, oldIDs []st
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	for _, oid := range oldIDs {
+		var status string
+		var confirmedAt any
+		if err := tx.QueryRowContext(ctx,
+			`SELECT COALESCE(status,''), dev_confirmed_at FROM fix_groups WHERE id=? AND deleted_at IS NULL`, oid).
+			Scan(&status, &confirmedAt); err != nil {
+			return fmt.Errorf("重聚复查失败: %w", err)
+		}
+		if status != "待确认" || confirmedAt != nil {
+			return fmt.Errorf("组 %s 在重聚期间被确认或状态已变，已中止（可重试）", oid[:8])
+		}
+		var links int
+		if err := tx.QueryRowContext(ctx, `
+			SELECT (SELECT COUNT(*) FROM fix_links WHERE owner_type='group' AND owner_id=?) +
+			       (SELECT COUNT(*) FROM fix_links l JOIN fix_commits c ON c.id=l.owner_id
+			        WHERE l.owner_type='commit' AND c.fix_group_id=? AND c.deleted_at IS NULL)`, oid, oid).
+			Scan(&links); err != nil {
+			return fmt.Errorf("重聚复查失败: %w", err)
+		}
+		if links > 0 {
+			return fmt.Errorf("组 %s 在重聚期间产生了关联，已中止（可重试）", oid[:8])
+		}
+	}
 	for i, title := range titles {
 		gid := newID()
 		if len([]rune(title)) > 80 {
@@ -162,4 +185,16 @@ func nzi64(n int64) any {
 		return nil
 	}
 	return n
+}
+
+// ResetBatchBaseline 清空批次基线与 head（force push 后由 admin 重置，下次同步重新定位产物基线）。
+func (s *Store) ResetBatchBaseline(ctx context.Context, id string) (bool, error) {
+	res, err := s.DB.ExecContext(ctx,
+		`UPDATE scan_batches SET baseline_sha=NULL, head_sha=NULL, sync_status='pending', sync_error=NULL
+		WHERE id=? AND deleted_at IS NULL`, id)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
 }

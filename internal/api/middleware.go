@@ -67,9 +67,19 @@ func (w *statusRecorder) Flush() {
 	}
 }
 
-// chain 组合中间件：requestID -> 访问日志 -> panic 兜底 -> 业务 handler。
+// chain 组合中间件：安全响应头 -> requestID -> 访问日志 -> panic 兜底 -> 业务 handler。
 func (s *Server) chain(h http.Handler) http.Handler {
-	return s.withRequestID(s.accessLog(s.recoverPanic(h)))
+	return securityHeaders(s.withRequestID(s.accessLog(s.recoverPanic(h))))
+}
+
+// securityHeaders 基础安全响应头（SPA 内联脚本多，严格 CSP 暂不上）。
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "same-origin")
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) withRequestID(next http.Handler) http.Handler {

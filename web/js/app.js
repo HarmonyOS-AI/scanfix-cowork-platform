@@ -83,6 +83,8 @@ function aiPrecheckTag(s) {
   return tag('t-gray', '未预审');
 }
 const sha8 = (s) => (s ? esc(String(s).slice(0, 8)) : '—');
+// 仅放行 http(s) 链接，防 javascript: scheme XSS
+const safeUrl = (u) => (/^https?:\/\//i.test(u || '') ? u : '');
 const emptyRow = (cols) => `<tr><td colspan="${cols}" class="empty">暂无数据</td></tr>`;
 
 // ---------- 弹窗（结构照原型 confirmMask） ----------
@@ -153,11 +155,19 @@ function setCrumb(html) { document.getElementById('crumb').innerHTML = `<b>${htm
 function setNav(name) {
   document.querySelectorAll('.nav-item').forEach((e) => e.classList.toggle('active', e.dataset.nav === name));
 }
-function renderInto(html) { document.getElementById('content').innerHTML = html; window.scrollTo(0, 0); }
+function renderInto(html, seq) {
+  // seq 代次检查：慢页面的旧响应不覆盖新页面（路由竞态防护）
+  if (seq !== undefined && seq !== PG._seq) return;
+  document.getElementById('content').innerHTML = html; window.scrollTo(0, 0);
+}
+// renderIntoS(seq, html) 代次守卫版
+function renderIntoS(seq, html) { renderInto(html, seq); }
 function pageError(err) { renderInto(errHint('加载失败：' + err.message)); }
 
 function route() {
   if (!me) return;
+  PG._seq = (PG._seq || 0) + 1; // 每次路由换代次令牌
+  closeModal(); // 关掉悬挂弹窗
   const h = location.hash || '#/dash';
   const parts = h.slice(2).split('/');
   window.scrollTo(0, 0);
@@ -178,8 +188,9 @@ function route() {
 // ==================== 1. 工作台 #/dash ====================
 let dashOnlyMine = false;
 async function pageDash() {
+  const _s = PG._seq;
   setNav('dash'); setCrumb('工作台');
-  renderInto('<div class="empty">加载中…</div>');
+  renderIntoS(_s, '<div class="empty">加载中…</div>');
   try {
     const [stats, libs] = await Promise.all([api('/api/stats'), api('/api/libraries')]);
     // 每库并发拉进度 + 批次列表（「进入批次」需要批次 id）
@@ -217,7 +228,7 @@ async function pageDash() {
           <td>${enterBtn}</td>
         </tr>`;
       }).join('');
-    renderInto(`
+    renderIntoS(_s, `
       <div class="stats">
         <div class="stat"><div class="num">${stats.libraries}</div><div class="lbl">在管库</div></div>
         <div class="stat warn"><div class="num">${pend}</div><div class="lbl">待确认问题（开发 ${stats.findings_dev_done}/${stats.findings} · 测试 ${stats.findings_test_done}/${stats.findings}）</div></div>
@@ -272,8 +283,9 @@ async function submitAddLib() {
 // ==================== 2. 批次详情 #/batch/{id} ====================
 const batchLabel = (b) => `${b.framework_version || ''}_${b.batch_date || ''}`.replace(/^_|_$/g, '') || b.branch_name;
 async function pageBatch(batchId) {
+  const _s = PG._seq;
   setNav('dash');
-  renderInto('<div class="empty">加载中…</div>');
+  renderIntoS(_s, '<div class="empty">加载中…</div>');
   try {
     const b = await api(`/api/batches/${batchId}`);
     const lib = await api(`/api/libraries/${b.library_id}`);
@@ -288,7 +300,7 @@ async function pageBatch(batchId) {
     PG.findings = findings; PG.demos = demos; PG.bbs = bbs; PG.gbs = gbs;
     PG.batchTab = PG.batchTab || 'wb';
     setCrumb(`${esc(lib.name)} · 批次 ${esc(batchLabel(b))}`);
-    renderInto(`
+    renderIntoS(_s, `
       <div class="card"><div class="card-b">
         <div style="display:flex;align-items:center;gap:12px;margin-bottom:12px;flex-wrap:wrap">
           <button class="btn btn-sm" onclick="go('#/dash')">← 返回</button>
@@ -299,6 +311,8 @@ async function pageBatch(batchId) {
           <div class="spacer"></div>
           <span class="mono">上次同步 ${fmtTime(b.last_synced_at)}</span>
           ${b.sync_status === 'failed' ? tag('t-bad', '同步失败') : ''}
+          <a class="btn btn-sm" href="/api/export/whitebox.xlsx?batch_id=${b.id}">导出白盒</a>
+          <a class="btn btn-sm" href="/api/export/blackbox.xlsx?batch_id=${b.id}">导出黑盒</a>
         </div>
         <div class="kv" style="grid-template-columns:130px 1fr 130px 1fr">
           <div class="k">私仓（备份 B）</div><div class="mono">${esc(lib.private_repo_url)}</div>
@@ -321,6 +335,7 @@ function switchBatchTab(tab) {
   PG.batchTab = tab;
   document.querySelectorAll('[data-btab]').forEach((e) => e.classList.toggle('on', e.dataset.btab === tab));
   const body = document.getElementById('batchTabBody');
+  if (!body) return;
   if (tab === 'wb') body.innerHTML = wbTabHTML();
   else if (tab === 'demo') body.innerHTML = demoTabHTML();
   else if (tab === 'bb') body.innerHTML = bbTabHTML();
@@ -362,8 +377,8 @@ function wbTabHTML() {
       <select onchange="PG.wbFilter.status=this.value;switchBatchTab('wb')">${sel(f.status, statuses, '综合状态：全部')}</select>
       <select onchange="PG.wbFilter.ptype=this.value;switchBatchTab('wb')">${sel(f.ptype, ptypes, '问题类型：全部')}</select>
       <select onchange="PG.wbFilter.sev=this.value;switchBatchTab('wb')">${sel(f.sev, ['L0', 'L1', 'L2'], '等级：全部')}</select>
-      <input type="text" placeholder="搜索标题 / 文件 / 编号" style="width:220px" value="${esc(f.q)}"
-        oninput="PG.wbFilter.q=this.value;switchBatchTab('wb');this.focus();const v=this.value;this.setSelectionRange(v.length,v.length)">
+      <input type="text" id="wbSearch" placeholder="搜索标题 / 文件 / 编号" style="width:220px" value="${esc(f.q)}"
+        oninput="PG.wbFilter.q=this.value;switchBatchTab('wb');const n=document.getElementById('wbSearch');n.focus();n.setSelectionRange(n.value.length,n.value.length)">
     </div>
     <div class="card"><div class="card-b" style="padding:0">
     <table>
@@ -529,13 +544,14 @@ async function submitConfirm() {
 
 // ==================== 4. 问题详情 #/issue/{id} ====================
 async function pageIssue(id) {
+  const _s = PG._seq;
   setNav('dash');
-  renderInto('<div class="empty">加载中…</div>');
+  renderIntoS(_s, '<div class="empty">加载中…</div>');
   try {
     const x = await api(`/api/issues/${id}`);
     PG.issue = x; PG.issueTab = PG.issueTab || 'analysis';
     setCrumb(`问题详情 · ${esc(x.finding_key)}`);
-    renderInto(`
+    renderIntoS(_s, `
       <div style="display:flex;gap:12px;align-items:center;margin-bottom:14px;flex-wrap:wrap">
         <button class="btn btn-sm" onclick="go('#/batch/${x.batch_id}')">← 返回</button>
         <b style="font-size:17px">${esc(x.finding_key)}</b>
@@ -562,6 +578,7 @@ function switchIssueTab(tab) {
   PG.issueTab = tab;
   document.querySelectorAll('[data-dtab]').forEach((e) => e.classList.toggle('on', e.dataset.dtab === tab));
   const body = document.getElementById('issueTabBody');
+  if (!body) return;
   const x = PG.issue;
   if (tab === 'analysis') body.innerHTML = issueAnalysisHTML(x);
   else if (tab === 'confirm') body.innerHTML = issueConfirmHTML(x);
@@ -700,7 +717,7 @@ function issueFixHTML(x) {
     ...(x.cases || []).map((c) => linkRow('用例', c.case_key, c.title, resultTag(c.dev_result), resultTag(c.test_result),
       `#/case/${c.case_key.startsWith('GB-') ? 'graybox' : 'blackbox'}/${c.id}`)),
     ...(x.suite_cases || []).map((c) => linkRow('验证测试集', c.case_key, c.title, resultTag(c.dev_result), resultTag(c.test_result), '')),
-    ...(x.prs || []).map((p) => `<tr><td>原库 PR</td><td class="mono"><a href="${esc(p.pr_url)}" target="_blank">${esc(p.pr_title || p.pr_url)}</a></td>
+    ...(x.prs || []).map((p) => `<tr><td>原库 PR</td><td class="mono">${safeUrl(p.pr_url) ? `<a href="${esc(p.pr_url)}" target="_blank" rel="noopener noreferrer">${esc(p.pr_title || p.pr_url)}</a>` : esc(p.pr_title || p.pr_url)}</td>
       <td colspan="2">${prStatusTag(p.status)} · 原库测试 ${upstreamResultTag(p.upstream_test_result)}</td></tr>`),
   ].join('');
   return `
@@ -719,8 +736,9 @@ function issueTimelineHTML(x) {
 // ==================== 5. 用例详情 #/case/{type}/{id} ====================
 const caseTypeName = { demo: '白盒 Demo', blackbox: '黑盒用例', graybox: '灰盒用例' };
 async function pageCase(typ, id) {
+  const _s = PG._seq;
   setNav('dash');
-  renderInto('<div class="empty">加载中…</div>');
+  renderIntoS(_s, '<div class="empty">加载中…</div>');
   try {
     const c = await api(`/api/cases/${typ}/${id}`);
     PG.caseDetail = c; PG.caseType = typ;
@@ -750,7 +768,7 @@ async function pageCase(typ, id) {
       main = `<div class="card"><div class="card-h"><b>灰盒用例原文</b></div><div class="card-b">${rawToHTML(c.raw)}</div></div>`;
     }
     const failed = c.dev_result === '不通过' || c.test_result === '不通过';
-    renderInto(`
+    renderIntoS(_s, `
       <div style="display:flex;gap:12px;align-items:center;margin-bottom:14px;flex-wrap:wrap">
         <button class="btn btn-sm" onclick="go('#/batch/${c.batch_id}')">← 返回</button>
         <b style="font-size:17px">${esc(c.case_key)}</b>
@@ -823,8 +841,9 @@ async function submitToIssue() {
 // ==================== 6. 修复组列表 #/fixgroups ====================
 PG.fgStatusFilter = PG.fgStatusFilter || '';
 async function pageFixGroups() {
+  const _s = PG._seq;
   setNav('fixgroups'); setCrumb('修复组');
-  renderInto('<div class="empty">加载中…</div>');
+  renderIntoS(_s, '<div class="empty">加载中…</div>');
   try {
     const groups = await api('/api/fix-groups');
     PG.fixGroups = groups;
@@ -838,7 +857,7 @@ async function pageFixGroups() {
       <td>${statusTag(g.status)}</td>
       <td><button class="btn btn-sm ${g.status === '待确认' ? 'btn-pri' : ''}" onclick="go('#/fixgroup/${g.id}')">${g.status === '待确认' ? '确认' : '查看'}</button></td>
     </tr>`).join('');
-    renderInto(`
+    renderIntoS(_s, `
       <div class="hint">跨版本分支（0.72 / 0.77 / 0.82）的修复 commit 已自动聚合为组：同作者 + 72h 内 + 标题/文件相似。组级一次确认，组内各分支 commit 继承关联。</div>
       <div class="card">
         <div class="card-h"><b>修复组</b><div class="spacer"></div>
@@ -865,8 +884,9 @@ const linkTypes = [
   ['graybox_case', '关联灰盒用例（多选）'],
 ];
 async function pageFixGroup(id) {
+  const _s = PG._seq;
   setNav('fixgroups');
-  renderInto('<div class="empty">加载中…</div>');
+  renderIntoS(_s, '<div class="empty">加载中…</div>');
   try {
     const d = await api(`/api/fix-groups/${id}`);
     const g = d.group;
@@ -894,7 +914,7 @@ async function pageFixGroup(id) {
         ${ov.length ? `<div style="font-size:12px;color:var(--purple);margin-top:4px">单 commit 覆盖关联：${ov.map((l) => esc(l.target_key)).join(' · ')}</div>` : ''}
       </div>`;
     }).join('');
-    renderInto(`
+    renderIntoS(_s, `
       <div style="display:flex;gap:12px;align-items:center;margin-bottom:14px;flex-wrap:wrap">
         <button class="btn btn-sm" onclick="go('#/fixgroups')">← 返回</button>
         <b style="font-size:17px">${esc(g.title)}</b>
@@ -902,7 +922,8 @@ async function pageFixGroup(id) {
         <div class="spacer"></div>
         ${g.status === '修复完成' && editable ? `<button class="btn btn-sm" onclick="reopenGroup('${g.id}')">重开</button>` : ''}
       </div>
-      ${g.ai_precheck_status === 'failed' ? '<div class="hint">⚠ opencode 预审失败：登录态可能过期，AI 预审已降级为手动全选确认。</div>' : ''}
+      ${g.ai_precheck_status === 'failed' ? `<div class="hint" style="display:flex;align-items:center">⚠ opencode 预审失败：登录态可能过期，AI 预审已降级为手动全选确认。
+        <div class="spacer"></div>${editable ? `<button class="btn btn-sm" onclick="retryPrecheck('${g.id}')">重试预审</button>` : ''}</div>` : ''}
       <div class="card">
         <div class="card-h"><b>组内 commit（跨分支自动聚合）</b><span class="mono">${g.library_name}</span></div>
         <div class="card-b">
@@ -924,7 +945,7 @@ async function pageFixGroup(id) {
                 </div>
                 ${editable ? `<div class="ms-panel" id="msp-${t}">
                   ${(cand[t] || []).map((cd) => `<label class="ms-item"><input type="checkbox" data-t="${t}" value="${cd.id}"
-                      ${(PG.fgLinks[t] || []).some((l) => l.target_id === cd.id) ? 'checked' : ''} onchange="toggleLink('${t}','${cd.id}','${esc(cd.key)}',this.checked)">
+                      ${(PG.fgLinks[t] || []).some((l) => l.target_id === cd.id) ? 'checked' : ''} data-key="${esc(cd.key)}" onchange="toggleLinkEl(this)">
                     <span class="k">${esc(cd.key)}</span><span class="t">${esc(cd.title || '')}</span></label>`).join('') || '<div class="empty">无候选</div>'}
                 </div>` : ''}
               </div>
@@ -947,6 +968,16 @@ function toggleMsPanel(t) {
   if (p) p.classList.toggle('show');
 }
 // 勾选候选 → 更新已选集合并重绘 chips
+async function retryPrecheck(id) {
+  try {
+    await apiPost(`/api/fix-groups/${id}/precheck`);
+    alert('已触发预审，约 1 分钟后刷新查看结果');
+    setTimeout(() => pageFixGroup(id), 5000);
+  } catch (err) { alert(err.message); }
+}
+function toggleLinkEl(el) {
+  toggleLink(el.dataset.t, el.value, el.dataset.key || '', el.checked);
+}
 function toggleLink(t, id, key, on) {
   PG.fgLinks[t] = PG.fgLinks[t] || [];
   if (on) PG.fgLinks[t].push({ target_id: id, target_key: key, source: 'dev' });
@@ -1006,8 +1037,9 @@ async function allBatches() {
   return out;
 }
 async function pageTestSuites() {
+  const _s = PG._seq;
   setNav('testsuites'); setCrumb('验证测试集');
-  renderInto('<div class="empty">加载中…</div>');
+  renderIntoS(_s, '<div class="empty">加载中…</div>');
   try {
     const batches = await allBatches();
     if (!PG.tsBatch && batches.length) PG.tsBatch = batches[0].id;
@@ -1023,12 +1055,14 @@ async function pageTestSuites() {
         <table>
           <tr><th>用例</th><th>标题</th><th>关联（开发声明）</th><th>开发自验</th><th>测试验证</th><th>备注</th></tr>
           ${(s.cases || []).map((c) => {
-            let rel = [];
+            let rel = [], unmatched = [];
             try { rel = JSON.parse(c.related || '[]'); } catch {}
+            try { unmatched = JSON.parse(c.raw || '{}').unmatched_related || []; } catch {}
             return `<tr>
               <td class="mono">${esc(c.case_key)}</td>
               <td>${esc(c.title)}</td>
-              <td class="mono">${rel.map(esc).join(' · ') || '—'}</td>
+              <td class="mono">${rel.map(esc).join(' · ') || '—'}
+                ${unmatched.length ? `<div>${tag('t-warn', '未匹配: ' + unmatched.join(' · '))}</div>` : ''}</td>
               <td>${ccSuiteCell(c, 'dev')}</td>
               <td>${ccSuiteCell(c, 'test')}</td>
               <td class="mono">${esc(c.test_note || c.dev_note || '—')}</td>
@@ -1037,7 +1071,7 @@ async function pageTestSuites() {
         </table>
         </div>
       </div>`).join('');
-    renderInto(`
+    renderIntoS(_s, `
       <div class="hint blue">开发在私仓扫描分支提交 <b>fix_verify/test-cases.json</b>（平台提供模板下载），平台拉取解析后在此逐条点验证结果。</div>
       <div class="filter-bar">
         <select onchange="PG.tsBatch=this.value;pageTestSuites()">${opts || '<option value="">暂无批次</option>'}</select>
@@ -1050,13 +1084,14 @@ async function pageTestSuites() {
 
 // ==================== 9. 原库 PR #/prs ====================
 async function pagePRs() {
+  const _s = PG._seq;
   setNav('prs'); setCrumb('原库 PR');
-  renderInto('<div class="empty">加载中…</div>');
+  renderIntoS(_s, '<div class="empty">加载中…</div>');
   try {
     const prs = await api('/api/upstream-prs');
     PG.prs = prs;
     const rows = prs.map((p) => `<tr>
-      <td><b>${esc(p.pr_title || p.pr_url)}</b><div class="mono"><a href="${esc(p.pr_url)}" target="_blank">${esc(p.pr_url.replace(/^https?:\/\//, ''))}</a></div></td>
+      <td><b>${esc(p.pr_title || p.pr_url)}</b><div class="mono">${safeUrl(p.pr_url) ? `<a href="${esc(p.pr_url)}" target="_blank" rel="noopener noreferrer">${esc(p.pr_url.replace(/^https?:\/\//, ''))}</a>` : esc(p.pr_url)}</div></td>
       <td>${esc(p.library_name)}<div class="mono">${esc(p.target_branch || '')}</div></td>
       <td class="mono">${p.fix_group_id
         ? `<span class="link" onclick="go('#/fixgroup/${p.fix_group_id}')">${esc(p.fix_group_title || p.fix_group_id.slice(0, 8))}</span>` : '—'}</td>
@@ -1064,7 +1099,7 @@ async function pagePRs() {
       <td>${upstreamResultTag(p.upstream_test_result)}</td>
       <td><button class="btn btn-sm" onclick="openPRUpdate('${p.id}')">更新</button></td>
     </tr>`).join('');
-    renderInto(`
+    renderIntoS(_s, `
       <div class="card">
         <div class="card-h"><b>原库 PR（人工录入）</b><div class="spacer"></div>
           ${canDev() ? '<button class="btn btn-sm btn-pri" onclick="openAddPR()">+ 录入 PR</button>' : ''}
@@ -1152,8 +1187,9 @@ function funRow(lbl, n, total, color) {
     <span class="fun-pct">${pct}%</span></div>`;
 }
 async function pageStats() {
+  const _s = PG._seq;
   setNav('stats'); setCrumb('数据统计');
-  renderInto('<div class="empty">加载中…</div>');
+  renderIntoS(_s, '<div class="empty">加载中…</div>');
   try {
     const f = await api('/api/stats/funnel');
     const w = f.whitebox, bb = f.blackbox, gb = f.graybox;
@@ -1166,8 +1202,11 @@ async function pageStats() {
       <td>${m.pr_submitted} / ${m.merged}</td><td>${m.upstream_passed}</td>
       <td class="mono">${m.case_dev_pass}/${m.case_total} · ${m.case_test_pass}/${m.case_total}</td>
     </tr>`).join('');
-    renderInto(`
-      <div class="hint blue">过程漏斗：扫描 → 确认 → 修复 → 验证 → 合入，白盒 / 黑盒 / 灰盒三线分列，纵览各阶段流转与流失。</div>
+    renderIntoS(_s, `
+      <div class="hint blue" style="display:flex;align-items:center">过程漏斗：扫描 → 确认 → 修复 → 验证 → 合入，白盒 / 黑盒 / 灰盒三线分列，纵览各阶段流转与流失。
+        <div class="spacer"></div>
+        <a class="btn btn-sm" href="/api/export/whitebox.xlsx">导出白盒全量</a>
+        <a class="btn btn-sm" href="/api/export/blackbox.xlsx" style="margin-left:8px">导出黑盒全量</a></div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;align-items:start">
         <div class="card" style="grid-column:1/3"><div class="card-h"><b>白盒问题漏斗</b><span class="mono">全部库合计</span></div><div class="card-b">
           ${funRow('扫描发现', w.total, w.total)}
@@ -1215,8 +1254,9 @@ function syncStatusTag(s, err) {
   return tag('t-gray', s || '待同步');
 }
 async function pageAdmin() {
+  const _s = PG._seq;
   setNav('admin'); setCrumb('库与批次 · 同步');
-  renderInto('<div class="empty">加载中…</div>');
+  renderIntoS(_s, '<div class="empty">加载中…</div>');
   try {
     const st = await api('/api/sync/status');
     const batches = await allBatches();
@@ -1230,7 +1270,7 @@ async function pageAdmin() {
       <td>${syncStatusTag(b.sync_status)}</td>
       <td class="mono" style="max-width:360px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(b.sync_error || '')}">${esc(b.sync_error || '—')}</td>
     </tr>`).join('');
-    renderInto(`
+    renderIntoS(_s, `
       <div class="card">
         <div class="card-h"><b>同步状态</b>
           <span class="mono">${st.running ? '同步中…' : '空闲'} · 间隔 ${esc(st.interval || '')} · 上次 ${fmtTime(st.last_run_at)}</span>

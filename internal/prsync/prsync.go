@@ -60,12 +60,14 @@ func repoCoords(raw string) (string, string, error) {
 func (c *Client) listPRs(ctx context.Context, owner, repo string) ([]pullRequest, error) {
 	out := []pullRequest{}
 	for page := 1; page <= 3; page++ {
-		u := fmt.Sprintf("https://api.gitcode.com/api/v5/repos/%s/%s/pulls?state=all&per_page=50&page=%d&access_token=%s",
-			owner, repo, page, url.QueryEscape(c.token))
+		u := fmt.Sprintf("https://api.gitcode.com/api/v5/repos/%s/%s/pulls?state=all&per_page=50&page=%d",
+			owner, repo, page)
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 		if err != nil {
 			return nil, err
 		}
+		// token 走 header，避免 URL 随错误信息进日志
+		req.Header.Set("Authorization", "Bearer "+c.token)
 		resp, err := c.hc.Do(req)
 		if err != nil {
 			return nil, err

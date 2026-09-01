@@ -141,11 +141,21 @@ func (s *Store) AttachFinding(ctx context.Context, familyID, findingID string) e
 	if libFam != libF {
 		return fmt.Errorf("问题族与问题不属于同一库")
 	}
+	// 换族时记录旧族，挂入后旧族也要重算（否则旧族 cross_versions 残留）
+	var oldFam string
+	_ = s.DB.QueryRowContext(ctx,
+		`SELECT COALESCE(family_id,'') FROM whitebox_findings WHERE id=?`, findingID).Scan(&oldFam)
 	if _, err := s.DB.ExecContext(ctx,
 		`UPDATE whitebox_findings SET family_id=? WHERE id=? AND deleted_at IS NULL`, familyID, findingID); err != nil {
 		return err
 	}
-	return s.recomputeFamily(ctx, familyID)
+	if err := s.recomputeFamily(ctx, familyID); err != nil {
+		return err
+	}
+	if oldFam != "" && oldFam != familyID {
+		return s.recomputeFamily(ctx, oldFam)
+	}
+	return nil
 }
 
 // DetachFinding 摘族：移出后自动重算原族版本集合。

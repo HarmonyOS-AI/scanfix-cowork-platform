@@ -62,8 +62,9 @@ func runMigrations(ctx context.Context, d *sql.DB, backupDir string) error {
 		if applied[m.ID] {
 			continue
 		}
+		// 快照失败仅告警不阻断（磁盘满/属主错时不能因备份失败让服务起不来）
 		if err := preMigrateSnapshot(ctx, d, backupDir, m.ID); err != nil {
-			return fmt.Errorf("迁移 %s 前快照失败: %w", m.ID, err)
+			slog.Error("迁移前快照失败，继续应用迁移", "id", m.ID, "err", err.Error())
 		}
 		if err := m.Up(ctx, d); err != nil {
 			return fmt.Errorf("迁移 %s 失败: %w", m.ID, err)

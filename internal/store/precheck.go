@@ -82,8 +82,17 @@ type AILink struct {
 }
 
 // ReplaceAILinks 重写组的 AI 预审关联（组级、source=ai；幂等：先清旧 AI 行）。
+// 开发已确认的组直接丢弃迟到的 AI 结果（防 AI 行与 dev 行混杂，语义混乱）。
 // keys 解析不到的目标跳过（记入返回的 unmatched）。
 func (s *Store) ReplaceAILinks(ctx context.Context, groupID string, links []AILink, idOf func(targetType, key string) (string, bool)) (unmatched []string, err error) {
+	var confirmedAt any
+	if err := s.DB.QueryRowContext(ctx,
+		`SELECT dev_confirmed_at FROM fix_groups WHERE id=? AND deleted_at IS NULL`, groupID).Scan(&confirmedAt); err != nil {
+		return nil, err
+	}
+	if confirmedAt != nil {
+		return nil, nil // 组已确认，丢弃迟到的 AI 结果
+	}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err

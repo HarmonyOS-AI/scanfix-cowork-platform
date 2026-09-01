@@ -64,12 +64,13 @@ type findingChain struct {
 func (s *Store) loadFindingChain(ctx context.Context, findingID, findingKey string) (*findingChain, error) {
 	c := &findingChain{GroupStatuses: []string{}}
 	// 关联修复组状态（组级 link + commit 级 link 经 commit 归属组）
+	// 只认 source='dev' 的关联：AI 预审预选（source='ai'）仅是下拉预选值，不推进状态机（设计 8.2）
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT DISTINCT g.status FROM fix_groups g WHERE g.deleted_at IS NULL AND g.id IN (
-			SELECT l.owner_id FROM fix_links l WHERE l.owner_type='group' AND l.target_type='whitebox_finding' AND l.target_id=?
+			SELECT l.owner_id FROM fix_links l WHERE l.owner_type='group' AND l.target_type='whitebox_finding' AND l.target_id=? AND l.source='dev'
 			UNION
 			SELECT c.fix_group_id FROM fix_links l JOIN fix_commits c ON c.id=l.owner_id
-			WHERE l.owner_type='commit' AND l.target_type='whitebox_finding' AND l.target_id=? AND c.deleted_at IS NULL
+			WHERE l.owner_type='commit' AND l.target_type='whitebox_finding' AND l.target_id=? AND l.source='dev' AND c.deleted_at IS NULL
 		)`, findingID, findingID)
 	if err != nil {
 		return nil, err
@@ -85,6 +86,7 @@ func (s *Store) loadFindingChain(ctx context.Context, findingID, findingKey stri
 	rows.Close()
 	// 验证测试集：related 含本问题 key 的条目（同库范围），≥1 且全通过 → 验证通过
 	if findingKey != "" {
+		// related 是 JSON 数组，用 json_each 精确匹配（LIKE 子串会误中 id 前缀，如 P01-01 中 P01-011）
 		if err := s.DB.QueryRowContext(ctx, `
 			SELECT COUNT(*), COALESCE(SUM(CASE WHEN tc.test_result='通过' THEN 1 ELSE 0 END),0)
 			FROM test_suite_cases tc
@@ -92,8 +94,8 @@ func (s *Store) loadFindingChain(ctx context.Context, findingID, findingKey stri
 			JOIN scan_batches b ON b.id=ts.batch_id AND b.deleted_at IS NULL
 			JOIN whitebox_findings f ON f.id=?
 			JOIN scan_batches fb ON fb.id=f.batch_id AND fb.library_id=b.library_id
-			WHERE tc.deleted_at IS NULL AND tc.related LIKE ?`,
-			findingID, "%"+findingKey+"%").Scan(&c.VerifyTotal, &c.VerifyPass); err != nil {
+			WHERE tc.deleted_at IS NULL AND EXISTS(SELECT 1 FROM json_each(tc.related) je WHERE je.value=?)`,
+			findingID, findingKey).Scan(&c.VerifyTotal, &c.VerifyPass); err != nil {
 			return nil, err
 		}
 	}
@@ -101,7 +103,7 @@ func (s *Store) loadFindingChain(ctx context.Context, findingID, findingKey stri
 	_ = s.DB.QueryRowContext(ctx, `
 		SELECT COALESCE(p.status,''), COALESCE(p.upstream_test_result,'')
 		FROM upstream_prs p WHERE p.deleted_at IS NULL AND p.fix_group_id IN (
-			SELECT l.owner_id FROM fix_links l WHERE l.owner_type='group' AND l.target_type='whitebox_finding' AND l.target_id=?
+			SELECT l.owner_id FROM fix_links l WHERE l.owner_type='group' AND l.target_type='whitebox_finding' AND l.target_id=? AND l.source='dev'
 		) ORDER BY p.created_at DESC LIMIT 1`, findingID).
 		Scan(&c.LatestPRStatus, &c.LatestUpstreamRes)
 	return c, nil
@@ -167,10 +169,10 @@ func (s *Store) GetIssue(ctx context.Context, id string) (*IssueDetail, error) {
 	// 关联修复组（组级 + commit 级）
 	grows, err := s.DB.QueryContext(ctx, `
 		SELECT DISTINCT g.id FROM fix_groups g WHERE g.deleted_at IS NULL AND g.id IN (
-			SELECT l.owner_id FROM fix_links l WHERE l.owner_type='group' AND l.target_type='whitebox_finding' AND l.target_id=?
+			SELECT l.owner_id FROM fix_links l WHERE l.owner_type='group' AND l.target_type='whitebox_finding' AND l.target_id=? AND l.source='dev'
 			UNION
 			SELECT c.fix_group_id FROM fix_links l JOIN fix_commits c ON c.id=l.owner_id
-			WHERE l.owner_type='commit' AND l.target_type='whitebox_finding' AND l.target_id=? AND c.deleted_at IS NULL
+			WHERE l.owner_type='commit' AND l.target_type='whitebox_finding' AND l.target_id=? AND l.source='dev' AND c.deleted_at IS NULL
 		)`, d.ID, d.ID)
 	if err != nil {
 		return nil, err
@@ -221,7 +223,7 @@ func (s *Store) GetIssue(ctx context.Context, id string) (*IssueDetail, error) {
 			JOIN test_suites ts ON ts.id=tc.suite_id AND ts.deleted_at IS NULL
 			JOIN scan_batches b ON b.id=ts.batch_id AND b.deleted_at IS NULL
 			JOIN scan_batches fb ON fb.id=? AND fb.library_id=b.library_id
-			WHERE tc.deleted_at IS NULL AND tc.related LIKE ?`, d.BatchID, "%"+d.FindingKey+"%")
+			WHERE tc.deleted_at IS NULL AND EXISTS(SELECT 1 FROM json_each(tc.related) je WHERE je.value=?)`, d.BatchID, d.FindingKey)
 		if err != nil {
 			return nil, err
 		}

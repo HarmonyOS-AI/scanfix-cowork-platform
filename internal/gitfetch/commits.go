@@ -23,7 +23,7 @@ type Commit struct {
 // 含 .ohos-scan（扫描产物）、outputs（HAP 输出）、bug_demo/example_scan/ohos_graybox（三条线 demo 工程）、
 // signed-hap/fixed-hap（签名/修复后 HAP 包目录）、fix_verify。
 var artifactDirs = []string{".ohos-scan/", "outputs/", "bug_demo/", "example_scan/", "ohos_graybox/",
-	"signed-hap/", "fixed-hap/", "fix_verify/"}
+	"signed-hap/", "fixed-hap/", "fix_verify/", ".bug_demo.building-"}
 
 // 元文件：仅改这些文件的 commit 同样视为非源码提交（如 HAP 的 git LFS 登记）。
 var artifactFiles = map[string]bool{".gitattributes": true, ".gitignore": true}
@@ -32,20 +32,28 @@ var artifactFiles = map[string]bool{".gitattributes": true, ".gitignore": true}
 // 无产物提交时返回 ("", nil)。基线一经入库不前移（防 VOD-SCAN 补推产物漏收修复）。
 func (m *Mirror) BaselineSHA(ctx context.Context, mng *Manager, branch string) (string, error) {
 	out, err := mng.run(ctx, "", "-C", m.Dir, "log", "-1", "--format=%H", branch,
-		"--", ".ohos-scan/", "outputs/", "bug_demo/")
+		"--", ".ohos-scan/", "outputs/", "bug_demo/", "example_scan/", "ohos_graybox/", "signed-hap/", "fixed-hap/")
 	if err != nil {
 		return "", err
 	}
 	return strings.TrimSpace(string(out)), nil
 }
 
+// ErrBaselineDiverged 基线不在分支历史中（force push / 分支删除重建）。
+// 需要 admin 重置基线（POST /api/batches/{id}/reset-baseline）。
+var ErrBaselineDiverged = fmt.Errorf("产物基线已不在分支历史中（可能 force push），需重置基线")
+
 // NewCommits 列出 baseline 之后（不含 baseline）到分支头的全部 commit，按时间正序。
-// baseline 为空时返回空（无产物基线即无修复池）。
+// baseline 为空时返回空（无产物基线即无修复池）。--no-merges：merge commit 无 numstat，排除。
 func (m *Mirror) NewCommits(ctx context.Context, mng *Manager, branch, baseline string) ([]Commit, error) {
 	if baseline == "" {
 		return nil, nil
 	}
-	out, err := mng.run(ctx, "", "-C", m.Dir, "log", "--reverse",
+	// 先校验基线仍是分支祖先，否则 git log 报 bad revision（force push 场景）
+	if _, err := mng.run(ctx, "", "-C", m.Dir, "merge-base", "--is-ancestor", baseline, branch); err != nil {
+		return nil, ErrBaselineDiverged
+	}
+	out, err := mng.run(ctx, "", "-C", m.Dir, "log", "--reverse", "--no-merges",
 		"--format=%x1e%H%x1f%an%x1f%ae%x1f%at%x1f%s", "--numstat",
 		baseline+".."+branch)
 	if err != nil {

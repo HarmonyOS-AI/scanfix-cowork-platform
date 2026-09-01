@@ -95,14 +95,28 @@ func (p *Prechecker) EnqueueNow(lib store.Library, batchID, groupID string) {
 	}
 	p.mu.Lock()
 	p.libs[lib.ID] = lib
+	// 从 debounce 队列摘除同组，防 fire 到点重复执行
+	if q := p.queues[lib.ID]; len(q) > 0 {
+		kept := q[:0]
+		for _, g := range q {
+			if g.groupID != groupID {
+				kept = append(kept, g)
+			}
+		}
+		p.queues[lib.ID] = kept
+	}
 	p.mu.Unlock()
 	go func() {
 		p.sem <- struct{}{}
+		defer func() { <-p.sem }()
+		defer func() {
+			if r := recover(); r != nil {
+				slog.Error("预审 panic", "group", groupID, "panic", r)
+			}
+		}()
 		ctx, cancel := context.WithTimeout(context.Background(), p.timeout*2)
-		err := p.precheckGroup(ctx, lib, queuedGroup{groupID: groupID, batchID: batchID})
-		cancel()
-		<-p.sem
-		if err != nil {
+		defer cancel()
+		if err := p.precheckGroup(ctx, lib, queuedGroup{groupID: groupID, batchID: batchID}); err != nil {
 			slog.Error("预审失败", "library", lib.Name, "group", groupID, "err", err.Error())
 		}
 	}()
@@ -121,14 +135,20 @@ func (p *Prechecker) fire(libraryID string) {
 	}
 	go func() {
 		for _, g := range groups {
-			p.sem <- struct{}{}
-			ctx, cancel := context.WithTimeout(context.Background(), p.timeout*2)
-			err := p.precheckGroup(ctx, lib, g)
-			cancel()
-			<-p.sem
-			if err != nil {
-				slog.Error("预审失败", "library", lib.Name, "group", g.groupID, "err", err.Error())
-			}
+			func() {
+				p.sem <- struct{}{}
+				defer func() { <-p.sem }()
+				defer func() {
+					if r := recover(); r != nil {
+						slog.Error("预审 panic", "group", g.groupID, "panic", r)
+					}
+				}()
+				ctx, cancel := context.WithTimeout(context.Background(), p.timeout*2)
+				defer cancel()
+				if err := p.precheckGroup(ctx, lib, g); err != nil {
+					slog.Error("预审失败", "library", lib.Name, "group", g.groupID, "err", err.Error())
+				}
+			}()
 		}
 	}()
 }

@@ -116,6 +116,7 @@ func (s *Server) Handler() http.Handler {
 
 	// 同步
 	mux.HandleFunc("POST /api/sync/run", s.auth(s.syncRun, true))
+	mux.HandleFunc("POST /api/batches/{id}/reset-baseline", s.auth(s.resetBaseline, true))
 	mux.HandleFunc("POST /api/admin/reaggregate", s.auth(s.reaggregate, true))
 	mux.HandleFunc("GET /api/sync/status", s.auth(s.syncStatus, false))
 
@@ -198,8 +199,9 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		Path:     "/",
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
-		Secure:   r.TLS != nil, // TLS 部署时只允许加密通道携带会话
-		MaxAge:   int((7 * 24 * time.Hour).Seconds()),
+		// TLS 或 nginx 反代终结 TLS（X-Forwarded-Proto=https）时只允许加密通道携带会话
+		Secure: r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https",
+		MaxAge: int((7 * 24 * time.Hour).Seconds()),
 	})
 	writeJSON(w, 200, map[string]any{"username": in.Username, "role": role})
 }

@@ -70,3 +70,19 @@ func (s *Server) reaggregate(w http.ResponseWriter, r *http.Request) {
 	s.st.Audit(r.Context(), auth.FromContext(r.Context()).Username, "reaggregate", "", "", out)
 	writeJSON(w, 200, out)
 }
+
+// resetBaseline POST /api/batches/{id}/reset-baseline（admin）：
+// force push / 分支重建导致基线不在历史中后，清空基线与 head，下次同步重新定位产物基线。
+func (s *Server) resetBaseline(w http.ResponseWriter, r *http.Request) {
+	ok, err := s.st.ResetBatchBaseline(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if !ok {
+		writeErr(w, 404, "批次不存在")
+		return
+	}
+	s.st.Audit(r.Context(), auth.FromContext(r.Context()).Username, "reset_baseline", "scan_batch", r.PathValue("id"), nil)
+	writeJSON(w, 200, map[string]string{"status": "ok"})
+}

@@ -350,7 +350,25 @@ func (s *Store) cascadeDelete(ctx context.Context, fn func(tx *sql.Tx) (int64, e
 }
 
 // cascadeDeleteBatches 软删批次的全部子表，cond 是 scan_batches 的 WHERE 片段（不含 deleted_at 过滤）。
+// 受影响的问题族在级联后重算 cross_versions（已删批次版本不再计入）。
 func cascadeDeleteBatches(ctx context.Context, tx *sql.Tx, cond string, args ...any) error {
+	famRows, err := tx.QueryContext(ctx, `
+		SELECT DISTINCT f.family_id FROM whitebox_findings f
+		WHERE f.family_id IS NOT NULL AND f.deleted_at IS NULL
+		  AND f.batch_id IN (SELECT id FROM scan_batches WHERE `+cond+` AND deleted_at IS NULL)`, args...)
+	if err != nil {
+		return err
+	}
+	famIDs := []string{}
+	for famRows.Next() {
+		var fid string
+		if err := famRows.Scan(&fid); err != nil {
+			famRows.Close()
+			return err
+		}
+		famIDs = append(famIDs, fid)
+	}
+	famRows.Close()
 	for _, t := range []string{
 		"whitebox_findings", "whitebox_demos", "blackbox_cases", "graybox_cases",
 		"test_suites", "fix_commits",
@@ -363,6 +381,23 @@ func cascadeDeleteBatches(ctx context.Context, tx *sql.Tx, cond string, args ...
 	if _, err := tx.ExecContext(ctx, `UPDATE test_suite_cases SET deleted_at=strftime('%s','now')
 		WHERE deleted_at IS NULL AND suite_id IN (SELECT id FROM test_suites WHERE batch_id IN (SELECT id FROM scan_batches WHERE `+cond+` AND deleted_at IS NULL))`, args...); err != nil {
 		return err
+	}
+	for _, fid := range famIDs {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE issue_families SET
+				cross_versions=COALESCE((
+					SELECT json_group_array(DISTINCT b.framework_version) FROM whitebox_findings f
+					JOIN scan_batches b ON b.id=f.batch_id AND b.deleted_at IS NULL
+					WHERE f.family_id=? AND f.deleted_at IS NULL
+					  AND b.framework_version IS NOT NULL AND b.framework_version<>''), '[]'),
+				is_cross_version=COALESCE((
+					SELECT COUNT(DISTINCT b.framework_version)>1 FROM whitebox_findings f
+					JOIN scan_batches b ON b.id=f.batch_id AND b.deleted_at IS NULL
+					WHERE f.family_id=? AND f.deleted_at IS NULL
+					  AND b.framework_version IS NOT NULL AND b.framework_version<>''), 0)
+			WHERE id=?`, fid, fid, fid); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -444,7 +479,7 @@ func (s *Store) DevConfirm(ctx context.Context, id, verdict, problemType, severi
 		return false, fmt.Errorf("verdict 非法")
 	}
 	res, err := s.DB.ExecContext(ctx, `
-		UPDATE whitebox_findings SET dev_verdict=?,dev_problem_type=?,dev_severity=?,dev_note=?,dev_confirmed_by=?,dev_confirmed_at=strftime('%s','now')
+		UPDATE whitebox_findings SET dev_verdict=?,dev_problem_type=?,dev_severity=?,dev_note=?,dev_confirmed_by=?,dev_confirmed_at=strftime('%s','now'),needs_review=0
 		WHERE id=? AND deleted_at IS NULL`, verdict, nz(problemType), nz(severity), nz(note), nz(by), id)
 	if err != nil {
 		return false, err
@@ -459,7 +494,7 @@ func (s *Store) TestConfirm(ctx context.Context, id, verdict, note, by string) (
 		return false, fmt.Errorf("verdict 非法")
 	}
 	res, err := s.DB.ExecContext(ctx, `
-		UPDATE whitebox_findings SET test_verdict=?,test_note=?,test_confirmed_by=?,test_confirmed_at=strftime('%s','now')
+		UPDATE whitebox_findings SET test_verdict=?,test_note=?,test_confirmed_by=?,test_confirmed_at=strftime('%s','now'),needs_review=0
 		WHERE id=? AND deleted_at IS NULL`, verdict, nz(note), nz(by), id)
 	if err != nil {
 		return false, err

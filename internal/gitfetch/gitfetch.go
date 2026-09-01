@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -20,6 +21,24 @@ type Manager struct {
 	ReposDir string
 	Username string // GitCode 用户名（https 拉取用）
 	Token    string // GitCode Access Token
+
+	mu   sync.Mutex
+	libs map[string]*sync.Mutex // per-lib 互斥（Ensure/Update/Purge 防并发 clone 互删）
+}
+
+// libLock 取库的互斥锁。
+func (m *Manager) libLock(name string) *sync.Mutex {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.libs == nil {
+		m.libs = map[string]*sync.Mutex{}
+	}
+	l, ok := m.libs[name]
+	if !ok {
+		l = &sync.Mutex{}
+		m.libs[name] = l
+	}
+	return l
 }
 
 // NewManager 创建 Manager。
@@ -86,7 +105,8 @@ func (m *Manager) run(ctx context.Context, dir string, args ...string) ([]byte, 
 	cmd.Stdout = &out
 	cmd.Stderr = &errb
 	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("git %s 失败: %s (%w)", strings.Join(args, " "),
+		// 错误信息整体 redact：args 里可能含带凭证的 remote URL（token 防泄漏）
+		return nil, fmt.Errorf("git %s 失败: %s (%w)", m.redact(strings.Join(args, " ")),
 			m.redact(strings.TrimSpace(errb.String())), err)
 	}
 	return out.Bytes(), nil
@@ -94,6 +114,9 @@ func (m *Manager) run(ctx context.Context, dir string, args ...string) ([]byte, 
 
 // Ensure 确保库的 mirror 存在：不存在则 clone --mirror，存在则复用。
 func (m *Manager) Ensure(ctx context.Context, libName, repoURL string) (*Mirror, error) {
+	l := m.libLock(libName)
+	l.Lock()
+	defer l.Unlock()
 	dir := m.mirrorDir(libName)
 	if _, err := os.Stat(filepath.Join(dir, "HEAD")); err == nil {
 		return &Mirror{Dir: dir}, nil
@@ -114,11 +137,17 @@ func (m *Manager) Ensure(ctx context.Context, libName, repoURL string) (*Mirror,
 
 // Purge 删除库的 mirror 物理目录（删库时调用）。
 func (m *Manager) Purge(libName string) error {
+	l := m.libLock(libName)
+	l.Lock()
+	defer l.Unlock()
 	return os.RemoveAll(m.mirrorDir(libName))
 }
 
 // Update 拉取远端最新（git remote update --prune）。
 func (m *Mirror) Update(ctx context.Context, mng *Manager) error {
+	l := mng.libLock(strings.TrimSuffix(filepath.Base(m.Dir), ".git"))
+	l.Lock()
+	defer l.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	_, err := mng.run(ctx, "", "-C", m.Dir, "remote", "update", "--prune")
