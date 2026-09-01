@@ -93,6 +93,15 @@ function openModal(html) {
   document.getElementById('mask').classList.add('show');
 }
 function closeModal() { document.getElementById('mask').classList.remove('show'); }
+// ESC 关闭弹窗
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && document.getElementById('mask').classList.contains('show')) closeModal();
+});
+// 点击多选面板外部时收起面板（防遮挡保存按钮后无法操作）
+document.addEventListener('click', (e) => {
+  if (e.target.closest('.ms')) return;
+  document.querySelectorAll('.ms-panel.show').forEach((p) => p.classList.remove('show'));
+});
 function segPick(el) {
   el.parentElement.querySelectorAll('.opt').forEach((o) => o.classList.remove('on'));
   el.classList.add('on');
@@ -180,7 +189,10 @@ function route() {
     case 'testsuites': return pageTestSuites();
     case 'prs': return pagePRs();
     case 'stats': return pageStats();
-    case 'admin': return isAdmin() ? pageAdmin() : go('#/dash');
+    case 'admin':
+      if (isAdmin()) return pageAdmin();
+      renderInto(errHint('需要管理员权限'));
+      return;
     default: return pageDash();
   }
 }
@@ -311,6 +323,7 @@ async function pageBatch(batchId) {
           <div class="spacer"></div>
           <span class="mono">上次同步 ${fmtTime(b.last_synced_at)}</span>
           ${b.sync_status === 'failed' ? tag('t-bad', '同步失败') : ''}
+          ${b.sync_status === 'failed' && b.sync_error ? `<span class="mono" style="color:var(--bad)">${esc(b.sync_error)}</span>` : ''}
           <a class="btn btn-sm" href="/api/export/whitebox.xlsx?batch_id=${b.id}">导出白盒</a>
           <a class="btn btn-sm" href="/api/export/blackbox.xlsx?batch_id=${b.id}">导出黑盒</a>
         </div>
@@ -327,6 +340,7 @@ async function pageBatch(batchId) {
         <div class="tab" data-btab="bb" onclick="switchBatchTab('bb')">黑盒用例 <span class="badge">${bbs.length}</span></div>
         <div class="tab" data-btab="gb" onclick="switchBatchTab('gb')">灰盒用例 <span class="badge">${gbs.length}</span></div>
       </div>
+      ${b.sync_status === 'failed' ? `<div class="hint">⚠ 本批次同步失败（${esc(b.sync_error || '未知原因')}），四类条目可能无数据或停留在旧数据。修复后可在 admin 页重新同步；force push 导致的基线失效可用重置基线接口。</div>` : ''}
       <div id="batchTabBody"></div>`);
     switchBatchTab(PG.batchTab);
   } catch (err) { pageError(err); }
@@ -491,17 +505,22 @@ function openConfirm(kind, role, id, caseType) {
   const titleMap = { wb: '白盒问题确认', case: '用例执行结果', suite: '测试集验证' };
   const isWb = kind === 'wb';
   const verdicts = isWb ? ['是问题', '非问题', '待确认'] : ['通过', '不通过', '待测试'];
-  // 预填当前值
-  let cur = '', target = '';
+  // 预填当前值（重开弹窗回填：判定/类型/等级/备注，防直接保存覆盖丢失原值）
+  let cur = '', target = '', preNote = '', prePType = '', preSev = '';
   if (isWb) {
     const x = PG.findings?.find((f) => f.id === id) || PG.issue;
     cur = role === 'dev' ? x?.dev_verdict : x?.test_verdict;
     target = x ? `${x.finding_key} · ${x.title}` : '';
+    if (x) {
+      preNote = (role === 'dev' ? x.dev_note : x.test_note) || '';
+      if (role === 'dev') { prePType = x.dev_problem_type || ''; preSev = x.dev_severity || ''; }
+    }
   } else {
     const list = { demo: PG.demos, blackbox: PG.bbs, graybox: PG.gbs }[caseType] || PG.suiteCases || [];
     const c = list.find((v) => v.id === id) || PG.caseDetail;
     cur = role === 'dev' ? c?.dev_result : c?.test_result;
     target = c ? `${c.case_key} · ${c.title}` : '';
+    if (c) preNote = (role === 'dev' ? c.dev_note : c.test_note) || '';
   }
   if (!cur || cur === '待确认' || cur === '待测试') cur = verdicts[0];
   openModal(`
@@ -512,15 +531,21 @@ function openConfirm(kind, role, id, caseType) {
       <div class="f-row"><label><b>*</b> 判定</label>${segHTML(verdicts, cur).replace('class="seg"', 'class="seg" id="cfSeg"')}</div>
       ${isWb && role === 'dev' ? `
       <div class="f-row"><label>问题类型（开发填）</label>
-        <select id="cfPType"><option>崩溃</option><option>功能异常</option><option>性能</option><option>兼容性</option></select></div>
+        <select id="cfPType">${['崩溃','功能异常','性能','兼容性'].map((o) => `<option ${o === prePType ? 'selected' : ''}>${o}</option>`).join('')}</select></div>
       <div class="f-row"><label>问题等级（开发填）</label>
-        <select id="cfSev"><option value="">不指定</option><option>L0</option><option>L1</option><option>L2</option></select></div>` : ''}
-      <div class="f-row"><label>说明 / 现象备注</label><textarea id="cfNote" placeholder="开发：分析结论；测试：真机现象"></textarea></div>
+        <select id="cfSev"><option value="" ${preSev === '' ? 'selected' : ''}>不指定</option>${['L0','L1','L2'].map((o) => `<option ${o === preSev ? 'selected' : ''}>${o}</option>`).join('')}</select></div>` : ''}
+      <div class="f-row"><label>说明 / 现象备注</label><textarea id="cfNote" placeholder="开发：分析结论；测试：真机现象">${esc(preNote)}</textarea></div>
     </div>
     <div class="modal-f"><button class="btn" onclick="closeModal()">取消</button>
       <button class="btn btn-pri" onclick="submitConfirm()">保存</button></div>`);
 }
 async function submitConfirm() {
+  const { kind, role, id, caseType } = PG.confirm;
+  const btn = document.querySelector('#mask .modal-f .btn-pri');
+  if (btn) btn.disabled = true;
+  try { await doSubmitConfirm(); } finally { if (btn) btn.disabled = false; }
+}
+async function doSubmitConfirm() {
   const { kind, role, id, caseType } = PG.confirm;
   const verdict = segVal('cfSeg');
   const note = document.getElementById('cfNote').value;
@@ -924,6 +949,9 @@ async function pageFixGroup(id) {
       </div>
       ${g.ai_precheck_status === 'failed' ? `<div class="hint" style="display:flex;align-items:center">⚠ opencode 预审失败：登录态可能过期，AI 预审已降级为手动全选确认。
         <div class="spacer"></div>${editable ? `<button class="btn btn-sm" onclick="retryPrecheck('${g.id}')">重试预审</button>` : ''}</div>` : ''}
+      ${!g.ai_precheck_status && !g.dev_confirmed_by ? `<div class="hint blue" style="display:flex;align-items:center">本组尚未进行 AI 预审（新组会在同库合并窗口后自动预审）。
+        <div class="spacer"></div>${editable ? `<button class="btn btn-sm" onclick="retryPrecheck('${g.id}')">立即预审</button>` : ''}</div>` : ''}
+      ${g.ai_precheck_status === 'pending' ? '<div class="hint blue">AI 预审进行中，稍候刷新查看预选结果（不阻塞手动确认）。</div>' : ''}
       <div class="card">
         <div class="card-h"><b>组内 commit（跨分支自动聚合）</b><span class="mono">${g.library_name}</span></div>
         <div class="card-b">
@@ -932,14 +960,14 @@ async function pageFixGroup(id) {
         </div>
       </div>
       <div class="card">
-        <div class="card-h"><b>关联确认${g.ai_precheck_status === 'done' ? '（AI 预审已填入预选值，可修正）' : ''}</b>
-          ${g.ai_precheck_status === 'done' ? tag('t-purple', 'opencode 预审') : ''}</div>
+        <div class="card-h"><b>关联确认${g.ai_precheck_status === 'done' && !g.dev_confirmed_by ? '（AI 预审已填入预选值，可修正）' : ''}</b>
+          ${g.ai_precheck_status === 'done' && !g.dev_confirmed_by ? tag('t-purple', 'opencode 预审') : ''}</div>
         <div class="card-b">
           ${linkTypes.map(([t, label]) => `
             <div class="f-row"><label>${label}</label>
               <div class="ms">
                 <div class="ms-chips" id="ms-${t}">
-                  ${(PG.fgLinks[t] || []).map((l) => `<span class="chip ${l.source === 'ai' ? 'ai' : ''}">${esc(l.target_key)}
+                  ${(PG.fgLinks[t] || []).map((l) => `<span class="chip ${l.source === 'ai' ? 'ai' : ''}"${l.source === 'ai' && l.confidence ? ` title="AI 置信度 ${l.confidence}"` : ''}>${esc(l.target_key)}${l.source === 'ai' && l.confidence ? `<span style="opacity:.75;font-size:11px"> ${l.confidence}</span>` : ''}
                     ${editable ? `<span class="x" onclick="rmLink('${t}','${l.target_id}')">×</span>` : ''}</span>`).join('')}
                   ${editable ? `<span class="chip add" onclick="toggleMsPanel('${t}')">+ 添加关联</span>` : ''}
                 </div>
@@ -1042,11 +1070,20 @@ async function pageTestSuites() {
   renderIntoS(_s, '<div class="empty">加载中…</div>');
   try {
     const batches = await allBatches();
-    if (!PG.tsBatch && batches.length) PG.tsBatch = batches[0].id;
+    // 预取各批次测试集条数（默认选首个有数据的批次，下拉标注条数）
+    const counts = {};
+    await Promise.all(batches.map(async (b) => {
+      try { counts[b.id] = (await api(`/api/batches/${b.id}/test-suites`)).reduce((n, s) => n + (s.cases || []).length, 0); }
+      catch { counts[b.id] = 0; }
+    }));
+    if (!PG.tsBatch || !(PG.tsBatch in counts)) {
+      const withData = batches.find((b) => counts[b.id] > 0);
+      PG.tsBatch = withData ? withData.id : (batches[0] && batches[0].id);
+    }
     const suites = PG.tsBatch ? await api(`/api/batches/${PG.tsBatch}/test-suites`) : [];
     PG.suiteCases = suites.flatMap((s) => s.cases || []);
     const opts = batches.map((b) =>
-      `<option value="${b.id}" ${b.id === PG.tsBatch ? 'selected' : ''}>${esc(b.library_name)} · ${esc(batchLabel(b))}</option>`).join('');
+      `<option value="${b.id}" ${b.id === PG.tsBatch ? 'selected' : ''}>${esc(b.library_name)} · ${esc(batchLabel(b))}（${counts[b.id] || 0} 条）</option>`).join('');
     const cards = suites.map((s) => `
       <div class="card">
         <div class="card-h"><b>${esc(s.path)}</b>
@@ -1250,7 +1287,7 @@ async function pageStats() {
 function syncStatusTag(s, err) {
   if (s === 'ok') return tag('t-ok', '正常');
   if (s === 'failed') return tag('t-bad', '失败');
-  if (s === 'running') return tag('t-pri', '同步中');
+  if (s === 'running' || s === 'syncing') return tag('t-pri', '同步中');
   return tag('t-gray', s || '待同步');
 }
 async function pageAdmin() {
@@ -1309,6 +1346,13 @@ async function runSync() {
   try {
     await apiPost('/api/sync/run');
     pageAdmin();
+    // 轮询直到同步结束再刷新一次（不再停在「同步中…」）
+    const t = setInterval(async () => {
+      try {
+        const st = await api('/api/sync/status');
+        if (!st.running) { clearInterval(t); if (PG._seq) pageAdmin(); }
+      } catch { clearInterval(t); }
+    }, 5000);
   } catch (err) {
     alert(err.message); // 409 = 同步正在进行中
   }

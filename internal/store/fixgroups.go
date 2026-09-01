@@ -299,6 +299,18 @@ func (s *Store) MoveCommit(ctx context.Context, commitID, targetGroupID, by stri
 		`UPDATE fix_commits SET fix_group_id=? WHERE id=?`, targetGroupID, commitID); err != nil {
 		return "", err
 	}
+	// 移出后旧组空了则自动软删（0-commit 空组无意义）
+	var remain int
+	if err := s.DB.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM fix_commits WHERE fix_group_id=? AND deleted_at IS NULL`, oldGroup).Scan(&remain); err != nil {
+		return "", err
+	}
+	if remain == 0 {
+		if _, err := s.DB.ExecContext(ctx,
+			`UPDATE fix_groups SET deleted_at=strftime('%s','now') WHERE id=? AND deleted_at IS NULL`, oldGroup); err != nil {
+			return "", err
+		}
+	}
 	return targetGroupID, nil
 }
 

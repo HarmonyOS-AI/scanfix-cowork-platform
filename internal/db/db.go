@@ -26,7 +26,7 @@ func Open(dbPath, preMigrateBackupDir string) (*sql.DB, error) {
 	}
 	// modernc.org/sqlite 通过 _pragma 连接参数设置每条连接的 PRAGMA
 	dsn := "file:" + dbPath + "?" + url.Values{
-		"_pragma": {"busy_timeout(5000)", "journal_mode(WAL)", "foreign_keys(1)"},
+		"_pragma": {"busy_timeout(30000)", "journal_mode(WAL)", "foreign_keys(1)"},
 	}.Encode()
 
 	d, err := sql.Open("sqlite", dsn)

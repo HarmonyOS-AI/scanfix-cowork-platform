@@ -202,9 +202,11 @@ func (s *Syncer) syncBatch(ctx context.Context, lib store.Library, m *Mirror, b 
 	}
 	// head 未变且此前成功过：无需重扫 commit（产物解析钩子仍跑，幂等 upsert 由解析器保证）。
 	if head == b.HeadSHA && b.SyncStatus == "ok" {
+		var parseErr error
 		if s.ParseBatch != nil {
 			if err := s.ParseBatch(ctx, m, b); err != nil {
 				slog.Error("解析产物失败", "batch", b.BranchName, "err", err.Error())
+				parseErr = err // 快速路径的解析失败也要标 failed（否则列表悄悄停在旧数据）
 			}
 		}
 		if s.AfterParse != nil {
@@ -212,7 +214,7 @@ func (s *Syncer) syncBatch(ctx context.Context, lib store.Library, m *Mirror, b 
 				slog.Error("解析后处理失败", "batch", b.BranchName, "err", err.Error())
 			}
 		}
-		s.finish(ctx, b, head, b.BaselineSHA, 0, nil)
+		s.finish(ctx, b, head, b.BaselineSHA, 0, parseErr)
 		return
 	}
 
