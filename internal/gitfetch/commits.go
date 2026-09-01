@@ -20,7 +20,8 @@ type Commit struct {
 }
 
 // 产物目录前缀：改动全部落在这些目录内的 commit 视为纯产物提交，跳过。
-var artifactDirs = []string{".ohos-scan/", "outputs/", "bug_demo/", "fix_verify/"}
+// 含 .ohos-scan（扫描产物）、outputs（HAP 输出）、bug_demo/example_scan/ohos_graybox（三条线的 demo 工程）、fix_verify。
+var artifactDirs = []string{".ohos-scan/", "outputs/", "bug_demo/", "example_scan/", "ohos_graybox/", "fix_verify/"}
 
 // BaselineSHA 找「产物基线 commit」：分支上最后一次变更产物目录的 commit。
 // 无产物提交时返回 ("", nil)。基线一经入库不前移（防 VOD-SCAN 补推产物漏收修复）。

@@ -105,7 +105,7 @@ VOD-SCAN 对三方库（flutter/RN/原生 SDK）已鸿蒙化的**原始仓 A**�
 - [ ] `.codebuddy/scanfix/sshconfig/deploy-key.pem`：build-linux.sh 默认找这个路径，目前不存在（私钥在 autofix 的 `.codebuddy/sister-platform/sshconfig/deploy-key.pem`，部署前复制或做软链）
 - [ ] 服务器装 git（应该有）+ **opencode 并登录**
 - [ ] GitCode Access Token 填进 config.json 的 git 段（现在空）
-- [ ] VOD-SCAN 有个历史问题：部分库远端还在 EXAMPLE-RN 组织未迁到 example-scan（2026-08-31 实测 25 库中 3 个：rntpc_datetimepicker、rntpc_flash-list、rntpc_react-native-localize），admin 注册时 private_repo_url 填实际地址即可，平台不关心组织
+- [x] ~~VOD-SCAN 部分库远端还在 EXAMPLE-RN 组织~~（2026-09-01 实测已过期：24 库全部在 example-scan 组织有扫描分支；remote 命名不统一 origin/vodscan/example-scan 混用，以 URL 里的组织名判定 B 仓）
 - [ ] 二期做 Excel 导出时对齐 VOD-SCAN 已有的 21 列契约：`VOD-SCAN/src/vodscan_web/whitebox/export.py`（BLACKBOX_HEADERS/WHITEBOX_HEADERS）
 - [ ] 二期做 PR 自动拉取时参考 `VOD-SCAN/gitcode_pr_spy/`（已有 GitCode PR 导出/分析/功能点三个脚本，是当时调研过的现成思路）
 
