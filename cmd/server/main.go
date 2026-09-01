@@ -20,6 +20,7 @@ import (
 	"scanfix/internal/config"
 	"scanfix/internal/db"
 	"scanfix/internal/gitfetch"
+	"scanfix/internal/parser"
 	"scanfix/internal/store"
 	"scanfix/internal/tlscert"
 )
@@ -50,11 +51,14 @@ func main() {
 	defer stop()
 	bk.Start(ctx)
 
-	// 同步器：定时拉私仓 mirror、识别修复 commit；产物解析钩子待 parser 包实现后装配。
+	// 同步器：定时拉私仓 mirror、识别修复 commit；产物解析走 parser.ParseBatch。
 	gm := gitfetch.NewManager(cfg.Git.ReposDir, cfg.Git.Username, cfg.Git.Token)
 	sy := gitfetch.NewSyncer(st, gm,
 		time.Duration(cfg.Sync.IntervalMinutes)*time.Minute, cfg.Sync.Concurrency,
 		cfg.Sync.ExcludePrefixes, cfg.Sync.ExcludeAuthors)
+	sy.ParseBatch = func(ctx context.Context, m *gitfetch.Mirror, b store.ScanBatch) error {
+		return parser.ParseBatch(ctx, st, gm, m, b)
+	}
 	sy.Start(ctx)
 
 	webRoot, err := fs.Sub(webui.Files, "web")

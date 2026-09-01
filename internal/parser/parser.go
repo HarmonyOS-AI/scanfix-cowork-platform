@@ -1,0 +1,127 @@
+// Package parser 解析 VOD-SCAN 产物（白盒问题/白盒Demo/黑盒用例/灰盒用例/验证测试集），
+// 输入是批次分支上的 git mirror（不 checkout），输出结构化条目交 store 自然键 upsert。
+// 每类产物都可能整类缺失：缺失 = 返回空，不报错。
+package parser
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+
+	"scanfix/internal/gitfetch"
+	"scanfix/internal/store"
+)
+
+// reader 封装分支上的文件读取（git show / ls-tree）。
+type reader struct {
+	ctx    context.Context
+	gm     *gitfetch.Manager
+	m      *gitfetch.Mirror
+	branch string
+}
+
+func newReader(ctx context.Context, gm *gitfetch.Manager, m *gitfetch.Mirror, branch string) *reader {
+	return &reader{ctx: ctx, gm: gm, m: m, branch: branch}
+}
+
+// show 读分支上某文件；不存在返回 (nil, false, nil)。
+func (r *reader) show(path string) ([]byte, bool, error) {
+	return r.m.Show(r.ctx, r.gm, r.branch, path)
+}
+
+// ls 列出 prefix 目录下全部文件相对路径（递归）；目录不存在返回空。
+func (r *reader) ls(prefix string) ([]string, error) {
+	return r.m.LsTree(r.ctx, r.gm, r.branch, prefix)
+}
+
+// ParseBatch 编排五类产物解析并入库。单类失败记日志继续其他类，最后返回首个错误。
+func ParseBatch(ctx context.Context, st *store.Store, gm *gitfetch.Manager, m *gitfetch.Mirror, b store.ScanBatch) error {
+	r := newReader(ctx, gm, m, b.BranchName)
+	var firstErr error
+	fail := func(kind string, err error) {
+		if err == nil {
+			return
+		}
+		slog.Error("产物解析失败", "batch", b.BranchName, "kind", kind, "err", err.Error())
+		if firstErr == nil {
+			firstErr = fmt.Errorf("%s: %w", kind, err)
+		}
+	}
+
+	// 1. 白盒问题（review 优先，crash/malfunction 兜底）
+	findings, err := ParseWhitebox(r)
+	if err != nil {
+		fail("whitebox", err)
+	} else if len(findings) > 0 {
+		if _, err := st.UpsertFindings(ctx, b.ID, findings); err != nil {
+			fail("whitebox 入库", err)
+		}
+	}
+
+	// 2. 白盒 Bug Demo（依赖白盒问题做 finding 关联）
+	demos, err := ParseBugDemo(r)
+	if err != nil {
+		fail("bugdemo", err)
+	} else if len(demos) > 0 {
+		keyMap, kerr := st.FindingIDMap(ctx, b.ID)
+		if kerr != nil {
+			fail("bugdemo 关联查询", kerr)
+		} else {
+			rows := make([]store.DemoIngest, len(demos))
+			for i := range demos {
+				if demos[i].FindingID == "" && demos[i].FindingRef != "" {
+					demos[i].FindingID = keyMap[demos[i].FindingRef]
+				}
+				rows[i] = demos[i].DemoIngest
+			}
+			if _, err := st.UpsertDemos(ctx, b.ID, rows); err != nil {
+				fail("bugdemo 入库", err)
+			}
+		}
+	}
+
+	// 3. 黑盒用例（含 demo-gen 编译状态）
+	bbCases, err := ParseBlackbox(r)
+	if err != nil {
+		fail("blackbox", err)
+	} else if len(bbCases) > 0 {
+		if _, err := st.UpsertBlackboxCases(ctx, b.ID, bbCases); err != nil {
+			fail("blackbox 入库", err)
+		}
+	}
+
+	// 4. 灰盒用例（仅解析报告中的用例表格，无表格留空）
+	gbCases, err := ParseGraybox(r)
+	if err != nil {
+		fail("graybox", err)
+	} else if len(gbCases) > 0 {
+		if _, err := st.UpsertGrayboxCases(ctx, b.ID, gbCases); err != nil {
+			fail("graybox 入库", err)
+		}
+	}
+
+	// 5. 验证测试集（fix_verify/test-cases.json，可能不存在）
+	suite, ok, err := ParseTestSuite(r)
+	if err != nil {
+		fail("testsuite", err)
+	} else if ok {
+		keySet, kerr := st.ItemKeySet(ctx, b.ID)
+		if kerr != nil {
+			fail("testsuite 关联查询", kerr)
+		} else {
+			suite.MarkUnmatchedRelated(keySet)
+			cases := make([]store.TestSuiteCaseIngest, len(suite.Cases))
+			for i := range suite.Cases {
+				cases[i] = suite.Cases[i].TestSuiteCaseIngest
+			}
+			if _, err := st.UpsertTestSuite(ctx, b.ID, suite.Path, b.HeadSHA, cases); err != nil {
+				fail("testsuite 入库", err)
+			}
+		}
+	}
+
+	slog.Info("产物解析完成", "batch", b.BranchName,
+		"whitebox", len(findings), "bugdemo", len(demos),
+		"blackbox", len(bbCases), "graybox", len(gbCases), "testsuite", ok)
+	return firstErr
+}

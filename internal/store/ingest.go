@@ -1,0 +1,389 @@
+// 产物解析入库：四类条目 + 验证测试集的自然键 upsert。
+// 约定：人工确认列（dev_*/test_*）、family_id、related/derived_finding_id 一律保留不覆盖；
+// 白盒问题产物内容变化且已有任一人工确认时置 needs_review=1（未确认则静默更新）。
+package store
+
+import (
+	"context"
+	"database/sql"
+	"strings"
+)
+
+// FindingIngest 一条待入库白盒问题（解析器输出）。
+type FindingIngest struct {
+	FindingKey        string
+	Title             string
+	ProblemType       string // crash/malfunction/case_found，其他值置空
+	ChecklistCategory string
+	File              string
+	Line              int
+	Symbol            string
+	Description       string
+	Raw               string
+}
+
+// DemoIngest 一条待入库白盒 Bug Demo 用例。FindingID 为已解析的 whitebox_findings.id（可空）。
+type DemoIngest struct {
+	CaseKey       string
+	FindingID     string
+	Title         string
+	CompileStatus string
+	HapPath       string
+	Raw           string
+}
+
+// BlackboxIngest 一条待入库黑盒用例。
+type BlackboxIngest struct {
+	CaseKey           string
+	ModuleCode        string
+	ModuleName        string
+	Title             string
+	Level             string
+	AssertionStrength string
+	TestSteps         string // JSON 串
+	ExpectedResult    string
+	DemoCompileStatus string
+	Raw               string
+}
+
+// GrayboxIngest 一条待入库灰盒用例。
+type GrayboxIngest struct {
+	CaseKey   string
+	ClassCode string
+	Title     string
+	Raw       string
+}
+
+// TestSuiteCaseIngest 一条待入库验证测试集用例。
+type TestSuiteCaseIngest struct {
+	CaseKey string
+	Title   string
+	Related string // JSON 数组
+	Raw     string // 含 unmatched_related（如有）
+}
+
+// UpsertFindings 按 (batch_id,finding_key) 自然键 upsert 白盒问题（单事务）。
+// 已存在且内容变化时仅更新产物列；dev_confirmed_at/test_confirmed_at 任一非空则 needs_review=1。
+func (s *Store) UpsertFindings(ctx context.Context, batchID string, items []FindingIngest) (int, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	n := 0
+	for _, it := range items {
+		if it.FindingKey == "" {
+			continue
+		}
+		if it.Title == "" {
+			it.Title = it.FindingKey
+		}
+		var id, title, ptype, cat, file, symbol, desc, raw string
+		var line int
+		err := tx.QueryRowContext(ctx, `
+			SELECT id,COALESCE(title,''),COALESCE(problem_type,''),COALESCE(checklist_category,''),
+			       COALESCE(file,''),COALESCE(line,0),COALESCE(symbol,''),COALESCE(description,''),COALESCE(raw,'')
+			FROM whitebox_findings WHERE batch_id=? AND finding_key=? AND deleted_at IS NULL`,
+			batchID, it.FindingKey).
+			Scan(&id, &title, &ptype, &cat, &file, &line, &symbol, &desc, &raw)
+		if err == sql.ErrNoRows {
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO whitebox_findings(id,batch_id,finding_key,title,problem_type,checklist_category,file,line,symbol,description,raw)
+				VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+				newID(), batchID, it.FindingKey, it.Title, nz(it.ProblemType), nz(it.ChecklistCategory),
+				nz(it.File), nzi(it.Line), nz(it.Symbol), nz(it.Description), nz(it.Raw)); err != nil {
+				return n, err
+			}
+			n++
+			continue
+		}
+		if err != nil {
+			return n, err
+		}
+		if title == it.Title && ptype == it.ProblemType && cat == it.ChecklistCategory &&
+			file == it.File && line == it.Line && symbol == it.Symbol && desc == it.Description && raw == it.Raw {
+			continue // 内容无变化
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE whitebox_findings SET title=?,problem_type=?,checklist_category=?,file=?,line=?,symbol=?,description=?,raw=?,
+				needs_review=CASE WHEN dev_confirmed_at IS NOT NULL OR test_confirmed_at IS NOT NULL THEN 1 ELSE needs_review END
+			WHERE id=?`,
+			it.Title, nz(it.ProblemType), nz(it.ChecklistCategory), nz(it.File), nzi(it.Line),
+			nz(it.Symbol), nz(it.Description), nz(it.Raw), id); err != nil {
+			return n, err
+		}
+		n++
+	}
+	if err := tx.Commit(); err != nil {
+		return n, err
+	}
+	return n, nil
+}
+
+// UpsertDemos 按 (batch_id,case_key) upsert 白盒 Demo（单事务）；仅更新产物列，人工列保留。
+func (s *Store) UpsertDemos(ctx context.Context, batchID string, items []DemoIngest) (int, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	n := 0
+	for _, it := range items {
+		if it.CaseKey == "" {
+			continue
+		}
+		var id string
+		err := tx.QueryRowContext(ctx,
+			`SELECT id FROM whitebox_demos WHERE batch_id=? AND case_key=? AND deleted_at IS NULL`,
+			batchID, it.CaseKey).Scan(&id)
+		if err == sql.ErrNoRows {
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO whitebox_demos(id,batch_id,case_key,finding_id,title,compile_status,hap_path,raw)
+				VALUES(?,?,?,?,?,?,?,?)`,
+				newID(), batchID, it.CaseKey, nz(it.FindingID), nz(it.Title),
+				nz(it.CompileStatus), nz(it.HapPath), nz(it.Raw)); err != nil {
+				return n, err
+			}
+			n++
+			continue
+		}
+		if err != nil {
+			return n, err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE whitebox_demos SET finding_id=?,title=?,compile_status=?,hap_path=?,raw=? WHERE id=?`,
+			nz(it.FindingID), nz(it.Title), nz(it.CompileStatus), nz(it.HapPath), nz(it.Raw), id); err != nil {
+			return n, err
+		}
+		n++
+	}
+	if err := tx.Commit(); err != nil {
+		return n, err
+	}
+	return n, nil
+}
+
+// UpsertBlackboxCases 按 (batch_id,case_key) upsert 黑盒用例（单事务）；仅更新产物列。
+func (s *Store) UpsertBlackboxCases(ctx context.Context, batchID string, items []BlackboxIngest) (int, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	n := 0
+	for _, it := range items {
+		if it.CaseKey == "" {
+			continue
+		}
+		if it.Title == "" {
+			it.Title = it.CaseKey
+		}
+		var id string
+		err := tx.QueryRowContext(ctx,
+			`SELECT id FROM blackbox_cases WHERE batch_id=? AND case_key=? AND deleted_at IS NULL`,
+			batchID, it.CaseKey).Scan(&id)
+		if err == sql.ErrNoRows {
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO blackbox_cases(id,batch_id,case_key,module_code,module_name,title,level,assertion_strength,test_steps,expected_result,demo_compile_status,raw)
+				VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+				newID(), batchID, it.CaseKey, nz(it.ModuleCode), nz(it.ModuleName), it.Title,
+				nz(it.Level), nz(it.AssertionStrength), nz(it.TestSteps), nz(it.ExpectedResult),
+				nz(it.DemoCompileStatus), nz(it.Raw)); err != nil {
+				return n, err
+			}
+			n++
+			continue
+		}
+		if err != nil {
+			return n, err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE blackbox_cases SET module_code=?,module_name=?,title=?,level=?,assertion_strength=?,test_steps=?,expected_result=?,demo_compile_status=?,raw=? WHERE id=?`,
+			nz(it.ModuleCode), nz(it.ModuleName), it.Title, nz(it.Level), nz(it.AssertionStrength),
+			nz(it.TestSteps), nz(it.ExpectedResult), nz(it.DemoCompileStatus), nz(it.Raw), id); err != nil {
+			return n, err
+		}
+		n++
+	}
+	if err := tx.Commit(); err != nil {
+		return n, err
+	}
+	return n, nil
+}
+
+// UpsertGrayboxCases 按 (batch_id,case_key) upsert 灰盒用例（单事务）；仅更新产物列。
+func (s *Store) UpsertGrayboxCases(ctx context.Context, batchID string, items []GrayboxIngest) (int, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	n := 0
+	for _, it := range items {
+		if it.CaseKey == "" {
+			continue
+		}
+		var id string
+		err := tx.QueryRowContext(ctx,
+			`SELECT id FROM graybox_cases WHERE batch_id=? AND case_key=? AND deleted_at IS NULL`,
+			batchID, it.CaseKey).Scan(&id)
+		if err == sql.ErrNoRows {
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO graybox_cases(id,batch_id,case_key,class_code,title,raw) VALUES(?,?,?,?,?,?)`,
+				newID(), batchID, it.CaseKey, nz(it.ClassCode), nz(it.Title), nz(it.Raw)); err != nil {
+				return n, err
+			}
+			n++
+			continue
+		}
+		if err != nil {
+			return n, err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE graybox_cases SET class_code=?,title=?,raw=? WHERE id=?`,
+			nz(it.ClassCode), nz(it.Title), nz(it.Raw), id); err != nil {
+			return n, err
+		}
+		n++
+	}
+	if err := tx.Commit(); err != nil {
+		return n, err
+	}
+	return n, nil
+}
+
+// UpsertTestSuite 按 (batch_id,path) upsert 测试集 + 按 (suite_id,case_key) upsert 用例（单事务）。
+// 文件中消失的用例软删；人工验证列（dev_*/test_*）保留。
+func (s *Store) UpsertTestSuite(ctx context.Context, batchID, path, commitSHA string, cases []TestSuiteCaseIngest) (int, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var suiteID string
+	err = tx.QueryRowContext(ctx,
+		`SELECT id FROM test_suites WHERE batch_id=? AND path=? AND deleted_at IS NULL`, batchID, path).Scan(&suiteID)
+	if err == sql.ErrNoRows {
+		suiteID = newID()
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO test_suites(id,batch_id,path,commit_sha,parsed_at) VALUES(?,?,?,?,strftime('%s','now'))`,
+			suiteID, batchID, path, nz(commitSHA)); err != nil {
+			return 0, err
+		}
+	} else if err != nil {
+		return 0, err
+	} else {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE test_suites SET commit_sha=?,parsed_at=strftime('%s','now') WHERE id=?`,
+			nz(commitSHA), suiteID); err != nil {
+			return 0, err
+		}
+	}
+
+	n := 0
+	seen := make([]string, 0, len(cases))
+	for _, it := range cases {
+		if it.CaseKey == "" {
+			continue
+		}
+		seen = append(seen, it.CaseKey)
+		var id string
+		err := tx.QueryRowContext(ctx,
+			`SELECT id FROM test_suite_cases WHERE suite_id=? AND case_key=? AND deleted_at IS NULL`,
+			suiteID, it.CaseKey).Scan(&id)
+		if err == sql.ErrNoRows {
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO test_suite_cases(id,suite_id,case_key,title,related,raw) VALUES(?,?,?,?,?,?)`,
+				newID(), suiteID, it.CaseKey, nz(it.Title), nz(it.Related), nz(it.Raw)); err != nil {
+				return n, err
+			}
+			n++
+			continue
+		}
+		if err != nil {
+			return n, err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE test_suite_cases SET title=?,related=?,raw=? WHERE id=?`,
+			nz(it.Title), nz(it.Related), nz(it.Raw), id); err != nil {
+			return n, err
+		}
+		n++
+	}
+
+	// 文件中消失的用例软删
+	if len(seen) == 0 {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE test_suite_cases SET deleted_at=strftime('%s','now') WHERE suite_id=? AND deleted_at IS NULL`,
+			suiteID); err != nil {
+			return n, err
+		}
+	} else {
+		ph := strings.TrimSuffix(strings.Repeat("?,", len(seen)), ",")
+		args := make([]any, 0, len(seen)+1)
+		args = append(args, suiteID)
+		for _, k := range seen {
+			args = append(args, k)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE test_suite_cases SET deleted_at=strftime('%s','now')
+			WHERE suite_id=? AND deleted_at IS NULL AND case_key NOT IN (`+ph+`)`, args...); err != nil {
+			return n, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return n, err
+	}
+	return n, nil
+}
+
+// FindingIDMap 返回批次内白盒问题 finding_key → id 映射（供 Demo 关联解析）。
+func (s *Store) FindingIDMap(ctx context.Context, batchID string) (map[string]string, error) {
+	rows, err := s.DB.QueryContext(ctx,
+		`SELECT finding_key,id FROM whitebox_findings WHERE batch_id=? AND deleted_at IS NULL`, batchID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var k, id string
+		if err := rows.Scan(&k, &id); err != nil {
+			return nil, err
+		}
+		out[k] = id
+	}
+	return out, rows.Err()
+}
+
+// ItemKeySet 返回批次内四类条目的 key 全集（finding_key + 三表 case_key，供测试集 related 匹配）。
+func (s *Store) ItemKeySet(ctx context.Context, batchID string) (map[string]bool, error) {
+	out := map[string]bool{}
+	queries := []string{
+		`SELECT finding_key FROM whitebox_findings WHERE batch_id=? AND deleted_at IS NULL`,
+		`SELECT case_key FROM whitebox_demos WHERE batch_id=? AND deleted_at IS NULL`,
+		`SELECT case_key FROM blackbox_cases WHERE batch_id=? AND deleted_at IS NULL`,
+		`SELECT case_key FROM graybox_cases WHERE batch_id=? AND deleted_at IS NULL`,
+	}
+	for _, q := range queries {
+		rows, err := s.DB.QueryContext(ctx, q, batchID)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var k string
+			if err := rows.Scan(&k); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[k] = true
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+	}
+	return out, nil
+}

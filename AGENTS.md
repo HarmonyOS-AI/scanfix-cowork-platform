@@ -37,7 +37,8 @@ internal/db/              schema.sql（16 个 CREATE TABLE：13 张业务表 + a
 internal/store/           纯 SQL 数据访问：nz/nzi NULL 辅助、Audit、库/批次 CRUD（含级联软删）、Finding 列表、DevConfirm/TestConfirm、Stats、AuditLog。
 internal/auth/            三角色会话：cookie + Bearer/X-API-Token；CanConfirmAsDev/CanConfirmAsTest 是确认接口的权限门。
 internal/api/             路由（Go 1.22+ method+path 语法）+ auth 中间件 + SPA 回退；handler 在 handlers.go/backup_handlers.go/sync_handlers.go；docs.go 内嵌 openapi.yaml 提供 /api/docs 在线文档。
-internal/gitfetch/        私仓 mirror 管理（clone/update/purge、git show/ls-tree 读产物、凭证 redact）+ commit 识别（基线定位、三级判定）+ Syncer 调度器（定时/手动，ParseBatch 钩子待 parser 装配）。
+internal/gitfetch/        私仓 mirror 管理（clone/update/purge、git show/ls-tree 读产物、凭证 redact）+ commit 识别（基线定位、三级判定）+ Syncer 调度器（定时/手动，ParseBatch 钩子已装配 parser.ParseBatch）。
+internal/parser/          五类产物解析器：whitebox（review 优先/crash+malfunction 兜底）、bugdemo（三格式：bug-demo-cases/index.json、testCases.ts+chunk、cases.ts CaseMeta）、blackbox（test-cases.json+demo-gen 编译状态）、graybox（仅报告表格行）、testsuite（fix_verify）；ParseBatch 编排，单类失败继续。
 internal/backup/          定时 VACUUM INTO 快照 + 裁剪（keep 可配）。
 internal/tlscert/         自签名 TLS 证书签发（按 tls_hosts + 本机 IP 生成 SAN；已存在则复用，换 IP 需 --regen-cert 删旧重签）。
 web/                      完整 SPA（照 docs/scanfix-prototype.html 实现）：hash 路由 #/xxx，11 页（工作台/批次四 tab/问题详情/用例详情/修复组列表+详情/测试集/PR/统计漏斗/admin），js/app.js 单文件，cookie 会话 api() 封装 + esc() 转义 + fmtTime()。
@@ -103,7 +104,7 @@ issue_families（问题族：cross_versions 由族内批次自动计算）+ upst
 
 **待实现**（按设计文档一期顺序）：
 1. ~~`internal/gitfetch` 同步器~~ ✅ 2026-08-31 完成（产物解析经 `Syncer.ParseBatch` 钩子待装配）
-2. 五类解析器（接口化 `Parse(ctx, fileReader) ([]Entity, error)`）：whitebox / bugdemo / blackbox / graybox / testsuite；自然键 upsert，人工确认保留，产物变化打 needs_review
+2. ~~五类解析器~~ ✅ 2026-09-01 完成（`internal/parser`：whitebox/bugdemo/blackbox/graybox/testsuite + `store/ingest.go` 自然键 upsert，人工确认保留，产物变化打 needs_review；25 批次实测全过，见 memory 2026-09-01）
 3. `internal/aggregate` 修复组聚合（同作者+时间窗+标题/文件相似度，参数可配）
 4. `internal/precheck` opencode 预审（异步 job，输出 JSON links 预选四下拉）
 5. ~~前端四标签页/详情页/漏斗（照原型实现）~~ ✅ 2026-08-31 完成（`web/` 全量重写为 hash 路由 SPA，11 页照原型，数据全走后端 API，Playwright 截图验证三角色）
