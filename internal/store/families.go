@@ -224,3 +224,63 @@ func (s *Store) recomputeFamily(ctx context.Context, familyID string) error {
 		`UPDATE issue_families SET is_cross_version=?,cross_versions=? WHERE id=?`, isCV, string(cv), familyID)
 	return err
 }
+
+// UnassignedFinding 自动关联用的精简行。
+type UnassignedFinding struct {
+	ID         string
+	FindingKey string
+	Title      string
+	File       string
+	Symbol     string
+}
+
+// ListUnassignedFindings 批次内未挂族的白盒问题（自动关联候选）。
+func (s *Store) ListUnassignedFindings(ctx context.Context, batchID string) ([]UnassignedFinding, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT id,finding_key,title,COALESCE(file,''),COALESCE(symbol,'')
+		FROM whitebox_findings WHERE batch_id=? AND deleted_at IS NULL AND family_id IS NULL
+		ORDER BY finding_key`, batchID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []UnassignedFinding{}
+	for rows.Next() {
+		var f UnassignedFinding
+		if err := rows.Scan(&f.ID, &f.FindingKey, &f.Title, &f.File, &f.Symbol); err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
+// SiblingFinding 同库同 file+symbol 的其他批次问题（含族归属）。
+type SiblingFinding struct {
+	ID       string
+	Title    string
+	FamilyID string
+}
+
+// FindSiblingFindings 查同库同 file+symbol 的其它问题（按创建时间升序，有族的优先挂既有族）。
+func (s *Store) FindSiblingFindings(ctx context.Context, libraryID, file, symbol, excludeID string) ([]SiblingFinding, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT f.id,f.title,COALESCE(f.family_id,'')
+		FROM whitebox_findings f JOIN scan_batches b ON b.id=f.batch_id AND b.deleted_at IS NULL
+		WHERE b.library_id=? AND f.deleted_at IS NULL AND f.id<>?
+		  AND COALESCE(f.file,'')=? AND COALESCE(f.symbol,'')=?
+		ORDER BY (f.family_id IS NULL), f.created_at`, libraryID, excludeID, file, symbol)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []SiblingFinding{}
+	for rows.Next() {
+		var f SiblingFinding
+		if err := rows.Scan(&f.ID, &f.Title, &f.FamilyID); err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}

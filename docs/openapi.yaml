@@ -275,3 +275,13 @@ paths:
       summary: 手动重试 AI 预审（dev/admin；绕过 debounce 立即执行，202 已受理）
       responses:
         '202': { description: 已开始 }
+  /api/export/whitebox.xlsx:
+    get:
+      summary: 导出白盒问题 Excel（20 列契约；?batch_id=|library_id= 限定范围）
+      responses:
+        '200': { description: xlsx 文件 }
+  /api/export/blackbox.xlsx:
+    get:
+      summary: 导出黑盒用例 Excel（21 列契约；?batch_id=|library_id= 限定范围）
+      responses:
+        '200': { description: xlsx 文件 }

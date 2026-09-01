@@ -110,6 +110,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/families/{id}/findings", s.auth(s.attachFinding, false))
 	mux.HandleFunc("DELETE /api/families/{id}/findings/{findingId}", s.auth(s.detachFinding, false))
 
+	// Excel 导出（二期；登录即可下载）
+	mux.HandleFunc("GET /api/export/whitebox.xlsx", s.auth(s.exportWhitebox, false))
+	mux.HandleFunc("GET /api/export/blackbox.xlsx", s.auth(s.exportBlackbox, false))
+
 	// 同步
 	mux.HandleFunc("POST /api/sync/run", s.auth(s.syncRun, true))
 	mux.HandleFunc("POST /api/admin/reaggregate", s.auth(s.reaggregate, true))

@@ -1,0 +1,217 @@
+// Package prsync 原库 PR 自动拉取（二期白名单方案，设计 15）：
+// 只跟踪「目标分支 ∈ 该库登记批次 base_branch 且 源分支 ∈ 扫描分支/base 分支」的 PR，
+// 天然排除非我方提交；人工录入的字段（原库测试结果等）不被覆盖。
+package prsync
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"scanfix/internal/aggregate"
+	"scanfix/internal/store"
+)
+
+// Client GitCode API 客户端（v5，Gitee 兼容）。
+type Client struct {
+	token string
+	hc    *http.Client
+}
+
+// New 创建客户端。
+func New(token string) *Client {
+	return &Client{token: token, hc: &http.Client{Timeout: 30 * time.Second}}
+}
+
+// pullRequest GitCode PR（只取用得上的字段）。
+type pullRequest struct {
+	Number  int    `json:"number"`
+	Title   string `json:"title"`
+	HTMLURL string `json:"html_url"`
+	State   string `json:"state"` // open|merged|closed
+	Base    struct {
+		Label string `json:"label"`
+	} `json:"base"`
+	Head struct {
+		Label string `json:"label"`
+	} `json:"head"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// repoCoords 从仓库 URL 解析 owner/repo（https://gitcode.com/owner/repo[.git]）。
+func repoCoords(raw string) (string, string, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return "", "", fmt.Errorf("仓库地址非法: %q", raw)
+	}
+	parts := strings.Split(strings.Trim(strings.TrimSuffix(u.Path, ".git"), "/"), "/")
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return "", "", fmt.Errorf("无法解析 owner/repo: %q", raw)
+	}
+	return parts[0], parts[1], nil
+}
+
+// listPRs 拉取仓库全部 PR（state=all，最多 3 页×50）。
+func (c *Client) listPRs(ctx context.Context, owner, repo string) ([]pullRequest, error) {
+	out := []pullRequest{}
+	for page := 1; page <= 3; page++ {
+		u := fmt.Sprintf("https://api.gitcode.com/api/v5/repos/%s/%s/pulls?state=all&per_page=50&page=%d&access_token=%s",
+			owner, repo, page, url.QueryEscape(c.token))
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := c.hc.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		var batch []pullRequest
+		err = json.NewDecoder(resp.Body).Decode(&batch)
+		resp.Body.Close()
+		if err != nil {
+			return nil, fmt.Errorf("解析 PR 列表失败: %w", err)
+		}
+		out = append(out, batch...)
+		if len(batch) < 50 {
+			break
+		}
+	}
+	return out, nil
+}
+
+// mapStatus GitCode state → 平台 PR 状态。closed（未合入）按「被拒」处理。
+func mapStatus(state string) string {
+	switch state {
+	case "open":
+		return "评审中"
+	case "merged":
+		return "已合入"
+	default:
+		return "被拒"
+	}
+}
+
+// SyncAll 对全部库执行 PR 白名单拉取（同步流程末尾调用）。返回 (新增, 更新, 跳过)。
+func SyncAll(ctx context.Context, st *store.Store, token string) (int, int, int, error) {
+	if token == "" {
+		return 0, 0, 0, nil
+	}
+	c := New(token)
+	libs, err := st.ListLibraries(ctx)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	var added, updated, skipped int
+	for _, lib := range libs {
+		if !strings.Contains(lib.UpstreamRepoURL, "gitcode.com") {
+			continue
+		}
+		a, u, s, err := syncLibrary(ctx, c, st, lib)
+		if err != nil {
+			slog.Error("PR 拉取失败", "library", lib.Name, "err", err.Error())
+			continue
+		}
+		added, updated, skipped = added+a, updated+u, skipped+s
+	}
+	return added, updated, skipped, nil
+}
+
+func syncLibrary(ctx context.Context, c *Client, st *store.Store, lib store.Library) (int, int, int, error) {
+	owner, repo, err := repoCoords(lib.UpstreamRepoURL)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	// 白名单：base 分支集合（批次 base_branch，空则用 br_rnoh+framework_version）+ 扫描分支集合
+	batches, err := st.ListBatches(ctx, lib.ID)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	baseOK := map[string]bool{}
+	headOK := map[string]bool{}
+	var libEpoch int64
+	for i, b := range batches {
+		if i == 0 || (b.CreatedAt > 0 && b.CreatedAt < libEpoch) {
+			libEpoch = b.CreatedAt
+		}
+	}
+	if libEpoch == 0 {
+		libEpoch = time.Now().Unix()
+	}
+	for _, b := range batches {
+		base := b.BaseBranch
+		if base == "" && b.FrameworkVersion != "" {
+			base = "br_rnoh" + b.FrameworkVersion
+		}
+		if base != "" {
+			baseOK[base] = true
+			headOK[base] = true
+		}
+		if b.BranchName != "" {
+			headOK[b.BranchName] = true
+		}
+	}
+	prs, err := c.listPRs(ctx, owner, repo)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	// 组标题匹配用：该库全部组（标题归一化包含即关联）
+	groups, err := st.ListFixGroups(ctx, lib.ID, "")
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	var added, updated, skipped int
+	for _, pr := range prs {
+		base := pr.Base.Label
+		head := pr.Head.Label
+		// label 可能带 owner 前缀（owner:branch），取分支名部分
+		if i := strings.IndexByte(base, ':'); i >= 0 {
+			base = base[i+1:]
+		}
+		if i := strings.IndexByte(head, ':'); i >= 0 {
+			head = head[i+1:]
+		}
+		if !baseOK[base] || !headOK[head] {
+			skipped++
+			continue
+		}
+		// 降噪：已关闭（合入/被拒）的历史 PR 不跟踪——只收 open 或库登记后创建的。
+		if pr.State != "open" && pr.CreatedAt.Unix() < libEpoch {
+			skipped++
+			continue
+		}
+		groupID := matchGroup(pr.Title, groups)
+		a, u, err := st.UpsertPRAuto(ctx, lib.ID, pr.HTMLURL, pr.Title, base, mapStatus(pr.State), groupID)
+		if err != nil {
+			return added, updated, skipped, err
+		}
+		added, updated = added+a, updated+u
+	}
+	return added, updated, skipped, nil
+}
+
+// matchGroup 按标题归一化包含匹配修复组（只关联未删除组；无匹配留空）。
+func matchGroup(title string, groups []store.FixGroup) string {
+	nt := aggregate.NormalizeTitle(title)
+	if nt == "" {
+		return ""
+	}
+	for _, g := range groups {
+		ng := aggregate.NormalizeTitle(g.Title)
+		if ng == "" {
+			continue
+		}
+		short, long := nt, ng
+		if len([]rune(short)) > len([]rune(long)) {
+			short, long = long, short
+		}
+		if len([]rune(short)) >= 6 && strings.Contains(long, short) {
+			return g.ID
+		}
+	}
+	return ""
+}

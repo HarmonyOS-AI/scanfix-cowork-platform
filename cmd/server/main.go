@@ -23,6 +23,7 @@ import (
 	"scanfix/internal/gitfetch"
 	"scanfix/internal/parser"
 	"scanfix/internal/precheck"
+	"scanfix/internal/prsync"
 	"scanfix/internal/store"
 	"scanfix/internal/tlscert"
 )
@@ -67,6 +68,11 @@ func main() {
 		JaccardThreshold: cfg.Aggregate.JaccardThreshold,
 		TitleRatio:       cfg.Aggregate.TitleRatio,
 	})
+	// 解析后处理：问题族规则自动关联（设计 11 一期规则）。
+	sy.AfterParse = func(ctx context.Context, b store.ScanBatch) error {
+		_, err := agg.AutoAssignFamilies(ctx, b.LibraryID, b.ID)
+		return err
+	}
 	// AI 预审（设计 8.2）：新建组 → opencode 异步 job（全局串行 + 同库 debounce 合并）。
 	pc := precheck.New(st, gm, cfg.OpenCode.Bin, cfg.OpenCodeTimeout(),
 		cfg.OpenCode.MaxEntries, cfg.OpenCode.DiffKB,
@@ -77,6 +83,19 @@ func main() {
 			pc.Enqueue(lib, b.ID, gid)
 		}
 		return created, err
+	}
+	// 原库 PR 自动拉取（二期白名单，设计 15；sync.pr_auto_pull 开启时随全量同步执行）。
+	if cfg.Sync.PRAutoPull {
+		sy.AfterSync = func(ctx context.Context) {
+			added, updated, skipped, err := prsync.SyncAll(ctx, st, cfg.Git.Token)
+			if err != nil {
+				slog.Error("PR 自动拉取失败", "err", err.Error())
+				return
+			}
+			if added+updated+skipped > 0 {
+				slog.Info("PR 自动拉取完成", "added", added, "updated", updated, "skipped", skipped)
+			}
+		}
 	}
 	sy.Start(ctx)
 

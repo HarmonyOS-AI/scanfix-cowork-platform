@@ -29,6 +29,12 @@ type Syncer struct {
 	// nil 时退化为「一 commit 一组」朴素策略。
 	AggregateCommit func(ctx context.Context, lib store.Library, b store.ScanBatch, in store.FixCommitInput) (bool, error)
 
+	// AfterParse 解析后处理钩子（问题族规则自动关联等），nil 跳过。
+	AfterParse func(ctx context.Context, b store.ScanBatch) error
+
+	// AfterSync 全量同步末尾钩子（PR 自动拉取等），nil 跳过。
+	AfterSync func(ctx context.Context)
+
 	running   atomic.Bool
 	mu        sync.Mutex
 	lastRunAt int64
@@ -141,6 +147,9 @@ func (s *Syncer) RunOnce(ctx context.Context) error {
 		}(lib)
 	}
 	wg.Wait()
+	if s.AfterSync != nil {
+		s.AfterSync(ctx)
+	}
 	return nil
 }
 
@@ -198,6 +207,11 @@ func (s *Syncer) syncBatch(ctx context.Context, lib store.Library, m *Mirror, b 
 				slog.Error("解析产物失败", "batch", b.BranchName, "err", err.Error())
 			}
 		}
+		if s.AfterParse != nil {
+			if err := s.AfterParse(ctx, b); err != nil {
+				slog.Error("解析后处理失败", "batch", b.BranchName, "err", err.Error())
+			}
+		}
 		s.finish(ctx, b, head, b.BaselineSHA, 0, nil)
 		return
 	}
@@ -248,6 +262,11 @@ func (s *Syncer) syncBatch(ctx context.Context, lib store.Library, m *Mirror, b 
 		b.HeadSHA, b.BaselineSHA = head, baseline
 		if err := s.ParseBatch(ctx, m, b); err != nil {
 			slog.Error("解析产物失败", "batch", b.BranchName, "err", err.Error())
+		}
+	}
+	if s.AfterParse != nil {
+		if err := s.AfterParse(ctx, b); err != nil {
+			slog.Error("解析后处理失败", "batch", b.BranchName, "err", err.Error())
 		}
 	}
 	slog.Info("批次同步完成", "library", lib.Name, "branch", b.BranchName,

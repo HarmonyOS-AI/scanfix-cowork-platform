@@ -189,3 +189,40 @@ func (s *Store) UpdatePR(ctx context.Context, id string, in PRInput, by string) 
 	}
 	return s.GetPR(ctx, id)
 }
+
+// UpsertPRAuto PR 自动拉取的自然键 upsert（pr_url 唯一）：
+// 已存在 → 只更新标题/目标分支/状态/updated_by=auto（人工录入的关联与原库测试结果不动）；
+// 不存在 → 插入（关联修复组 groupID 可空）。返回 (新增, 更新)。
+func (s *Store) UpsertPRAuto(ctx context.Context, libraryID, prURL, title, base, status, groupID string) (int, int, error) {
+	var id, curTitle, curBase, curStatus, curGroup string
+	err := s.DB.QueryRowContext(ctx, `
+		SELECT id,COALESCE(pr_title,''),COALESCE(target_branch,''),COALESCE(status,''),COALESCE(fix_group_id,'')
+		FROM upstream_prs WHERE library_id=? AND pr_url=? AND deleted_at IS NULL`, libraryID, prURL).
+		Scan(&id, &curTitle, &curBase, &curStatus, &curGroup)
+	if err != nil && err != sql.ErrNoRows {
+		return 0, 0, err
+	}
+	if err == sql.ErrNoRows {
+		if _, err := s.DB.ExecContext(ctx, `
+			INSERT INTO upstream_prs(id,library_id,fix_group_id,pr_url,pr_title,target_branch,status,submitted_by,submitted_at,updated_by)
+			VALUES(?,?,?,?,?,?,?,'auto',strftime('%s','now'),'auto')`,
+			newID(), libraryID, nz(groupID), prURL, nz(title), nz(base), status); err != nil {
+			return 0, 0, err
+		}
+		return 1, 0, nil
+	}
+	// 人工已关联的组不覆盖；状态/标题/分支变化才更新
+	newGroup := curGroup
+	if newGroup == "" {
+		newGroup = groupID
+	}
+	if curTitle == title && curBase == base && curStatus == status && curGroup == newGroup {
+		return 0, 0, nil
+	}
+	if _, err := s.DB.ExecContext(ctx, `
+		UPDATE upstream_prs SET pr_title=?,target_branch=?,status=?,fix_group_id=?,updated_by='auto' WHERE id=?`,
+		nz(title), nz(base), status, nz(newGroup), id); err != nil {
+		return 0, 0, err
+	}
+	return 0, 1, nil
+}
