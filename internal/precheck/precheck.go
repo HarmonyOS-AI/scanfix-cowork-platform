@@ -13,8 +13,10 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"scanfix/internal/config"
 	"scanfix/internal/gitfetch"
 	"scanfix/internal/store"
 )
@@ -29,7 +31,9 @@ type Result struct {
 type Prechecker struct {
 	st         *store.Store
 	gm         *gitfetch.Manager
-	bin        string
+	backends   []config.PrecheckBackend
+	strategy   string        // fallback | roundrobin
+	rrCounter  atomic.Uint64 // roundrobin 起始后端轮换计数
 	timeout    time.Duration
 	maxEntries int // prompt 候选条目上限，默认 80
 	diffBytes  int // diff 截断（字节），默认 24KB
@@ -47,10 +51,13 @@ type queuedGroup struct {
 	batchID string
 }
 
-// New 创建预审器。debounce<=0 用默认 10 分钟。
-func New(st *store.Store, gm *gitfetch.Manager, bin string, timeout time.Duration, maxEntries, diffKB int, debounce time.Duration) *Prechecker {
-	if bin == "" {
-		bin = "opencode"
+// New 创建预审器。backends 为空时退化为 opencode 单后端（bin+["run"]）。
+func New(st *store.Store, gm *gitfetch.Manager, backends []config.PrecheckBackend, strategy string, timeout time.Duration, maxEntries, diffKB int, debounce time.Duration) *Prechecker {
+	if len(backends) == 0 {
+		backends = []config.PrecheckBackend{{Name: "opencode", Bin: "opencode", Args: []string{"run"}}}
+	}
+	if strategy != "roundrobin" {
+		strategy = "fallback"
 	}
 	if timeout <= 0 {
 		timeout = 10 * time.Minute
@@ -65,7 +72,7 @@ func New(st *store.Store, gm *gitfetch.Manager, bin string, timeout time.Duratio
 		debounce = 10 * time.Minute
 	}
 	return &Prechecker{
-		st: st, gm: gm, bin: bin, timeout: timeout,
+		st: st, gm: gm, backends: backends, strategy: strategy, timeout: timeout,
 		maxEntries: maxEntries, diffBytes: diffKB * 1024, debounce: debounce,
 		queues: map[string][]queuedGroup{}, timers: map[string]*time.Timer{},
 		libs: map[string]store.Library{}, sem: make(chan struct{}, 1),
@@ -231,15 +238,41 @@ func (p *Prechecker) fail(ctx context.Context, groupID string, err error) error 
 	return err
 }
 
-// run 调 opencode 并容错解析输出 JSON。
+// run 按策略调后端并容错解析输出 JSON。
+// fallback：按序尝试，首个成功即止；roundrobin：轮换起始后端（并发量大时分路由），失败同样降级。
 func (p *Prechecker) run(ctx context.Context, prompt string) (*Result, string, error) {
+	start := 0
+	if p.strategy == "roundrobin" && len(p.backends) > 1 {
+		start = int(p.rrCounter.Add(1)-1) % len(p.backends)
+	}
+	var raw string
+	var errs []string
+	for i := 0; i < len(p.backends); i++ {
+		b := p.backends[(start+i)%len(p.backends)]
+		res, out, err := p.runBackend(ctx, b, prompt)
+		raw = out
+		if err == nil {
+			if i > 0 {
+				slog.Warn("预审降级成功", "backend", b.Name)
+			}
+			return res, raw, nil
+		}
+		slog.Error("预审后端失败，尝试降级", "backend", b.Name, "err", err.Error())
+		errs = append(errs, b.Name+": "+err.Error())
+	}
+	return nil, raw, fmt.Errorf("全部后端失败: %s", strings.Join(errs, " | "))
+}
+
+// runBackend 调单个后端 CLI（prompt 作为最后一个位置参数）。
+func (p *Prechecker) runBackend(ctx context.Context, b config.PrecheckBackend, prompt string) (*Result, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, p.bin, "run", prompt)
+	args := append(append([]string{}, b.Args...), prompt)
+	cmd := exec.CommandContext(ctx, b.Bin, args...)
 	out, err := cmd.CombinedOutput()
 	raw := string(out)
 	if err != nil {
-		return nil, raw, fmt.Errorf("opencode 执行失败: %w", err)
+		return nil, raw, fmt.Errorf("%s 执行失败: %w", b.Bin, err)
 	}
 	res, err := parseOutput(raw)
 	if err != nil {

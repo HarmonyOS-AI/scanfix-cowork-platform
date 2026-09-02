@@ -56,7 +56,40 @@
     "timeout": "10m",
     "max_entries": 80,
     "diff_kb": 24,
-    "debounce_minutes": 10
+    "debounce_minutes": 10,
+    "backends": [
+      {
+        "name": "pi-kimi",
+        "bin": "pi",
+        "args": [
+          "--provider",
+          "kimi-for-coding",
+          "--model",
+          "kimi-for-coding",
+          "-p",
+          "--no-session",
+          "--no-tools",
+          "--thinking",
+          "off"
+        ]
+      },
+      {
+        "name": "pi-volce",
+        "bin": "pi",
+        "args": [
+          "--provider",
+          "volceapi",
+          "--model",
+          "glm-5.2",
+          "-p",
+          "--no-session",
+          "--no-tools",
+          "--thinking",
+          "off"
+        ]
+      }
+    ],
+    "strategy": "fallback"
   },
   "aggregate": {
     "window_hours": 72,

@@ -79,7 +79,7 @@ func main() {
 		return err
 	}
 	// AI 预审（设计 8.2）：新建组 → opencode 异步 job（全局串行 + 同库 debounce 合并）。
-	pc := precheck.New(st, gm, cfg.OpenCode.Bin, cfg.OpenCodeTimeout(),
+	pc := precheck.New(st, gm, cfg.ResolvedBackends(), cfg.ResolvedStrategy(), cfg.OpenCodeTimeout(),
 		cfg.OpenCode.MaxEntries, cfg.OpenCode.DiffKB,
 		time.Duration(cfg.OpenCode.DebounceMinutes)*time.Minute)
 	sy.AggregateCommit = func(ctx context.Context, lib store.Library, b store.ScanBatch, in store.FixCommitInput) (bool, error) {

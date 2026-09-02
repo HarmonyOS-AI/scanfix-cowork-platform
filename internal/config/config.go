@@ -41,13 +41,39 @@ type Sync struct {
 	PRAutoPull      bool   `json:"pr_auto_pull"`     // 同步末尾自动拉取原库 PR（二期白名单方案）
 }
 
-// OpenCode AI 预审后端（服务器需装 opencode CLI 并保持登录）。
+// PrecheckBackend 一个预审后端（CLI 调用方式；按序降级或轮换分路由）。
+type PrecheckBackend struct {
+	Name string   `json:"name"` // 展示用（日志/结果记录）
+	Bin  string   `json:"bin"`  // 可执行路径（pi / opencode）
+	Args []string `json:"args"` // 固定参数（prompt 作为最后一个位置参数追加）
+}
+
+// OpenCode AI 预审后端（服务器需装 opencode/pi CLI 并保持登录）。
+// backends 为空时退化为单后端 {bin, ["run"]}（opencode 旧语义，向后兼容）。
 type OpenCode struct {
-	Bin             string `json:"bin"`              // 可执行路径，默认 opencode
-	Timeout         string `json:"timeout"`          // 单次预审超时，默认 10m
-	MaxEntries      int    `json:"max_entries"`      // prompt 候选条目上限，默认 80
-	DiffKB          int    `json:"diff_kb"`          // diff 截断 KB，默认 24
-	DebounceMinutes int    `json:"debounce_minutes"` // 同库预审合并窗口（分钟），默认 10
+	Bin             string            `json:"bin"`              // 可执行路径，默认 opencode（backends 为空时生效）
+	Timeout         string            `json:"timeout"`          // 单次预审超时，默认 10m
+	MaxEntries      int               `json:"max_entries"`      // prompt 候选条目上限，默认 80
+	DiffKB          int               `json:"diff_kb"`          // diff 截断 KB，默认 24
+	DebounceMinutes int               `json:"debounce_minutes"` // 同库预审合并窗口（分钟），默认 10
+	Backends        []PrecheckBackend `json:"backends"`         // 多后端（pi 双 provider 等）
+	Strategy        string            `json:"strategy"`         // fallback（按序降级，默认）| roundrobin（轮换分路由）
+}
+
+// ResolvedBackends 解析后的后端列表（空则退化为 opencode 单后端）。
+func (c *Config) ResolvedBackends() []PrecheckBackend {
+	if len(c.OpenCode.Backends) > 0 {
+		return c.OpenCode.Backends
+	}
+	return []PrecheckBackend{{Name: "opencode", Bin: c.OpenCode.Bin, Args: []string{"run"}}}
+}
+
+// ResolvedStrategy 预审调度策略（默认 fallback）。
+func (c *Config) ResolvedStrategy() string {
+	if c.OpenCode.Strategy == "roundrobin" {
+		return "roundrobin"
+	}
+	return "fallback"
 }
 
 // Aggregate 修复组聚合参数（设计 8.1）。
