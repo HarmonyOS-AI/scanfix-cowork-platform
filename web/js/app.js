@@ -431,24 +431,56 @@ function ccFindCell(x, role) {
   const can = role === 'dev' ? canDev() : canTest();
   const pending = !val || val === '待确认';
   if (!can) return pending ? tag('t-gray', '待确认') : verdictTag(val);
-  if (pending) return `<button class="cc-btn" onclick="openConfirm('wb','${role}','${x.id}')">待确认</button>`;
-  return `<span class="cc-val" onclick="openConfirm('wb','${role}','${x.id}')">${verdictTag(val)}</span>`;
+  if (pending) return `<button class="cc-btn" title="进入详情页确认" onclick="go('#/issue/${x.id}')">待确认</button>`;
+  return `<span class="cc-val" title="进入详情页确认" onclick="go('#/issue/${x.id}')">${verdictTag(val)}</span>`;
 }
 function ccCaseCell(c, role, typ) {
   const val = role === 'dev' ? c.dev_result : c.test_result;
   const can = role === 'dev' ? canDev() : canTest();
   const pending = !val || val === '待测试';
   if (!can) return pending ? tag('t-gray', '待测试') : resultTag(val);
-  if (pending) return `<button class="cc-btn" onclick="openConfirm('case','${role}','${c.id}','${typ}')">待测试</button>`;
-  return `<span class="cc-val" onclick="openConfirm('case','${role}','${c.id}','${typ}')">${resultTag(val)}</span>`;
+  if (pending) return `<button class="cc-btn" title="进入详情页确认" onclick="go('#/case/${typ}/${c.id}')">待测试</button>`;
+  return `<span class="cc-val" title="进入详情页确认" onclick="go('#/case/${typ}/${c.id}')">${resultTag(val)}</span>`;
 }
 function ccSuiteCell(c, role) {
   const val = role === 'dev' ? c.dev_result : c.test_result;
   const can = role === 'dev' ? canDev() : canTest();
   const pending = !val || val === '待测试';
   if (!can) return pending ? tag('t-gray', '待测试') : resultTag(val);
-  if (pending) return `<button class="cc-btn" onclick="openConfirm('suite','${role}','${c.id}')">待测试</button>`;
-  return `<span class="cc-val" onclick="openConfirm('suite','${role}','${c.id}')">${resultTag(val)}</span>`;
+  // 行内展开编辑器（页面内联，与详情页吸顶面板同字段）
+  if (pending) return `<button class="cc-btn" onclick="toggleSuiteEditor('${c.id}','${role}')">待测试</button>`;
+  return `<span class="cc-val" onclick="toggleSuiteEditor('${c.id}','${role}')">${resultTag(val)}</span>`;
+}
+// 测试集行内编辑器：点击结果格在下方展开一行编辑（结果+备注+保存）
+function toggleSuiteEditor(caseId, role) {
+  const row = document.getElementById(`se_${caseId}_${role}`);
+  if (row) { row.remove(); return; }
+  const c = (PG.suiteCases || []).find((x) => x.id === caseId);
+  if (!c) return;
+  const isDev = role === 'dev';
+  const result = isDev ? c.dev_result : c.test_result;
+  const note = isDev ? c.dev_note : c.test_note;
+  const anchor = document.getElementById(`sc_${caseId}`);
+  if (!anchor) return;
+  anchor.insertAdjacentHTML('afterend', `
+    <tr id="se_${caseId}_${role}"><td colspan="6" style="background:#fafbfc">
+      <div style="display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap;padding:4px 0">
+        <span class="mono" style="padding-top:7px">${esc(c.case_key)} · ${role === 'dev' ? '开发自验' : '测试验证'}</span>
+        <select id="se_r_${caseId}_${role}" style="width:auto">${['通过', '不通过', '待测试'].map((o) => `<option ${o === (result || '待测试') ? 'selected' : ''}>${o}</option>`).join('')}</select>
+        <textarea id="se_n_${caseId}_${role}" placeholder="说明 / 现象备注" style="flex:1;min-width:220px">${esc(note || '')}</textarea>
+        <button class="btn btn-pri btn-sm" onclick="saveSuiteEditor('${caseId}','${role}')">保存</button>
+        <button class="btn btn-sm" onclick="document.getElementById('se_${caseId}_${role}').remove()">收起</button>
+      </div>
+    </td></tr>`);
+}
+async function saveSuiteEditor(caseId, role) {
+  try {
+    await apiPut(`/api/test-suite-cases/${caseId}/${role === 'dev' ? 'dev-verify' : 'verify'}`, {
+      result: document.getElementById(`se_r_${caseId}_${role}`).value,
+      note: document.getElementById(`se_n_${caseId}_${role}`).value,
+    });
+    pageTestSuites();
+  } catch (err) { alert(err.message); }
 }
 
 // ---------- 批次页：白盒 Demo tab ----------
@@ -520,81 +552,6 @@ function gbTabHTML() {
   return `
     <div class="hint blue">灰盒集成测试：用例编号 GB-C&lt;类&gt;-NNN，按类分组。点用例编号查看详情。</div>
     ${blocks || '<div class="card"><div class="empty">暂无数据</div></div>'}`;
-}
-
-// ==================== 3. 确认弹窗（原型 confirmMask 复刻） ====================
-// kind: wb(白盒问题) / case(用例) / suite(测试集)；role: dev / test
-function openConfirm(kind, role, id, caseType) {
-  PG.confirm = { kind, role, id, caseType };
-  const titleMap = { wb: '白盒问题确认', case: '用例执行结果', suite: '测试集验证' };
-  const isWb = kind === 'wb';
-  const verdicts = isWb ? ['是问题', '非问题', '待确认'] : ['通过', '不通过', '待测试'];
-  // 预填当前值（重开弹窗回填：判定/类型/等级/备注，防直接保存覆盖丢失原值）
-  let cur = '', target = '', preNote = '', prePType = '', preSev = '';
-  if (isWb) {
-    const x = PG.findings?.find((f) => f.id === id) || PG.issue;
-    cur = role === 'dev' ? x?.dev_verdict : x?.test_verdict;
-    target = x ? `${x.finding_key} · ${x.title}` : '';
-    if (x) {
-      preNote = (role === 'dev' ? x.dev_note : x.test_note) || '';
-      if (role === 'dev') { prePType = x.dev_problem_type || ''; preSev = x.dev_severity || ''; }
-    }
-  } else {
-    const list = { demo: PG.demos, blackbox: PG.bbs, graybox: PG.gbs }[caseType] || PG.suiteCases || [];
-    const c = list.find((v) => v.id === id) || PG.caseDetail;
-    cur = role === 'dev' ? c?.dev_result : c?.test_result;
-    target = c ? `${c.case_key} · ${c.title}` : '';
-    if (c) preNote = (role === 'dev' ? c.dev_note : c.test_note) || '';
-  }
-  if (!cur || cur === '待确认' || cur === '待测试') cur = verdicts[0];
-  openModal(`
-    <div class="modal-h"><b>${titleMap[kind]} — ${role === 'dev' ? '开发列' : '测试列'}</b>
-      <div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
-    <div class="modal-b">
-      <div class="f-row"><label class="mono" style="font-size:12px">${esc(target)}</label></div>
-      <div class="f-row"><label><b>*</b> 判定</label>${segHTML(verdicts, cur).replace('class="seg"', 'class="seg" id="cfSeg"')}</div>
-      ${isWb && role === 'dev' ? `
-      <div class="f-row"><label>问题类型（开发填）</label>
-        <select id="cfPType">${(() => {
-          // 兼容存量英文产物值（crash/malfunction/case_found）与「不指定」
-          const map = { crash: '崩溃', malfunction: '功能异常', case_found: '用例发现' };
-          const cur = map[prePType] || prePType;
-          return '<option value="" ' + (cur === '' ? 'selected' : '') + '>不指定</option>' +
-            ['崩溃','功能异常','性能','兼容性','用例发现'].map((o) => `<option ${o === cur ? 'selected' : ''}>${o}</option>`).join('');
-        })()}</select></div>
-      <div class="f-row"><label>问题等级（开发填）</label>
-        <select id="cfSev"><option value="" ${preSev === '' ? 'selected' : ''}>不指定</option>${['L0','L1','L2'].map((o) => `<option ${o === preSev ? 'selected' : ''}>${o}</option>`).join('')}</select></div>` : ''}
-      <div class="f-row"><label>说明 / 现象备注</label><textarea id="cfNote" placeholder="开发：分析结论；测试：真机现象">${esc(preNote)}</textarea></div>
-    </div>
-    <div class="modal-f"><button class="btn" onclick="closeModal()">取消</button>
-      <button class="btn btn-pri" onclick="submitConfirm()">保存</button></div>`);
-}
-async function submitConfirm() {
-  const { kind, role, id, caseType } = PG.confirm;
-  const btn = document.querySelector('#mask .modal-f .btn-pri');
-  if (btn) btn.disabled = true;
-  try { await doSubmitConfirm(); } finally { if (btn) btn.disabled = false; }
-}
-async function doSubmitConfirm() {
-  const { kind, role, id, caseType } = PG.confirm;
-  const verdict = segVal('cfSeg');
-  const note = document.getElementById('cfNote').value;
-  try {
-    if (kind === 'wb') {
-      const body = { verdict, note };
-      if (role === 'dev') {
-        body.problem_type = document.getElementById('cfPType').value;
-        body.severity = document.getElementById('cfSev').value;
-      }
-      await apiPut(`/api/findings/${id}/${role}-confirm`, body);
-    } else if (kind === 'case') {
-      await apiPut(`/api/cases/${caseType}/${id}/${role}-confirm`, { result: verdict, note });
-    } else {
-      await apiPut(`/api/test-suite-cases/${id}/${role === 'dev' ? 'dev-verify' : 'verify'}`, { result: verdict, note });
-    }
-    closeModal();
-    route(); // 保存后刷新当前页数据
-  } catch (err) { alert(err.message); }
 }
 
 // ==================== 4. 问题详情 #/issue/{id} ====================
@@ -1486,7 +1443,7 @@ async function pageTestSuites() {
               steps = raw.steps || [];
               expected = raw.expected_result || '';
             } catch {}
-            return `<tr>
+            return `<tr id="sc_${c.id}">
               <td class="mono">${esc(c.case_key)}</td>
               <td>${esc(c.title)}
                 ${steps.length ? `<div style="font-size:12px;color:var(--sub)">${steps.map((st, i) => `${i + 1}. ${esc(st.action || st.checkpoint || '')}`).join('<br>')}</div>` : ''}
