@@ -962,7 +962,7 @@ async function pageFixGroups() {
       <td><button class="btn btn-sm ${g.status === '待确认' ? 'btn-pri' : ''}" onclick="go('#/fixgroup/${g.id}')">${g.status === '待确认' ? '确认' : '查看'}</button></td>
     </tr>`).join('');
     renderIntoS(_s, `
-      <div class="hint">跨版本分支（0.72 / 0.77 / 0.82）的修复 commit 已自动聚合为组：同作者 + 72h 内 + 标题/文件相似。组级一次确认，组内各分支 commit 继承关联。</div>
+      <div class="hint">跨版本分支（0.61 / 0.72 / 0.77 / 0.82 / master 等）的修复 commit 已自动聚合为组：同作者 + 72h 内 + 标题/文件相似。组级一次确认，组内各分支 commit 继承关联。</div>
       <div class="filter-bar">
         <select onchange="PG.fgLibFilter=this.value;pageFixGroups()">
           <option value="">库：全部</option>
