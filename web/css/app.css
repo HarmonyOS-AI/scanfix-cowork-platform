@@ -7,6 +7,8 @@
 }
 *{margin:0;padding:0;box-sizing:border-box}
 body{font:14px/1.6 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--txt)}
+/* 表单控件统一继承正文字体（浏览器对 button/select/input 默认用 UA 字体，会显得不一致） */
+button,select,input,textarea{font-family:inherit}
 .layout{display:flex;min-height:100vh}
 .side{width:200px;background:#111827;color:#e5e7eb;padding:16px 0;flex-shrink:0}
 .logo{font-size:18px;font-weight:700;padding:0 20px 16px;color:#fff;letter-spacing:.5px}
