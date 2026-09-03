@@ -204,3 +204,51 @@ func (s *Server) deleteFixGroup(w http.ResponseWriter, r *http.Request) {
 	s.st.Audit(r.Context(), id.Username, "delete", "fix_group", r.PathValue("id"), nil)
 	writeJSON(w, 200, map[string]string{"status": "ok"})
 }
+
+// addGroupLink POST /api/fix-groups/{id}/links（dev/admin）：单条组级关联（问题详情侧「关联修复组」）。
+func (s *Server) addGroupLink(w http.ResponseWriter, r *http.Request) {
+	id := auth.FromContext(r.Context())
+	if !id.CanConfirmAsDev() {
+		writeErr(w, 403, "需要开发角色")
+		return
+	}
+	var in struct {
+		TargetType string `json:"target_type"`
+		TargetID   string `json:"target_id"`
+	}
+	if err := decode(r, &in); err != nil {
+		writeErr(w, 400, "请求体格式错误")
+		return
+	}
+	created, err := s.st.AddGroupLink(r.Context(), r.PathValue("id"), in.TargetType, in.TargetID)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	s.st.Audit(r.Context(), id.Username, "add_link", "fix_group", r.PathValue("id"), in)
+	writeJSON(w, 200, map[string]bool{"created": created})
+}
+
+// removeGroupLink DELETE /api/fix-groups/{id}/links（dev/admin）：移除单条组级关联。
+func (s *Server) removeGroupLink(w http.ResponseWriter, r *http.Request) {
+	id := auth.FromContext(r.Context())
+	if !id.CanConfirmAsDev() {
+		writeErr(w, 403, "需要开发角色")
+		return
+	}
+	var in struct {
+		TargetType string `json:"target_type"`
+		TargetID   string `json:"target_id"`
+	}
+	if err := decode(r, &in); err != nil {
+		writeErr(w, 400, "请求体格式错误")
+		return
+	}
+	ok, err := s.st.RemoveGroupLink(r.Context(), r.PathValue("id"), in.TargetType, in.TargetID)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	s.st.Audit(r.Context(), id.Username, "remove_link", "fix_group", r.PathValue("id"), in)
+	writeJSON(w, 200, map[string]bool{"removed": ok})
+}

@@ -29,7 +29,7 @@ type FixCommit struct {
 	BatchID     string   `json:"batch_id"`
 	BranchName  string   `json:"branch_name"`
 	BatchLabel  string   `json:"batch_label"` // 0.72_0824
-	CommitURL   string   `json:"commit_url"` // GitCode commit 详情页链接
+	CommitURL   string   `json:"commit_url"`  // GitCode commit 详情页链接
 	SHA         string   `json:"sha"`
 	AuthorName  string   `json:"author_name"`
 	AuthorEmail string   `json:"author_email"`
@@ -425,6 +425,48 @@ func (s *Store) SetCommitLinks(ctx context.Context, commitID string, links []Fix
 func (s *Store) DeleteFixGroup(ctx context.Context, id string) (bool, error) {
 	res, err := s.DB.ExecContext(ctx,
 		`UPDATE fix_groups SET deleted_at=strftime('%s','now') WHERE id=? AND deleted_at IS NULL`, id)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// AddGroupLink 给修复组添加一条组级关联（source=dev；同目标已存在则幂等返回 false=已存在）。
+func (s *Store) AddGroupLink(ctx context.Context, groupID, targetType, targetID string) (bool, error) {
+	if !validTargetTypes[targetType] || targetID == "" {
+		return false, fmt.Errorf("关联目标非法: %q", targetType)
+	}
+	var g int
+	if err := s.DB.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM fix_groups WHERE id=? AND deleted_at IS NULL`, groupID).Scan(&g); err != nil {
+		return false, err
+	}
+	if g == 0 {
+		return false, fmt.Errorf("修复组不存在")
+	}
+	var dup int
+	if err := s.DB.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM fix_links WHERE owner_type='group' AND owner_id=? AND target_type=? AND target_id=?`,
+		groupID, targetType, targetID).Scan(&dup); err != nil {
+		return false, err
+	}
+	if dup > 0 {
+		return false, nil
+	}
+	if _, err := s.DB.ExecContext(ctx, `
+		INSERT INTO fix_links(id,owner_type,owner_id,target_type,target_id,source) VALUES(?,?,?,?,?,'dev')`,
+		newID(), "group", groupID, targetType, targetID); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// RemoveGroupLink 移除一条组级关联（返回是否删除）。
+func (s *Store) RemoveGroupLink(ctx context.Context, groupID, targetType, targetID string) (bool, error) {
+	res, err := s.DB.ExecContext(ctx, `
+		DELETE FROM fix_links WHERE owner_type='group' AND owner_id=? AND target_type=? AND target_id=?`,
+		groupID, targetType, targetID)
 	if err != nil {
 		return false, err
 	}

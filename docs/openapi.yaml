@@ -384,3 +384,12 @@ paths:
       summary: AI 归族（dev/admin；pi 分析未挂族问题，挂既有族或建族，返回 {attached,created,skipped}）
       responses:
         '200': { description: 归族结果 }
+  /api/fix-groups/{id}/links:
+    post:
+      summary: 添加单条组级关联（dev/admin；body {target_type,target_id}，幂等）
+      responses:
+        '200': { description: '{created}' }
+    delete:
+      summary: 移除单条组级关联（dev/admin；body {target_type,target_id}）
+      responses:
+        '200': { description: '{removed}' }

@@ -802,7 +802,9 @@ async function issueConfirmSave(role) {
 function issueFixHTML(x) {
   const groups = (x.fix_groups || []).map((g) => `
     <div class="card"><div class="card-h"><b>关联修复组</b><span class="link" onclick="go('#/fixgroup/${g.id}')">${esc(g.title)}</span>
-      ${statusTag(g.status)}</div><div class="card-b">
+      ${statusTag(g.status)}
+      <div class="spacer"></div>
+      ${canDev() ? `<button class="btn btn-sm" onclick="unlinkIssueGroup('${g.id}','${x.id}')">解除关联</button>` : ''}</div><div class="card-b">
       ${(g.commits || []).map((c) => `
         <div class="commit">
           <div class="msg">${esc(c.message)}</div>
@@ -825,6 +827,7 @@ function issueFixHTML(x) {
   ].join('');
   return `
     ${groups || '<div class="card"><div class="empty">尚未关联修复组</div></div>'}
+    ${canDev() ? `<div style="margin-bottom:16px"><button class="btn btn-sm btn-pri" onclick="openLinkGroup('${x.id}','${esc(x.finding_key)}')">+ 关联修复组</button></div>` : ''}
     <div class="card"><div class="card-h"><b>验证链</b></div><div class="card-b" style="padding:0">
     <table><tr><th>环节</th><th>条目</th><th>开发结果</th><th>测试结果</th></tr>${chain || emptyRow(4)}</table>
     </div></div>`;
@@ -1118,6 +1121,43 @@ async function jumpRelated(key) {
       }
     }
     alert(`未找到 ${key}（可能跨库或已删除）`);
+  } catch (err) { alert(err.message); }
+}
+// 问题侧关联修复组：列出本库修复组，点选关联（state=dev 组级 fix_link）
+async function openLinkGroup(findingId, findingKey) {
+  try {
+    const x = PG.issue;
+    const b = await api(`/api/batches/${x.batch_id}`);
+    const groups = await api(`/api/fix-groups?library_id=${b.library_id}`);
+    const linked = new Set((x.fix_groups || []).map((g) => g.id));
+    const rows = groups.filter((g) => !linked.has(g.id)).map((g) => `
+      <tr><td><b>${esc(g.title)}</b><div class="mono" style="font-size:11px">${(g.batch_labels || []).join(' · ')}</div></td>
+        <td>${statusTag(g.status)}</td><td class="mono">${g.commit_count}</td>
+        <td><button class="btn btn-sm btn-pri" onclick="linkIssueGroup('${findingId}','${g.id}')">关联</button></td></tr>`).join('');
+    openModal(`
+      <div class="modal-h"><b>关联修复组 — ${esc(findingKey)}</b><div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
+      <div class="modal-b">
+        <table>${rows || '<tr><td class="empty">本库没有可关联的修复组（全部已关联或无组）</td></tr>'}</table>
+        <div style="font-size:12px;color:var(--sub);margin-top:8px">关联后问题综合状态会推进为「修复中」，组内 commit 与本问题建立修复关系。</div>
+      </div>`);
+  } catch (err) { alert(err.message); }
+}
+async function linkIssueGroup(findingId, groupId) {
+  try {
+    await apiPost(`/api/fix-groups/${groupId}/links`, { target_type: 'whitebox_finding', target_id: findingId });
+    closeModal();
+    pageIssue(findingId);
+  } catch (err) { alert(err.message); }
+}
+async function unlinkIssueGroup(groupId, findingId) {
+  if (!confirm('解除该修复组与本问题的关联？（组与 commit 保留，仅移除关联；问题状态可能回退）')) return;
+  try {
+    await api(`/api/fix-groups/${groupId}/links`, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target_type: 'whitebox_finding', target_id: findingId }),
+    });
+    pageIssue(findingId);
   } catch (err) { alert(err.message); }
 }
 async function retryPrecheck(id) {

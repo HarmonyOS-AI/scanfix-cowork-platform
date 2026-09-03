@@ -85,6 +85,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/fix-groups/{id}/commits", s.auth(s.moveCommit, false))
 	mux.HandleFunc("DELETE /api/fix-groups/{id}", s.auth(s.deleteFixGroup, false))
 	mux.HandleFunc("PUT /api/fix-commits/{id}/links", s.auth(s.setCommitLinks, false))
+	mux.HandleFunc("POST /api/fix-groups/{id}/links", s.auth(s.addGroupLink, false))
+	mux.HandleFunc("DELETE /api/fix-groups/{id}/links", s.auth(s.removeGroupLink, false))
 	mux.HandleFunc("POST /api/fix-groups/{id}/precheck", s.auth(s.retryPrecheck, false))
 	mux.HandleFunc("GET /api/libraries/{id}/link-candidates", s.auth(s.linkCandidates, false))
 
