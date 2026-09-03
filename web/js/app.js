@@ -338,7 +338,7 @@ async function pageBatch(batchId) {
           <span>批次</span><select style="width:auto" onchange="go('#/batch/'+this.value)">
             ${libBatches.map((x) => `<option value="${x.id}" ${x.id === b.id ? 'selected' : ''}>${esc(x.branch_name)}</option>`).join('')}
           </select>
-          <span class="mono">${esc(b.branch_name)} @ ${sha8(b.head_sha)}</span>
+          <span class="mono">${esc(b.branch_name)} @ <a class="mono" href="${esc(lib.private_repo_url.replace(/\/$/, ''))}/commit/${esc(b.head_sha)}" target="_blank" rel="noopener noreferrer" title="查看 head commit">${sha8(b.head_sha)}</a></span>
           <div class="spacer"></div>
           <span class="mono">上次同步 ${fmtTime(b.last_synced_at)}</span>
           ${b.sync_status === 'failed' ? tag('t-bad', '同步失败') : ''}
@@ -807,7 +807,7 @@ function issueFixHTML(x) {
         <div class="commit">
           <div class="msg">${esc(c.message)}</div>
           <div class="meta"><span>分支 <b>${esc(c.branch_name)}</b>（批次 ${esc(c.batch_label)}）</span>
-            <span class="mono">${sha8(c.sha)}</span><span>${esc(c.author_name)} · ${fmtTime(c.committed_at)}</span>
+            <a class="mono" href="${esc(c.commit_url)}" target="_blank" rel="noopener noreferrer" title="查看 commit 详情">${sha8(c.sha)}</a><span>${esc(c.author_name)} · ${fmtTime(c.committed_at)}</span>
             <span class="mono">${esc(c.diff_stat || '')}</span></div>
         </div>`).join('') || '<div class="empty">组内暂无 commit</div>'}
       <div style="display:flex;justify-content:flex-end"><button class="btn btn-sm" onclick="go('#/fixgroup/${g.id}')">查看修复组 →</button></div>
@@ -1034,7 +1034,7 @@ async function pageFixGroup(id) {
       <div class="commit">
         <div class="msg">${esc(c.message)}</div>
         <div class="meta"><span>分支 <b>${esc(c.branch_name)}</b>（批次 ${esc(c.batch_label)}）</span>
-          <span class="mono">${sha8(c.sha)}</span><span>${esc(c.author_name)} · ${fmtTime(c.committed_at)}</span>
+          <a class="mono" href="${esc(c.commit_url)}" target="_blank" rel="noopener noreferrer" title="查看 commit 详情">${sha8(c.sha)}</a><span>${esc(c.author_name)} · ${fmtTime(c.committed_at)}</span>
           <span class="mono">${(c.files_changed || []).length} 文件 · ${esc(c.diff_stat || '')}</span>
           <div class="spacer"></div>
           ${editable ? `<button class="btn btn-sm" onclick="moveCommitOut('${c.id}')">移出</button>` : ''}</div>

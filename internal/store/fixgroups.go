@@ -29,6 +29,7 @@ type FixCommit struct {
 	BatchID     string   `json:"batch_id"`
 	BranchName  string   `json:"branch_name"`
 	BatchLabel  string   `json:"batch_label"` // 0.72_0824
+	CommitURL   string   `json:"commit_url"` // GitCode commit 详情页链接
 	SHA         string   `json:"sha"`
 	AuthorName  string   `json:"author_name"`
 	AuthorEmail string   `json:"author_email"`
@@ -151,7 +152,8 @@ func (s *Store) GetFixGroup(ctx context.Context, id string) (*FixGroup, error) {
 		SELECT c.id,c.fix_group_id,c.batch_id,COALESCE(b.branch_name,''),
 		       COALESCE(b.branch_name,''),
 		       c.sha,COALESCE(c.author_name,''),COALESCE(c.author_email,''),COALESCE(c.message,''),
-		       COALESCE(c.committed_at,0),COALESCE(c.files_changed,'[]'),COALESCE(c.diff_stat,'')
+		       COALESCE(c.committed_at,0),COALESCE(c.files_changed,'[]'),COALESCE(c.diff_stat,''),
+		       (COALESCE((SELECT TRIM(lib2.private_repo_url,'/') FROM scan_batches b2 JOIN libraries lib2 ON lib2.id=b2.library_id WHERE b2.id=c.batch_id),'') || '/commit/' || c.sha)
 		FROM fix_commits c LEFT JOIN scan_batches b ON b.id=c.batch_id
 		WHERE c.fix_group_id=? AND c.deleted_at IS NULL ORDER BY c.committed_at`, id)
 	if err != nil {
@@ -163,7 +165,7 @@ func (s *Store) GetFixGroup(ctx context.Context, id string) (*FixGroup, error) {
 		var cm FixCommit
 		var files string
 		if err := crows.Scan(&cm.ID, &cm.FixGroupID, &cm.BatchID, &cm.BranchName, &cm.BatchLabel,
-			&cm.SHA, &cm.AuthorName, &cm.AuthorEmail, &cm.Message, &cm.CommittedAt, &files, &cm.DiffStat); err != nil {
+			&cm.SHA, &cm.AuthorName, &cm.AuthorEmail, &cm.Message, &cm.CommittedAt, &files, &cm.DiffStat, &cm.CommitURL); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(files), &cm.Files)
