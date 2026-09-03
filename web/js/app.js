@@ -752,7 +752,7 @@ function issueConfirmPanel(x) {
         <select id="ic_${role}_verdict">${['是问题', '非问题', '待确认'].map((o) => `<option ${o === (verdict || '待确认') ? 'selected' : ''}>${o}</option>`).join('')}</select></div>
       ${isDev ? `<div class="f-row"><label>问题类型</label><select id="ic_dev_ptype">${opts}</select></div>
       <div class="f-row"><label>问题等级</label><select id="ic_dev_sev">${sevs}</select></div>` : ''}
-      <div class="f-row"><label>${isDev ? '说明' : '备注'}</label><textarea id="ic_${role}_note">${esc(note || '')}</textarea></div>
+      <div class="f-row"><label>${isDev ? '说明' : '备注'}</label><textarea id="ic_${role}_note" style="min-height:120px">${esc(note || '')}</textarea></div>
       <button class="btn btn-pri btn-sm" onclick="issueConfirmSave('${role}')">${done ? '修改确认' : '保存确认'}</button>`;
   };
   return `<div class="card"><div class="card-h"><b>问题确认</b></div><div class="card-b">
