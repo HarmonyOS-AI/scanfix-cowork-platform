@@ -196,13 +196,15 @@ func syncLibrary(ctx context.Context, c *Client, st *store.Store, lib store.Libr
 		if i := strings.IndexByte(head, ':'); i >= 0 {
 			head = head[i+1:]
 		}
-		if !baseOK[base] || !headOK[head] {
-			skipped++
-			continue
-		}
-		// 作者白名单（设计：只跟踪我方开发的 PR；人工录入不受限）
 		author := strings.ToLower(pr.User.Login)
-		if len(wl) > 0 && !wl[author] {
+		if len(wl) > 0 {
+			// 作者白名单优先于分支限制（设计：跨版本 0.61/0.72/0.77/0.82/master 的修复都要跟踪）
+			if !wl[author] {
+				skipped++
+				continue
+			}
+		} else if !baseOK[base] || !headOK[head] {
+			// 无作者白名单时退化为分支白名单兜底
 			skipped++
 			continue
 		}
