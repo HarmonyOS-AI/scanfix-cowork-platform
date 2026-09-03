@@ -21,6 +21,7 @@ type Syncer struct {
 	concurrency     int
 	excludePrefixes []string
 	excludeAuthors  []string
+	authorWhitelist []string
 	allBranches     bool
 
 	// ParseBatch 产物解析钩子（item 2 装配）：在批次 head 变化后调用。
@@ -43,7 +44,7 @@ type Syncer struct {
 }
 
 // NewSyncer 创建同步调度器。
-func NewSyncer(st *store.Store, gm *Manager, interval time.Duration, concurrency int, excludePrefixes, excludeAuthors string, allBranches bool) *Syncer {
+func NewSyncer(st *store.Store, gm *Manager, interval time.Duration, concurrency int, excludePrefixes, excludeAuthors, authorWhitelist string, allBranches bool) *Syncer {
 	if concurrency <= 0 {
 		concurrency = 1
 	}
@@ -59,8 +60,14 @@ func NewSyncer(st *store.Store, gm *Manager, interval time.Duration, concurrency
 			authors = append(authors, a)
 		}
 	}
+	whitelist := []string{}
+	for _, w := range strings.Split(authorWhitelist, ",") {
+		if w = strings.TrimSpace(w); w != "" {
+			whitelist = append(whitelist, w)
+		}
+	}
 	return &Syncer{st: st, gm: gm, interval: interval, concurrency: concurrency,
-		excludePrefixes: prefixes, excludeAuthors: authors, allBranches: allBranches}
+		excludePrefixes: prefixes, excludeAuthors: authors, authorWhitelist: whitelist, allBranches: allBranches}
 }
 
 // Status 同步器运行状态。
@@ -182,6 +189,12 @@ func (s *Syncer) SyncLibrary(ctx context.Context, lib store.Library) error {
 			slog.Error("全分支增量收集失败", "library", lib.Name, "err", err.Error())
 		}
 	}
+	// 作者白名单非空：清理存量非白名单作者的 commit（空组随之软删）
+	if len(s.authorWhitelist) > 0 {
+		if n, g, err := s.st.CleanupFixCommitsNotInWhitelist(ctx, lib.ID, s.authorWhitelist); err == nil && (n > 0 || g > 0) {
+			slog.Info("清理非白名单修复 commit", "library", lib.Name, "commits", n, "groups", g)
+		}
+	}
 	return nil
 }
 
@@ -227,7 +240,7 @@ func (s *Syncer) syncAllBranches(ctx context.Context, lib store.Library, m *Mirr
 			continue
 		}
 		for _, c := range commits {
-			if !IsFixCommit(c, s.excludePrefixes, s.excludeAuthors) {
+			if !IsFixCommitWithWhitelist(c, s.excludePrefixes, s.excludeAuthors, s.authorWhitelist) {
 				continue
 			}
 			// 全库去重（同一 commit 可能被多个分支包含，或已在扫描分支收过）
@@ -349,7 +362,7 @@ func (s *Syncer) syncBatch(ctx context.Context, lib store.Library, m *Mirror, b 
 		if c.CommittedAt > lastAt {
 			lastAt = c.CommittedAt
 		}
-		if !IsFixCommit(c, s.excludePrefixes, s.excludeAuthors) {
+		if !IsFixCommitWithWhitelist(c, s.excludePrefixes, s.excludeAuthors, s.authorWhitelist) {
 			continue
 		}
 		in := store.FixCommitInput{

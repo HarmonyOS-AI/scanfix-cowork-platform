@@ -52,7 +52,8 @@
     "pr_auto_pull": true,
     "pr_author_whitelist": "",
     "pr_since_days": 7,
-    "all_branches": true
+    "all_branches": true,
+    "commit_author_whitelist": ""
   },
   "opencode": {
     "bin": "opencode",

@@ -207,3 +207,50 @@ func (s *Store) SHAExistsInLibrary(ctx context.Context, libraryID, sha string) (
 		WHERE b.library_id=? AND c.sha=? AND c.deleted_at IS NULL`, libraryID, sha).Scan(&cnt)
 	return cnt > 0, err
 }
+
+// CleanupFixCommitsNotInWhitelist 软删库内非白名单作者的修复 commit（返回清理的 commit 数与随之变空软删的组数）。
+// 白名单匹配 author name 或 email（小写精确匹配）。
+func (s *Store) CleanupFixCommitsNotInWhitelist(ctx context.Context, libraryID string, whitelist []string) (int, int, error) {
+	wl := map[string]bool{}
+	for _, w := range whitelist {
+		wl[strings.ToLower(strings.TrimSpace(w))] = true
+	}
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT c.id, COALESCE(c.author_email,''), COALESCE(c.author_name,'')
+		FROM fix_commits c JOIN scan_batches b ON b.id=c.batch_id AND b.deleted_at IS NULL
+		WHERE b.library_id=? AND c.deleted_at IS NULL`, libraryID)
+	if err != nil {
+		return 0, 0, err
+	}
+	ids := []string{}
+	for rows.Next() {
+		var id, email, name string
+		if err := rows.Scan(&id, &email, &name); err != nil {
+			rows.Close()
+			return 0, 0, err
+		}
+		if !wl[strings.ToLower(email)] && !wl[strings.ToLower(name)] {
+			ids = append(ids, id)
+		}
+	}
+	rows.Close()
+	n := 0
+	for _, id := range ids {
+		if _, err := s.DB.ExecContext(ctx,
+			`UPDATE fix_commits SET deleted_at=strftime('%s','now') WHERE id=?`, id); err != nil {
+			return n, 0, err
+		}
+		n++
+	}
+	// 随之变空的组软删
+	g := 0
+	res, err := s.DB.ExecContext(ctx, `
+		UPDATE fix_groups SET deleted_at=strftime('%s','now')
+		WHERE deleted_at IS NULL AND library_id=?
+		  AND NOT EXISTS(SELECT 1 FROM fix_commits c WHERE c.fix_group_id=fix_groups.id AND c.deleted_at IS NULL)`, libraryID)
+	if err != nil {
+		return n, g, err
+	}
+	gn, _ := res.RowsAffected()
+	return n, int(gn), nil
+}
