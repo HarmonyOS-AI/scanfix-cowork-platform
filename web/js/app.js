@@ -321,7 +321,8 @@ async function pageBatch(batchId) {
       api(`/api/batches/${batchId}/cases?tab=graybox`),
     ]);
     PG.batch = b; PG.lib = lib;
-    PG.findings = findings; PG.demos = demos; PG.bbs = bbs; PG.gbs = gbs;
+    PG.findings = findings; PG.findingsBatch = batchId;
+    PG.demos = demos; PG.bbs = bbs; PG.gbs = gbs;
     PG.batchTab = PG.batchTab || 'wb';
     setCrumb(`${esc(lib.name)} · 批次 ${esc(batchLabel(b))}`);
     renderIntoS(_s, `
@@ -372,11 +373,10 @@ function switchBatchTab(tab) {
 
 // ---------- 批次页：白盒问题 tab ----------
 PG.wbFilter = { status: '', ptype: '', sev: '', q: '' };
-function wbTabHTML() {
-  const f = PG.wbFilter;
-  const statuses = [...new Set(PG.findings.map((x) => x.derived_status || '待确认'))];
-  const ptypes = [...new Set(PG.findings.map((x) => x.problem_type).filter(Boolean))];
-  const rows = PG.findings.filter((x) => {
+// 列表筛选（详情页上一条/下一条沿用同口径）
+function filteredFindings() {
+  const f = PG.wbFilter || { status: '', ptype: '', sev: '', q: '' };
+  return (PG.findings || []).filter((x) => {
     if (f.status && (x.derived_status || '待确认') !== f.status) return false;
     if (f.ptype && x.problem_type !== f.ptype) return false;
     if (f.sev && x.dev_severity !== f.sev) return false;
@@ -386,7 +386,13 @@ function wbTabHTML() {
       if (!hay.includes(q)) return false;
     }
     return true;
-  }).map((x) => `<tr>
+  });
+}
+function wbTabHTML() {
+  const f = PG.wbFilter;
+  const statuses = [...new Set(PG.findings.map((x) => x.derived_status || '待确认'))];
+  const ptypes = [...new Set(PG.findings.map((x) => x.problem_type).filter(Boolean))];
+  const rows = filteredFindings().map((x) => `<tr>
     <td class="mono link" style="white-space:nowrap" onclick="go('#/issue/${x.id}')">${esc(x.finding_key)}</td>
     <td><b>${esc(x.title)}</b>${x.needs_review ? ' ' + tag('t-warn', '需复核') : ''}
       ${x.checklist_category ? `<div style="font-size:12px;color:var(--sub)">${esc(x.checklist_category)}</div>` : ''}
@@ -595,10 +601,21 @@ async function pageIssue(id) {
   try {
     const x = await api(`/api/issues/${id}`);
     PG.issue = x; PG.issueTab = PG.issueTab || 'analysis';
+    // 上一条/下一条：沿用列表页筛选口径；直接打开详情（无列表缓存）时按批次全量
+    if (!PG.findingsBatch || PG.findingsBatch !== x.batch_id) {
+      try { PG.findings = await api(`/api/batches/${x.batch_id}/findings`); PG.findingsBatch = x.batch_id; } catch {}
+    }
+    const nav = filteredFindings();
+    const idx = nav.findIndex((f) => f.id === id);
+    const prev = idx > 0 ? nav[idx - 1] : null;
+    const next = idx >= 0 && idx < nav.length - 1 ? nav[idx + 1] : null;
     setCrumb(`问题详情 · ${esc(x.finding_key)}`);
     renderIntoS(_s, `
       <div style="display:flex;gap:12px;align-items:center;margin-bottom:14px;flex-wrap:wrap">
         <button class="btn btn-sm" onclick="go('#/batch/${x.batch_id}')">← 返回</button>
+        ${prev ? `<button class="btn btn-sm" onclick="go('#/issue/${prev.id}')">‹ 上一条</button>` : '<button class="btn btn-sm" disabled>‹ 上一条</button>'}
+        ${next ? `<button class="btn btn-sm" onclick="go('#/issue/${next.id}')">下一条 ›</button>` : '<button class="btn btn-sm" disabled>下一条 ›</button>'}
+        ${idx >= 0 ? `<span class="mono">${idx + 1} / ${nav.length}</span>` : ''}
         <b style="font-size:17px">${esc(x.finding_key)}</b>
         ${problemTypeTag(x.problem_type)}${severityTag(x.dev_severity)}${statusTag(x.derived_status)}
         ${x.needs_review ? `<span title="扫描产物已更新且此前已有确认，请重新复核（任一方重新确认后标记消失）">${tag('t-warn', '需复核')}</span>` : ''}
