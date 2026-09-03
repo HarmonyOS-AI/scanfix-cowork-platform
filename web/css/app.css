@@ -45,7 +45,7 @@ tr:hover td{background:#fafbfc}
 .tab.on{color:var(--pri);border-bottom-color:var(--pri);font-weight:600}
 .tab .badge{background:var(--gray-bg);color:var(--sub);border-radius:10px;padding:0 7px;font-size:11px;margin-left:4px}
 .tab.on .badge{background:var(--pri-bg);color:var(--pri)}
-.cc-btn{border:1px dashed var(--gray);border-radius:6px;padding:2px 10px;font-size:12px;color:var(--sub);cursor:pointer;background:#fff}
+.cc-btn{border:1px dashed var(--gray);border-radius:6px;padding:2px 10px;font-size:12px;color:var(--sub);cursor:pointer;background:#fff;white-space:nowrap}
 .cc-btn:hover{border-color:var(--pri);color:var(--pri)}
 .cc-val{cursor:pointer}
 .mask{position:fixed;inset:0;background:rgba(15,23,42,.45);display:none;z-index:50;align-items:flex-start;justify-content:center;padding:60px 20px}

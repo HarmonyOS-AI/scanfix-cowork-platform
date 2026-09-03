@@ -404,8 +404,8 @@ function wbTabHTML() {
     <td>${problemTypeTag(x.problem_type)}</td>
     <td>${severityTag(x.dev_severity)}</td>
     <td class="mono">${esc(x.file || '')}${x.line ? ':' + x.line : ''}</td>
-    <td>${ccFindCell(x, 'dev')}</td>
-    <td>${ccFindCell(x, 'test')}</td>
+    <td style="white-space:nowrap">${ccFindCell(x, 'dev')}</td>
+    <td style="white-space:nowrap">${ccFindCell(x, 'test')}</td>
     <td>${statusTag(x.derived_status)}</td>
   </tr>`).join('');
   const sel = (cur, opts, all) => `<option value="">${all}</option>` +
