@@ -1206,11 +1206,22 @@ async function pageFamilies() {
   renderIntoS(_s, '<div class="empty">加载中…</div>');
   try {
     const libs = await api('/api/libraries');
-    PG.famLib = PG.famLib || (libs[0] && libs[0].id);
-    const fams = PG.famLib ? await api(`/api/libraries/${PG.famLib}/families`) : [];
+    PG.famLib = PG.famLib ?? '';
+    // 默认全部库：并发拉取各库族列表，按库分组展示（库内共性优先；全部视图按库名排序）
+    let fams = [];
+    if (PG.famLib) {
+      fams = await api(`/api/libraries/${PG.famLib}/families`);
+    } else {
+      const per = await Promise.all(libs.map(async (l) => {
+        try { return (await api(`/api/libraries/${l.id}/families`)).map((f) => ({ ...f, library_name: l.name })); }
+        catch { return []; }
+      }));
+      fams = per.flat();
+    }
     const cards = fams.map((f) => `
       <div class="card">
         <div class="card-h"><b>${esc(f.title)}</b>
+          ${f.library_name ? `<span class="mono" style="font-weight:400">${esc(f.library_name)}</span>` : ''}
           ${f.is_cross_version ? tag('t-purple', '跨版本共性 ' + (f.cross_versions || []).join('/')) : tag('t-gray', '单版本')}
           <span class="mono">${f.finding_count} 条</span>
           ${f.note ? `<span class="mono" style="font-weight:400">${esc(f.note)}</span>` : ''}
@@ -1233,6 +1244,7 @@ async function pageFamilies() {
       <div class="hint blue">同一问题跨批次/跨版本再现归为一族，族内确认状态独立、共性上下文共享。<b>跨版本共性族优先修复</b>（按覆盖版本数排序）。成员确认在各批次内独立进行。</div>
       <div class="filter-bar">
         <select onchange="PG.famLib=this.value;pageFamilies()">
+          <option value="">库：全部</option>
           ${libs.map((l) => `<option value="${l.id}" ${l.id === PG.famLib ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}
         </select>
         <span class="mono">${fams.length} 个族</span>
