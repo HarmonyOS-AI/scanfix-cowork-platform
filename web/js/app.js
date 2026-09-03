@@ -121,7 +121,8 @@ function showMain() {
   document.getElementById('loginBox').classList.add('hidden');
   document.getElementById('main').classList.remove('hidden');
   document.getElementById('whoami').textContent = `${me.username}（${roleName(me.role)}）`;
-  document.getElementById('avatar').textContent = me.username.slice(0, 2).toUpperCase();
+  // 头像取姓氏一个字（中文名首字符即姓；ASCII 用户名取首字母大写）
+  document.getElementById('avatar').textContent = [...me.username][0].toUpperCase();
   document.getElementById('navAdmin').classList.toggle('hidden', !isAdmin());
   document.getElementById('navAdminGroup').classList.toggle('hidden', !isAdmin());
   refreshNavBadge();
@@ -609,8 +610,7 @@ async function pageIssue(id) {
         <div class="mono" style="margin-top:4px">${esc(x.file || '')}${x.line ? ':' + x.line : ''}${x.symbol ? ' · ' + esc(x.symbol) : ''}</div>
       </div></div>
       <div class="tabs">
-        <div class="tab" data-dtab="analysis" onclick="switchIssueTab('analysis')">AI 扫描分析</div>
-        <div class="tab" data-dtab="confirm" onclick="switchIssueTab('confirm')">确认记录</div>
+        <div class="tab" data-dtab="analysis" onclick="switchIssueTab('analysis')">AI 扫描分析与确认</div>
         <div class="tab" data-dtab="fix" onclick="switchIssueTab('fix')">修复与验证</div>
         <div class="tab" data-dtab="timeline" onclick="switchIssueTab('timeline')">时间线</div>
       </div>
@@ -625,7 +625,6 @@ function switchIssueTab(tab) {
   if (!body) return;
   const x = PG.issue;
   if (tab === 'analysis') body.innerHTML = issueAnalysisHTML(x);
-  else if (tab === 'confirm') body.innerHTML = issueConfirmHTML(x);
   else if (tab === 'fix') body.innerHTML = issueFixHTML(x);
   else body.innerHTML = issueTimelineHTML(x);
 }
@@ -705,40 +704,79 @@ function rawToHTML(raw) {
 }
 function issueAnalysisHTML(x) {
   return `
-    <div class="card"><div class="card-h"><b>问题分析（VOD-SCAN Finding）</b></div><div class="card-b">
-      <div class="kv">
-        <div class="k">描述</div><div>${esc(x.description || '—')}</div>
-        <div class="k">Checklist</div><div>${esc(x.checklist_category || '—')}</div>
-        <div class="k">位置</div><div class="mono">${esc(x.file || '—')}${x.line ? ':' + x.line : ''}${x.symbol ? ' · ' + esc(x.symbol) : ''}</div>
+    <div style="display:grid;grid-template-columns:2fr 1fr;gap:16px;align-items:start">
+      <div>
+        <div class="card"><div class="card-h"><b>问题分析（VOD-SCAN Finding）</b></div><div class="card-b">
+          <div class="kv">
+            <div class="k">描述</div><div>${esc(x.description || '—')}</div>
+            <div class="k">Checklist</div><div>${esc(x.checklist_category || '—')}</div>
+            <div class="k">位置</div><div class="mono">${esc(x.file || '—')}${x.line ? ':' + x.line : ''}${x.symbol ? ' · ' + esc(x.symbol) : ''}</div>
+          </div>
+        </div></div>
+        <div class="card"><div class="card-h"><b>原始数据（raw）</b></div><div class="card-b">${rawToHTML(x.raw)}</div></div>
       </div>
-    </div></div>
-    <div class="card"><div class="card-h"><b>原始数据（raw）</b></div><div class="card-b">${rawToHTML(x.raw)}</div></div>`;
+      <div style="position:sticky;top:16px">${issueConfirmPanel(x)}</div>
+    </div>`;
 }
-function issueConfirmHTML(x) {
-  const devDone = x.dev_verdict && x.dev_verdict !== '待确认';
-  const testDone = x.test_verdict && x.test_verdict !== '待确认';
-  const kvRow = (k, v) => `<div class="k">${k}</div><div>${v || '<span class="mono">—</span>'}</div>`;
-  return `
-    <div class="card"><div class="card-b" style="display:grid;grid-template-columns:1fr 1fr;gap:24px">
-      <div>
-        <div class="subttl">开发确认 ${devDone ? verdictTag(x.dev_verdict) : tag('t-warn', '待确认')}
-          ${canDev() ? `<button class="btn btn-sm" style="margin-left:8px" onclick="openConfirm('wb','dev','${x.id}')">${devDone ? '修改' : '确认'}</button>` : ''}</div>
+
+// 右侧吸顶确认面板：开发/测试两节纵列，有权限则内联编辑（不用弹窗，方便对照左侧内容）
+function issueConfirmPanel(x) {
+  const sec = (role, title) => {
+    const isDev = role === 'dev';
+    const can = isDev ? canDev() : canTest();
+    const verdict = isDev ? x.dev_verdict : x.test_verdict;
+    const done = verdict && verdict !== '待确认';
+    const by = isDev ? x.dev_confirmed_by : x.test_confirmed_by;
+    const at = isDev ? x.dev_confirmed_at : x.test_confirmed_at;
+    const note = isDev ? x.dev_note : x.test_note;
+    if (!can) {
+      // 只读视图
+      const kvRow = (k, v) => `<div class="k">${k}</div><div>${v || '<span class="mono">—</span>'}</div>`;
+      return `<div class="subttl">${title} ${done ? verdictTag(verdict) : tag('t-warn', '待确认')}</div>
         <div class="kv">
-          ${kvRow('确认人', x.dev_confirmed_by ? `${esc(x.dev_confirmed_by)} · ${fmtTime(x.dev_confirmed_at)}` : '')}
-          ${kvRow('问题类型', esc(x.dev_problem_type))}
-          ${kvRow('问题等级', esc(x.dev_severity))}
-          ${kvRow('说明', esc(x.dev_note))}
-        </div>
-      </div>
-      <div>
-        <div class="subttl">测试确认 ${testDone ? verdictTag(x.test_verdict) : tag('t-warn', '待确认')}
-          ${canTest() ? `<button class="btn btn-sm" style="margin-left:8px" onclick="openConfirm('wb','test','${x.id}')">${testDone ? '修改' : '确认'}</button>` : ''}</div>
-        <div class="kv">
-          ${kvRow('确认人', x.test_confirmed_by ? `${esc(x.test_confirmed_by)} · ${fmtTime(x.test_confirmed_at)}` : '')}
-          ${kvRow('备注', esc(x.test_note))}
-        </div>
-      </div>
-    </div></div>`;
+          ${kvRow('确认人', by ? `${esc(by)} · ${fmtTime(at)}` : '')}
+          ${isDev ? kvRow('问题类型', esc(x.dev_problem_type)) + kvRow('问题等级', esc(x.dev_severity)) : ''}
+          ${kvRow(isDev ? '说明' : '备注', esc(note))}
+        </div>`;
+    }
+    // 内联编辑（预填当前值；类型兼容英文产物值）
+    const tmap = { crash: '崩溃', malfunction: '功能异常', case_found: '用例发现' };
+    const curType = tmap[x.dev_problem_type] || x.dev_problem_type || '';
+    const opts = ['不指定', '崩溃', '功能异常', '性能', '兼容性', '用例发现']
+      .map((o) => `<option value="${o === '不指定' ? '' : o}" ${o === curType || (!curType && o === '不指定') ? 'selected' : ''}>${o}</option>`).join('');
+    const sevs = ['', 'L0', 'L1', 'L2']
+      .map((o) => `<option value="${o}" ${o === (x.dev_severity || '') ? 'selected' : ''}>${o || '不指定'}</option>`).join('');
+    return `<div class="subttl">${title} ${done ? verdictTag(verdict) : tag('t-warn', '待确认')}
+        ${by ? `<span class="mono" style="font-weight:400"> ${esc(by)} · ${fmtTime(at)}</span>` : ''}</div>
+      <div class="f-row"><label>判定</label>
+        <select id="ic_${role}_verdict">${['是问题', '非问题', '待确认'].map((o) => `<option ${o === (verdict || '待确认') ? 'selected' : ''}>${o}</option>`).join('')}</select></div>
+      ${isDev ? `<div class="f-row"><label>问题类型</label><select id="ic_dev_ptype">${opts}</select></div>
+      <div class="f-row"><label>问题等级</label><select id="ic_dev_sev">${sevs}</select></div>` : ''}
+      <div class="f-row"><label>${isDev ? '说明' : '备注'}</label><textarea id="ic_${role}_note">${esc(note || '')}</textarea></div>
+      <button class="btn btn-pri btn-sm" onclick="issueConfirmSave('${role}')">${done ? '修改确认' : '保存确认'}</button>`;
+  };
+  return `<div class="card"><div class="card-h"><b>问题确认</b></div><div class="card-b">
+    ${sec('dev', '开发确认')}
+    <div style="border-top:1px solid var(--line);margin:14px 0"></div>
+    ${sec('test', '测试确认')}
+  </div></div>`;
+}
+
+// 吸顶面板的确认保存（内联，不开弹窗）
+async function issueConfirmSave(role) {
+  const x = PG.issue;
+  const body = {
+    verdict: document.getElementById(`ic_${role}_verdict`).value,
+    note: document.getElementById(`ic_${role}_note`).value,
+  };
+  if (role === 'dev') {
+    body.problem_type = document.getElementById('ic_dev_ptype').value;
+    body.severity = document.getElementById('ic_dev_sev').value;
+  }
+  try {
+    await apiPut(`/api/findings/${x.id}/${role}-confirm`, body);
+    pageIssue(x.id); // 重载（PG.issueTab 保留当前 tab，滚动位置保持）
+  } catch (err) { alert(err.message); }
 }
 function issueFixHTML(x) {
   const groups = (x.fix_groups || []).map((g) => `
