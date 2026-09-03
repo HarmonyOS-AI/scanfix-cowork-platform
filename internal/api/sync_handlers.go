@@ -86,3 +86,29 @@ func (s *Server) resetBaseline(w http.ResponseWriter, r *http.Request) {
 	s.st.Audit(r.Context(), auth.FromContext(r.Context()).Username, "reset_baseline", "scan_batch", r.PathValue("id"), nil)
 	writeJSON(w, 200, map[string]string{"status": "ok"})
 }
+
+// precheckRetryFailed POST /api/admin/precheck-retry-failed（admin）：
+// 批量重试全部「预审失败或从未预审」的非空修复组（全局串行队列逐个执行）。
+func (s *Server) precheckRetryFailed(w http.ResponseWriter, r *http.Request) {
+	if s.pc == nil {
+		writeErr(w, 503, "预审器未启用")
+		return
+	}
+	groups, err := s.st.ListPrecheckRetryable(r.Context())
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	n := 0
+	for _, g := range groups {
+		lib, err := s.st.GetLibrary(r.Context(), g.LibraryID)
+		if err != nil || lib == nil || len(g.Commits) == 0 {
+			continue
+		}
+		s.pc.EnqueueNow(*lib, g.Commits[0].BatchID, g.ID)
+		n++
+	}
+	s.st.Audit(r.Context(), auth.FromContext(r.Context()).Username, "precheck_retry_all", "fix_group", "",
+		map[string]int{"count": n})
+	writeJSON(w, 202, map[string]any{"status": "started", "count": n})
+}

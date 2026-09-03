@@ -961,7 +961,9 @@ async function pageFixGroups() {
       <td><button class="btn btn-sm ${g.status === '待确认' ? 'btn-pri' : ''}" onclick="go('#/fixgroup/${g.id}')">${g.status === '待确认' ? '确认' : '查看'}</button></td>
     </tr>`).join('');
     renderIntoS(_s, `
-      <div class="hint">跨版本分支（0.61 / 0.72 / 0.77 / 0.82 / master 等）的修复 commit 已自动聚合为组：同作者 + 72h 内 + 标题/文件相似。组级一次确认，组内各分支 commit 继承关联。</div>
+      <div class="hint" style="display:flex;align-items:center">跨版本分支（0.61 / 0.72 / 0.77 / 0.82 / master 等）的修复 commit 已自动聚合为组：同作者 + 72h 内 + 标题/文件相似。组级一次确认，组内各分支 commit 继承关联。
+        <div class="spacer"></div>
+        ${canDev() && groups.some((g) => g.ai_precheck_status === 'failed' || !g.ai_precheck_status) ? '<button class="btn btn-sm" onclick="retryAllPrecheck()">重试全部失败/未预审</button>' : ''}</div>
       <div class="filter-bar">
         <select onchange="PG.fgLibFilter=this.value;pageFixGroups()">
           <option value="">库：全部</option>
@@ -1600,7 +1602,8 @@ async function pageAdmin() {
         </div>
         <div class="card-b">
           ${st.last_error ? errHint('上次同步错误：' + st.last_error) : ''}
-          ${precheckFailed.length ? `<div class="hint">⚠ opencode 预审 ${precheckFailed.length} 组失败（${precheckFailed.map((g) => esc(g.title)).join('、')}）：登录态可能过期，AI 预审已降级为手动确认。</div>` : ''}
+          ${precheckFailed.length ? `<div class="hint" style="display:flex;align-items:center">⚠ AI 预审 ${precheckFailed.length} 组失败（${precheckFailed.map((g) => esc(g.title)).join('、')}）：可批量重试或逐组在详情页重试。
+            <div class="spacer"></div><button class="btn btn-sm btn-pri" onclick="retryAllPrecheck()">重试全部失败预审</button></div>` : ''}
           <table>
             <tr><th>库 / 批次</th><th>分支</th><th>上次同步</th><th>状态</th><th>错误</th><th></th></tr>
             ${rows || emptyRow(6)}
@@ -1752,6 +1755,12 @@ async function runBackupNow() {
   try {
     await apiPost('/api/admin/backups');
     adminExtras();
+  } catch (err) { alert(err.message); }
+}
+async function retryAllPrecheck() {
+  try {
+    const r = await apiPost('/api/admin/precheck-retry-failed');
+    alert(`已批量触发 ${r.count} 个组的预审重试（全局串行逐个执行，稍后刷新查看）`);
   } catch (err) { alert(err.message); }
 }
 async function runSync() {

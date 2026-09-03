@@ -123,6 +123,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/sync/run", s.auth(s.syncRun, true))
 	mux.HandleFunc("POST /api/batches/{id}/reset-baseline", s.auth(s.resetBaseline, true))
 	mux.HandleFunc("POST /api/admin/reaggregate", s.auth(s.reaggregate, true))
+	mux.HandleFunc("POST /api/admin/precheck-retry-failed", s.auth(s.precheckRetryFailed, true))
 	mux.HandleFunc("GET /api/sync/status", s.auth(s.syncStatus, false))
 
 	// 管理(admin)
