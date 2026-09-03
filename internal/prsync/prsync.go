@@ -89,7 +89,9 @@ func (c *Client) listPRs(ctx context.Context, owner, repo string) ([]pullRequest
 	return out, nil
 }
 
-// mapStatus GitCode state → 平台 PR 状态。closed（未合入）按「被拒」处理。
+// mapStatus GitCode state → 平台 PR 状态。
+// GitCode 只有 open/closed/merged，closed 是「已关闭」（多为重发替代，非被拒）；
+// 「被拒」是人工语义（回退修复中的触发条件），自动拉取不产生。
 func mapStatus(state string) string {
 	switch state {
 	case "open":
@@ -97,7 +99,7 @@ func mapStatus(state string) string {
 	case "merged":
 		return "已合入"
 	default:
-		return "被拒"
+		return "已关闭"
 	}
 }
 

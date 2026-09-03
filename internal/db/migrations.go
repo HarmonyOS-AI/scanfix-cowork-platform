@@ -51,6 +51,16 @@ var migrations = []migration{
 			return nil
 		},
 	},
+	{
+		// 自动拉取的 PR：closed 曾被误映射为「被拒」，改回「已关闭」。
+		// 只动 updated_by='auto' 的行（人工改过的状态不碰）。
+		ID: "0003_pr_closed_status",
+		Up: func(ctx context.Context, d *sql.DB) error {
+			_, err := d.ExecContext(ctx,
+				`UPDATE upstream_prs SET status='已关闭' WHERE status='被拒' AND submitted_by='auto' AND updated_by='auto'`)
+			return err
+		},
+	},
 }
 
 // runMigrations 按 schema_migrations 台账幂等重放未应用的迁移；迁移前对当前库做 VACUUM INTO 快照。
