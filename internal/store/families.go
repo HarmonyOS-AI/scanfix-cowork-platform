@@ -70,8 +70,7 @@ func (s *Store) ListFamilies(ctx context.Context, libraryID string) ([]IssueFami
 	// 装配成员详情（批次标签 + 综合状态）
 	for i := range out {
 		mrows, err := s.DB.QueryContext(ctx, `
-			SELECT f.id,f.finding_key,f.title,f.batch_id,
-			       (COALESCE(NULLIF(b.framework_version,''),'')||'_'||COALESCE(NULLIF(b.batch_date,''),'')||' · '||b.branch_name)
+			SELECT f.id,f.finding_key,f.title,f.batch_id, b.branch_name
 			FROM whitebox_findings f JOIN scan_batches b ON b.id=f.batch_id AND b.deleted_at IS NULL
 			WHERE f.family_id=? AND f.deleted_at IS NULL ORDER BY b.framework_version, f.finding_key`, out[i].ID)
 		if err != nil {

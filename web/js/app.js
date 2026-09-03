@@ -333,7 +333,7 @@ async function pageBatch(batchId) {
           <b style="font-size:17px">${esc(lib.name)}</b>
           ${lib.project_type ? tag('t-pri', lib.project_type.toUpperCase()) : ''}
           <span>批次</span><select style="width:auto" onchange="go('#/batch/'+this.value)">
-            ${libBatches.map((x) => `<option value="${x.id}" ${x.id === b.id ? 'selected' : ''}>${esc(batchLabel(x))} · ${esc(x.branch_name)}</option>`).join('')}
+            ${libBatches.map((x) => `<option value="${x.id}" ${x.id === b.id ? 'selected' : ''}>${esc(x.branch_name)}</option>`).join('')}
           </select>
           <span class="mono">${esc(b.branch_name)} @ ${sha8(b.head_sha)}</span>
           <div class="spacer"></div>
