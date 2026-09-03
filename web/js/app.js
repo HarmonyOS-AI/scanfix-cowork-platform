@@ -1758,10 +1758,31 @@ async function runBackupNow() {
   } catch (err) { alert(err.message); }
 }
 async function retryAllPrecheck() {
+  const btn = document.querySelector('button[onclick="retryAllPrecheck()"]');
+  const setBtn = (t, disabled) => { if (btn) { btn.textContent = t; btn.disabled = !!disabled; } };
   try {
+    setBtn('触发中…', true);
     const r = await apiPost('/api/admin/precheck-retry-failed');
-    alert(`已批量触发 ${r.count} 个组的预审重试（全局串行逐个执行，稍后刷新查看）`);
-  } catch (err) { alert(err.message); }
+    if (!r.count) { setBtn('没有需要重试的组', true); return; }
+    route(); // 先刷新一次，让 pending 组的「预审中」tag 显示出来
+    // 轮询直到没有 pending 组，期间按钮显示剩余数；完成后自动刷新页面呈现结果
+    const t = setInterval(async () => {
+      try {
+        const groups = await api('/api/fix-groups');
+        const pending = groups.filter((g) => g.ai_precheck_status === 'pending').length;
+        if (pending === 0) {
+          clearInterval(t);
+          route(); // 全部跑完，刷新呈现 done/failed 结果
+        } else {
+          setBtn(`预审中（剩 ${pending} 组）…`, true);
+        }
+      } catch { clearInterval(t); }
+    }, 5000);
+    setBtn(`预审中（共 ${r.count} 组）…`, true);
+  } catch (err) {
+    setBtn('重试失败，点击再试', false);
+    alert(err.message);
+  }
 }
 async function runSync() {
   try {
