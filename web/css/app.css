@@ -58,7 +58,7 @@ tr:hover td{background:#fafbfc}
 .f-row{margin-bottom:14px}
 .f-row label{display:block;font-size:13px;color:var(--sub);margin-bottom:6px}
 select,input[type=text],input[type=password],textarea{border:1px solid var(--line);border-radius:6px;padding:7px 10px;font-size:13px;font-family:inherit;background:#fff}
-.modal select,.modal input[type=text],.modal textarea,.f-row select,.f-row input[type=text]{width:100%}
+.modal select,.modal input[type=text],.modal textarea,.f-row select,.f-row input[type=text],.f-row textarea{width:100%}
 textarea{resize:vertical;min-height:64px}
 .seg{display:flex;gap:8px;flex-wrap:wrap}
 .seg .opt{border:1px solid var(--line);border-radius:6px;padding:5px 16px;cursor:pointer;font-size:13px;background:#fff}
