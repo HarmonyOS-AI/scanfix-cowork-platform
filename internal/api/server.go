@@ -83,6 +83,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/fix-groups/{id}", s.auth(s.getFixGroup, false))
 	mux.HandleFunc("PUT /api/fix-groups/{id}", s.auth(s.confirmFixGroup, false))
 	mux.HandleFunc("PUT /api/fix-groups/{id}/commits", s.auth(s.moveCommit, false))
+	mux.HandleFunc("DELETE /api/fix-groups/{id}", s.auth(s.deleteFixGroup, false))
 	mux.HandleFunc("PUT /api/fix-commits/{id}/links", s.auth(s.setCommitLinks, false))
 	mux.HandleFunc("POST /api/fix-groups/{id}/precheck", s.auth(s.retryPrecheck, false))
 	mux.HandleFunc("GET /api/libraries/{id}/link-candidates", s.auth(s.linkCandidates, false))
@@ -98,6 +99,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/upstream-prs", s.auth(s.listPRs, false))
 	mux.HandleFunc("POST /api/upstream-prs", s.auth(s.createPR, false))
 	mux.HandleFunc("PUT /api/upstream-prs/{id}", s.auth(s.updatePR, false))
+	mux.HandleFunc("DELETE /api/upstream-prs/{id}", s.auth(s.deletePR, false))
 
 	// 统计
 	mux.HandleFunc("GET /api/stats", s.auth(s.stats, false))
@@ -108,6 +110,7 @@ func (s *Server) Handler() http.Handler {
 	// 问题族（人工建族/挂族/摘族，写操作 dev/admin）
 	mux.HandleFunc("GET /api/libraries/{id}/families", s.auth(s.listFamilies, false))
 	mux.HandleFunc("POST /api/libraries/{id}/families", s.auth(s.createFamily, false))
+	mux.HandleFunc("PUT /api/families/{id}", s.auth(s.updateFamily, false))
 	mux.HandleFunc("DELETE /api/families/{id}", s.auth(s.deleteFamily, false))
 	mux.HandleFunc("PUT /api/families/{id}/findings", s.auth(s.attachFinding, false))
 	mux.HandleFunc("DELETE /api/families/{id}/findings/{findingId}", s.auth(s.detachFinding, false))

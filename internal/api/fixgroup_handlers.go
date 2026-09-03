@@ -184,3 +184,23 @@ func (s *Server) setCommitLinks(w http.ResponseWriter, r *http.Request) {
 	s.st.Audit(r.Context(), id.Username, "set_links", "fix_commit", r.PathValue("id"), in)
 	writeJSON(w, 200, map[string]string{"status": "ok"})
 }
+
+// deleteFixGroup DELETE /api/fix-groups/{id}（dev/admin；软删，噪音组/空组清理）。
+func (s *Server) deleteFixGroup(w http.ResponseWriter, r *http.Request) {
+	id := auth.FromContext(r.Context())
+	if !id.CanConfirmAsDev() {
+		writeErr(w, 403, "需要开发角色")
+		return
+	}
+	ok, err := s.st.DeleteFixGroup(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if !ok {
+		writeErr(w, 404, "修复组不存在")
+		return
+	}
+	s.st.Audit(r.Context(), id.Username, "delete", "fix_group", r.PathValue("id"), nil)
+	writeJSON(w, 200, map[string]string{"status": "ok"})
+}

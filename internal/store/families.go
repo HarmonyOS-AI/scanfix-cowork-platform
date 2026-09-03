@@ -336,3 +336,17 @@ func (s *Store) FindSiblingFindings(ctx context.Context, libraryID, file, symbol
 	}
 	return out, rows.Err()
 }
+
+// UpdateFamily 改族标题/备注。
+func (s *Store) UpdateFamily(ctx context.Context, id, title, note string) (bool, error) {
+	if title == "" {
+		return false, fmt.Errorf("title 不能为空")
+	}
+	res, err := s.DB.ExecContext(ctx,
+		`UPDATE issue_families SET title=?, note=? WHERE id=? AND deleted_at IS NULL`, title, nz(note), id)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}

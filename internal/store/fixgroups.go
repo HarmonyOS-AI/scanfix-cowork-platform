@@ -418,3 +418,14 @@ func (s *Store) SetCommitLinks(ctx context.Context, commitID string, links []Fix
 	}
 	return tx.Commit()
 }
+
+// DeleteFixGroup 人工删组（软删；组内 commit 保留但随组不可见）。
+func (s *Store) DeleteFixGroup(ctx context.Context, id string) (bool, error) {
+	res, err := s.DB.ExecContext(ctx,
+		`UPDATE fix_groups SET deleted_at=strftime('%s','now') WHERE id=? AND deleted_at IS NULL`, id)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}

@@ -65,3 +65,23 @@ func (s *Server) updatePR(w http.ResponseWriter, r *http.Request) {
 	s.st.Audit(r.Context(), id.Username, "update", "upstream_pr", p.ID, in)
 	writeJSON(w, 200, p)
 }
+
+// deletePR DELETE /api/upstream-prs/{id}（dev/admin；人工录入错误的 PR 删除）。
+func (s *Server) deletePR(w http.ResponseWriter, r *http.Request) {
+	id := auth.FromContext(r.Context())
+	if !id.CanConfirmAsDev() {
+		writeErr(w, 403, "需要开发角色")
+		return
+	}
+	ok, err := s.st.DeletePR(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if !ok {
+		writeErr(w, 404, "PR 不存在")
+		return
+	}
+	s.st.Audit(r.Context(), id.Username, "delete", "upstream_pr", r.PathValue("id"), nil)
+	writeJSON(w, 200, map[string]string{"status": "ok"})
+}

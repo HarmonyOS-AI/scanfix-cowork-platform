@@ -1042,6 +1042,7 @@ async function pageFixGroup(id) {
         ${statusTag(g.status)}${aiPrecheckTag(g.ai_precheck_status)}
         <div class="spacer"></div>
         ${g.status === '修复完成' && canDev() ? `<button class="btn btn-sm" onclick="reopenGroup('${g.id}')">重开</button>` : ''}
+        ${canDev() ? `<button class="btn btn-sm" onclick="delFixGroup('${g.id}')">删组</button>` : ''}
       </div>
       ${g.ai_precheck_status === 'failed' ? `<div class="hint" style="display:flex;align-items:center">⚠ opencode 预审失败：登录态可能过期，AI 预审已降级为手动全选确认。
         <div class="spacer"></div>${editable ? `<button class="btn btn-sm" onclick="retryPrecheck('${g.id}')">重试预审</button>` : ''}</div>` : ''}
@@ -1189,6 +1190,14 @@ async function doMoveCommit(commitId) {
     else route();
   } catch (err) { alert(err.message); }
 }
+async function delFixGroup(id) {
+  if (!confirm('删除该修复组？（组内 commit 保留但不再展示；噪音组/空组清理由此处理）')) return;
+  try {
+    await apiDel(`/api/fix-groups/${id}`);
+    refreshNavBadge();
+    go('#/fixgroups');
+  } catch (err) { alert(err.message); }
+}
 async function reopenGroup(id) {
   if (!confirm('重开该修复组（修复完成 → 修复中）？')) return;
   try {
@@ -1225,7 +1234,8 @@ async function pageFamilies() {
           <span class="mono">${f.finding_count} 条</span>
           ${f.note ? `<span class="mono" style="font-weight:400">${esc(f.note)}</span>` : ''}
           <div class="spacer"></div>
-          ${canDev() ? `<button class="btn btn-sm" onclick="delFamily('${f.id}','${esc(f.title)}')">删族</button>` : ''}
+          ${canDev() ? `<button class="btn btn-sm" onclick="editFamily('${f.id}','${esc(f.title)}','${esc(f.note || '')}')">改名</button>
+          <button class="btn btn-sm" onclick="delFamily('${f.id}','${esc(f.title)}')">删族</button>` : ''}
         </div>
         <div class="card-b" style="padding:0">
         <table>
@@ -1250,6 +1260,25 @@ async function pageFamilies() {
       </div>
       ${cards || '<div class="card"><div class="empty">该库暂无问题族（可在问题详情页「挂入问题族」创建，或等规则自动归族）</div></div>'}`);
   } catch (err) { pageError(err); }
+}
+function editFamily(id, title, note) {
+  openModal(`
+    <div class="modal-h"><b>修改问题族</b><div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
+    <div class="modal-b">
+      <div class="f-row"><label>族标题</label><input type="text" id="ef_title" value="${title}"></div>
+      <div class="f-row"><label>备注</label><input type="text" id="ef_note" value="${note}"></div>
+    </div>
+    <div class="modal-f"><button class="btn" onclick="closeModal()">取消</button>
+      <button class="btn btn-pri" onclick="submitEditFamily('${id}')">保存</button></div>`);
+}
+async function submitEditFamily(id) {
+  try {
+    await apiPut(`/api/families/${id}`, {
+      title: document.getElementById('ef_title').value.trim(),
+      note: document.getElementById('ef_note').value.trim(),
+    });
+    closeModal(); pageFamilies();
+  } catch (err) { alert(err.message); }
 }
 async function delFamily(id, title) {
   if (!confirm(`删除问题族「${title}」？族内问题会自动摘除（问题本身不删）。`)) return;
@@ -1349,7 +1378,8 @@ async function pagePRs() {
         ? `<span class="link" onclick="go('#/fixgroup/${p.fix_group_id}')">${esc(p.fix_group_title || p.fix_group_id.slice(0, 8))}</span>` : '—'}</td>
       <td>${prStatusTag(p.status)}</td>
       <td>${upstreamResultTag(p.upstream_test_result)}${p.upstream_test_note ? `<div style="font-size:12px;color:var(--sub)" title="${esc(p.upstream_test_note)}">${esc(p.upstream_test_note.slice(0, 30))}</div>` : ''}</td>
-      <td><button class="btn btn-sm" onclick="openPRUpdate('${p.id}')">更新</button></td>
+      <td style="white-space:nowrap"><button class="btn btn-sm" onclick="openPRUpdate('${p.id}')">更新</button>
+        ${canDev() ? `<button class="btn btn-sm" onclick="delPR('${p.id}')">删</button>` : ''}</td>
     </tr>`).join('');
     renderIntoS(_s, `
       <div class="filter-bar">
@@ -1443,6 +1473,13 @@ async function openPRUpdate(id) {
     </div>
     <div class="modal-f"><button class="btn" onclick="closeModal()">取消</button>
       <button class="btn btn-pri" onclick="submitPRUpdate('${p.id}')">保存</button></div>`);
+}
+async function delPR(id) {
+  if (!confirm('删除这条 PR 记录？（仅删平台记录，不影响 GitCode 上的 PR）')) return;
+  try {
+    await apiDel(`/api/upstream-prs/${id}`);
+    pagePRs();
+  } catch (err) { alert(err.message); }
 }
 async function submitPRUpdate(id) {
   const body = {
@@ -1540,8 +1577,7 @@ async function pageAdmin() {
   renderIntoS(_s, '<div class="empty">加载中…</div>');
   try {
     const st = await api('/api/sync/status');
-    const batches = await allBatches();
-    const groups = await api('/api/fix-groups');
+    const [batches, groups, libs] = await Promise.all([allBatches(), api('/api/fix-groups'), api('/api/libraries')]);
     const precheckFailed = groups.filter((g) => g.ai_precheck_status === 'failed');
     PG.adminBatches = batches;
     const rows = batches.map((b) => `<tr>
@@ -1550,7 +1586,10 @@ async function pageAdmin() {
       <td class="mono">${fmtTime(b.last_synced_at)}</td>
       <td>${syncStatusTag(b.sync_status)}</td>
       <td class="mono" style="max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(b.sync_error || '')}">${esc(b.sync_error || '—')}</td>
-      <td>${b.sync_status === 'failed' ? `<button class="btn btn-sm" onclick="resetBaseline('${b.id}')">重置基线</button>` : ''}</td>
+      <td style="white-space:nowrap">
+        <button class="btn btn-sm" onclick="openEditBatch('${b.id}')">编辑</button>
+        <button class="btn btn-sm" onclick="delBatch('${b.id}','${esc(b.branch_name)}')">删除</button>
+        ${b.sync_status === 'failed' ? `<button class="btn btn-sm" onclick="resetBaseline('${b.id}')">重置基线</button>` : ''}</td>
     </tr>`).join('');
     renderIntoS(_s, `
       <div class="card">
@@ -1569,8 +1608,25 @@ async function pageAdmin() {
         </div>
       </div>
       <div class="card">
-        <div class="card-h"><b>登记扫描批次</b><div class="spacer"></div>
+        <div class="card-h"><b>库管理</b><div class="spacer"></div>
           <button class="btn btn-sm" onclick="openAddLib()">+ 注册库</button></div>
+        <div class="card-b" style="padding:0">
+        <table>
+          <tr><th>库</th><th>类型</th><th>开发/测试</th><th>批次</th><th></th></tr>
+          ${libs.map((l) => `<tr>
+            <td><b>${esc(l.name)}</b><div class="mono" style="font-size:11px">${esc((l.private_repo_url || '').replace(/^https?:\/\//, ''))}</div></td>
+            <td>${l.project_type ? tag('t-pri', l.project_type.toUpperCase()) : '—'}</td>
+            <td>${esc(l.dev_owner || '—')} / ${esc(l.test_owner || '—')}</td>
+            <td class="mono">${l.batch_count}</td>
+            <td style="white-space:nowrap">
+              <button class="btn btn-sm" onclick="openEditLib('${l.id}')">编辑</button>
+              <button class="btn btn-sm" onclick="delLib('${l.id}','${esc(l.name)}')">删除</button></td>
+          </tr>`).join('')}
+        </table>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-h"><b>登记扫描批次</b></div>
         <div class="card-b">
           <div class="f-row"><label>所属库</label>
             <select id="nb_lib">${PG.libsCache ? '' : ''}</select></div>
@@ -1583,11 +1639,79 @@ async function pageAdmin() {
         </div>
       </div>
       <div id="adminExtras"></div>`);
-    // 库下拉单独异步填充
-    const libs = await api('/api/libraries');
+    // 库下拉单独填充
     document.getElementById('nb_lib').innerHTML = libs.map((l) => `<option value="${l.id}">${esc(l.name)}</option>`).join('');
     adminExtras();
   } catch (err) { pageError(err); }
+}
+// 库编辑弹窗（复用注册表单字段，预填）
+async function openEditLib(id) {
+  const l = await api(`/api/libraries/${id}`);
+  openModal(`
+    <div class="modal-h"><b>编辑库 — ${esc(l.name)}</b><div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
+    <div class="modal-b">
+      <div class="f-row"><label>库名</label><input type="text" id="el_name" value="${esc(l.name)}"></div>
+      <div class="f-row"><label>扫描仓（私仓）地址</label><input type="text" id="el_private" value="${esc(l.private_repo_url)}"></div>
+      <div class="f-row"><label>目标仓地址</label><input type="text" id="el_upstream" value="${esc(l.upstream_repo_url)}"></div>
+      <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px">
+        <div class="f-row"><label>类型</label><select id="el_type">${['rn','flutter','sdk'].map((t) => `<option value="${t}" ${t === l.project_type ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
+        <div class="f-row"><label>开发负责人</label><input type="text" id="el_dev" value="${esc(l.dev_owner || '')}"></div>
+        <div class="f-row"><label>测试负责人</label><input type="text" id="el_test" value="${esc(l.test_owner || '')}"></div>
+      </div>
+    </div>
+    <div class="modal-f"><button class="btn" onclick="closeModal()">取消</button>
+      <button class="btn btn-pri" onclick="submitEditLib('${id}')">保存</button></div>`);
+}
+async function submitEditLib(id) {
+  const v = (x) => document.getElementById(x).value.trim();
+  try {
+    await apiPut(`/api/libraries/${id}`, {
+      name: v('el_name'), private_repo_url: v('el_private'), upstream_repo_url: v('el_upstream'),
+      project_type: document.getElementById('el_type').value, dev_owner: v('el_dev'), test_owner: v('el_test'),
+    });
+    closeModal(); pageAdmin();
+  } catch (err) { alert(err.message); }
+}
+async function delLib(id, name) {
+  if (!confirm(`删除库「${name}」？将级联软删其全部批次、四类条目、测试集、修复组、问题族与 PR（mirror 目录同步删除）。此操作不可恢复！`)) return;
+  try {
+    await apiDel(`/api/libraries/${id}`);
+    pageAdmin();
+  } catch (err) { alert(err.message); }
+}
+// 批次编辑弹窗（改分支名/版本/日期/基础分支）
+async function openEditBatch(id) {
+  const b = await api(`/api/batches/${id}`);
+  openModal(`
+    <div class="modal-h"><b>编辑批次 — ${esc(b.branch_name)}</b><div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
+    <div class="modal-b">
+      <div class="f-row"><label>扫描分支名</label><input type="text" id="eb_branch" value="${esc(b.branch_name)}"></div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+        <div class="f-row"><label>框架版本</label><select id="eb_ver">${['0.72','0.77','0.82'].map((v) => `<option ${v === b.framework_version ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
+        <div class="f-row"><label>批次日期</label><input type="text" id="eb_date" value="${esc(b.batch_date || '')}"></div>
+      </div>
+      <div class="f-row"><label>基础分支（可选）</label><input type="text" id="eb_base" value="${esc(b.base_branch || '')}"></div>
+    </div>
+    <div class="modal-f"><button class="btn" onclick="closeModal()">取消</button>
+      <button class="btn btn-pri" onclick="submitEditBatch('${id}')">保存</button></div>`);
+}
+async function submitEditBatch(id) {
+  try {
+    await apiPut(`/api/batches/${id}`, {
+      branch_name: document.getElementById('eb_branch').value.trim(),
+      framework_version: document.getElementById('eb_ver').value,
+      batch_date: document.getElementById('eb_date').value.trim(),
+      base_branch: document.getElementById('eb_base').value.trim(),
+    });
+    closeModal(); pageAdmin();
+  } catch (err) { alert(err.message); }
+}
+async function delBatch(id, branch) {
+  if (!confirm(`删除批次「${branch}」？将级联软删该批次的四类条目、测试集与修复 commit（不可恢复）。`)) return;
+  try {
+    await apiDel(`/api/batches/${id}`);
+    pageAdmin();
+  } catch (err) { alert(err.message); }
 }
 async function resetBaseline(bid) {
   if (!confirm('清空该批次的产物基线与 head，下次同步重新定位？（force push 后修复）')) return;

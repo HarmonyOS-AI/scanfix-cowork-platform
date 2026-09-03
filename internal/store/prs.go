@@ -280,3 +280,14 @@ func (s *Store) CleanupAutoPRsNotInWhitelist(ctx context.Context, wl map[string]
 	}
 	return int64(len(ids)), nil
 }
+
+// DeletePR 删除 PR（软删；人工录入误删或清理用）。
+func (s *Store) DeletePR(ctx context.Context, id string) (bool, error) {
+	res, err := s.DB.ExecContext(ctx,
+		`UPDATE upstream_prs SET deleted_at=strftime('%s','now') WHERE id=? AND deleted_at IS NULL`, id)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}

@@ -364,3 +364,18 @@ paths:
       summary: 导出黑盒用例 Excel（21 列契约；?batch_id=|library_id= 限定范围）
       responses:
         '200': { description: xlsx 文件 }
+  /api/fix-groups/{id}#delete:
+    delete:
+      summary: 删除修复组（dev/admin；软删，组内 commit 保留但不可见）
+      responses:
+        '200': { description: ok }
+  /api/upstream-prs/{id}#delete:
+    delete:
+      summary: 删除 PR 记录（dev/admin；仅删平台记录）
+      responses:
+        '200': { description: ok }
+  /api/families/{id}#put:
+    put:
+      summary: 修改问题族标题/备注（dev/admin）
+      responses:
+        '200': { description: ok }

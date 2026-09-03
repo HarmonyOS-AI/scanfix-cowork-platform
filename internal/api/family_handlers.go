@@ -112,3 +112,31 @@ func (s *Server) metaFilters(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, st)
 }
+
+// updateFamily PUT /api/families/{id}（dev/admin；改族标题/备注）。
+func (s *Server) updateFamily(w http.ResponseWriter, r *http.Request) {
+	id := auth.FromContext(r.Context())
+	if !id.CanConfirmAsDev() {
+		writeErr(w, 403, "需要开发角色")
+		return
+	}
+	var in struct {
+		Title string `json:"title"`
+		Note  string `json:"note"`
+	}
+	if err := decode(r, &in); err != nil {
+		writeErr(w, 400, "请求体格式错误")
+		return
+	}
+	ok, err := s.st.UpdateFamily(r.Context(), r.PathValue("id"), in.Title, in.Note)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if !ok {
+		writeErr(w, 404, "问题族不存在")
+		return
+	}
+	s.st.Audit(r.Context(), id.Username, "update", "issue_family", r.PathValue("id"), in)
+	writeJSON(w, 200, map[string]string{"status": "ok"})
+}
