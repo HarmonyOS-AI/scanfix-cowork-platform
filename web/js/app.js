@@ -885,13 +885,18 @@ async function pageCase(typ, id) {
         <b style="font-size:15px">${esc(c.title || c.case_key)}</b>
         <div class="mono" style="margin-top:4px">${c.module_code ? `模块 ${esc(c.module_code)} ${esc(c.module_name)}` : ''}${c.class_code ? '类 ' + esc(c.class_code) : ''}</div>
       </div></div>
-      ${main}
-      <div class="card"><div class="card-h"><b>执行记录</b></div><div class="card-b" style="padding:0">
-      <table><tr><th>环节</th><th>结果</th><th>说明</th><th>操作人</th><th>时间</th></tr>
-        <tr><td>开发执行</td><td>${ccCaseCell(c, 'dev', typ)}</td><td>${esc(c.dev_note || '—')}</td><td>${esc(c.dev_by || '—')}</td><td class="mono">${fmtTime(c.dev_at)}</td></tr>
-        <tr><td>测试执行</td><td>${ccCaseCell(c, 'test', typ)}</td><td>${esc(c.test_note || '—')}</td><td>${esc(c.test_by || '—')}</td><td class="mono">${fmtTime(c.test_at)}</td></tr>
-      </table>
-      </div></div>
+      <div style="display:grid;grid-template-columns:2fr 1fr;gap:16px;align-items:start">
+        <div>
+          ${main}
+          <div class="card"><div class="card-h"><b>执行记录</b></div><div class="card-b" style="padding:0">
+          <table><tr><th>环节</th><th>结果</th><th>说明</th><th>操作人</th><th>时间</th></tr>
+            <tr><td>开发执行</td><td>${resultTag(c.dev_result)}</td><td>${esc(c.dev_note || '—')}</td><td>${esc(c.dev_by || '—')}</td><td class="mono">${fmtTime(c.dev_at)}</td></tr>
+            <tr><td>测试执行</td><td>${resultTag(c.test_result)}</td><td>${esc(c.test_note || '—')}</td><td>${esc(c.test_by || '—')}</td><td class="mono">${fmtTime(c.test_at)}</td></tr>
+          </table>
+          </div></div>
+        </div>
+        <div style="position:sticky;top:16px">${caseConfirmPanel(c, typ)}</div>
+      </div>
       <div class="card"><div class="card-h"><b>关联</b>
         <div class="spacer"></div>
         ${failed ? `<button class="btn btn-sm btn-pri" onclick="openToIssue()">转问题 / 关联问题</button>` : `<button class="btn btn-sm" onclick="openToIssue()">转问题 / 关联问题</button>`}
@@ -905,6 +910,49 @@ async function pageCase(typ, id) {
       </div></div>`);
   } catch (err) { pageError(err); }
 }
+// 用例吸顶确认面板：开发/测试两节纵列，有权限内联编辑（result 通过/不通过/待测试）
+function caseConfirmPanel(c, typ) {
+  const sec = (role, title) => {
+    const isDev = role === 'dev';
+    const can = isDev ? canDev() : canTest();
+    const result = isDev ? c.dev_result : c.test_result;
+    const done = result && result !== '待测试';
+    const by = isDev ? c.dev_by : c.test_by;
+    const at = isDev ? c.dev_at : c.test_at;
+    const note = isDev ? c.dev_note : c.test_note;
+    if (!can) {
+      const kvRow = (k, v) => `<div class="k">${k}</div><div>${v || '<span class="mono">—</span>'}</div>`;
+      return `<div class="subttl">${title} ${done ? resultTag(result) : tag('t-warn', '待测试')}</div>
+        <div class="kv">
+          ${kvRow('操作人', by ? `${esc(by)} · ${fmtTime(at)}` : '')}
+          ${kvRow('说明', esc(note))}
+        </div>`;
+    }
+    return `<div class="subttl">${title} ${done ? resultTag(result) : tag('t-warn', '待测试')}
+        ${by ? `<span class="mono" style="font-weight:400"> ${esc(by)} · ${fmtTime(at)}</span>` : ''}</div>
+      <div class="f-row"><label>执行结果</label>
+        <select id="cc_${role}_result">${['通过', '不通过', '待测试'].map((o) => `<option ${o === (result || '待测试') ? 'selected' : ''}>${o}</option>`).join('')}</select></div>
+      <div class="f-row"><label>说明 / 现象备注</label><textarea id="cc_${role}_note">${esc(note || '')}</textarea></div>
+      <button class="btn btn-pri btn-sm" onclick="caseConfirmSave('${typ}','${role}')">${done ? '修改结果' : '保存结果'}</button>`;
+  };
+  return `<div class="card"><div class="card-h"><b>执行确认</b></div><div class="card-b">
+    ${sec('dev', '开发执行')}
+    <div style="border-top:1px solid var(--line);margin:14px 0"></div>
+    ${sec('test', '测试执行')}
+  </div></div>`;
+}
+// 用例吸顶面板保存（内联，不开弹窗）
+async function caseConfirmSave(typ, role) {
+  const c = PG.caseDetail;
+  try {
+    await apiPut(`/api/cases/${typ}/${c.id}/${role}-confirm`, {
+      result: document.getElementById(`cc_${role}_result`).value,
+      note: document.getElementById(`cc_${role}_note`).value,
+    });
+    pageCase(typ, c.id); // 重载（滚动位置保持）
+  } catch (err) { alert(err.message); }
+}
+
 // 转问题/关联问题弹窗：二选一（关联既有问题 / 转出新问题）
 async function openToIssue() {
   const c = PG.caseDetail;
