@@ -34,11 +34,12 @@ type Git struct {
 
 // Sync 定时同步参数。
 type Sync struct {
-	IntervalMinutes int    `json:"interval_minutes"` // 定时拉取周期（分钟），<=0 关闭
-	Concurrency     int    `json:"concurrency"`      // 多库并行拉取上限
-	ExcludePrefixes string `json:"exclude_prefixes"` // 修复 commit 识别时排除的 message 前缀（逗号分隔）
-	ExcludeAuthors  string `json:"exclude_authors"`  // 排除的作者 email（逗号分隔，如 vodscan@local 工具提交）
-	PRAutoPull      bool   `json:"pr_auto_pull"`     // 同步末尾自动拉取原库 PR（二期白名单方案）
+	IntervalMinutes   int    `json:"interval_minutes"`    // 定时拉取周期（分钟），<=0 关闭
+	Concurrency       int    `json:"concurrency"`         // 多库并行拉取上限
+	ExcludePrefixes   string `json:"exclude_prefixes"`    // 修复 commit 识别时排除的 message 前缀（逗号分隔）
+	ExcludeAuthors    string `json:"exclude_authors"`     // 排除的作者 email（逗号分隔，如 vodscan@local 工具提交）
+	PRAutoPull        bool   `json:"pr_auto_pull"`        // 同步末尾自动拉取原库 PR（二期白名单方案）
+	PRAuthorWhitelist string `json:"pr_author_whitelist"` // PR 作者白名单（GitCode login，逗号分隔；空=不过滤）。非白名单作者的自动 PR 不收且清理；人工录入不受限
 }
 
 // PrecheckBackend 一个预审后端（CLI 调用方式；按序降级或轮换分路由）。

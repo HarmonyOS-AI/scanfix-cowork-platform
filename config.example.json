@@ -49,7 +49,8 @@
     "concurrency": 2,
     "exclude_prefixes": "chore(vodscan):,chore: 提交扫描 HAP 产物,chore: add .ohos-scan,chore: upload HAP outputs,chore: prepare br_,feat: add bug_demo(whitebox)",
     "exclude_authors": "vodscan@local",
-    "pr_auto_pull": true
+    "pr_auto_pull": true,
+    "pr_author_whitelist": ""
   },
   "opencode": {
     "bin": "opencode",

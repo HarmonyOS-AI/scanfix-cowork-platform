@@ -255,6 +255,7 @@ CREATE TABLE IF NOT EXISTS upstream_prs (
   library_id            TEXT NOT NULL REFERENCES libraries(id),
   fix_group_id          TEXT REFERENCES fix_groups(id),
   pr_url                TEXT NOT NULL,
+  pr_author             TEXT,                    -- PR 作者（GitCode login；白名单过滤用）
   pr_title              TEXT,
   target_branch         TEXT,
   status                TEXT CHECK (status IN ('评审中','已合入','被拒','已关闭')),

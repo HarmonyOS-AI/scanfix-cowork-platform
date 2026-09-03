@@ -40,6 +40,9 @@ type pullRequest struct {
 	Head struct {
 		Label string `json:"label"`
 	} `json:"head"`
+	User struct {
+		Login string `json:"login"`
+	} `json:"user"`
 	CreatedAt time.Time `json:"created_at"`
 }
 
@@ -99,9 +102,16 @@ func mapStatus(state string) string {
 }
 
 // SyncAll 对全部库执行 PR 白名单拉取（同步流程末尾调用）。返回 (新增, 更新, 跳过)。
-func SyncAll(ctx context.Context, st *store.Store, token string) (int, int, int, error) {
+// authorWhitelist 为空不过滤；非白名单作者的自动 PR 不收，且清理存量自动 PR（人工录入不动）。
+func SyncAll(ctx context.Context, st *store.Store, token, authorWhitelist string) (int, int, int, error) {
 	if token == "" {
 		return 0, 0, 0, nil
+	}
+	wl := map[string]bool{}
+	for _, a := range strings.Split(authorWhitelist, ",") {
+		if a = strings.ToLower(strings.TrimSpace(a)); a != "" {
+			wl[a] = true
+		}
 	}
 	c := New(token)
 	libs, err := st.ListLibraries(ctx)
@@ -113,17 +123,22 @@ func SyncAll(ctx context.Context, st *store.Store, token string) (int, int, int,
 		if !strings.Contains(lib.UpstreamRepoURL, "gitcode.com") {
 			continue
 		}
-		a, u, s, err := syncLibrary(ctx, c, st, lib)
+		a, u, s, err := syncLibrary(ctx, c, st, lib, wl)
 		if err != nil {
 			slog.Error("PR 拉取失败", "library", lib.Name, "err", err.Error())
 			continue
 		}
 		added, updated, skipped = added+a, updated+u, skipped+s
 	}
+	if len(wl) > 0 {
+		if n, err := st.CleanupAutoPRsNotInWhitelist(ctx, wl); err == nil && n > 0 {
+			slog.Info("清理非白名单自动 PR", "count", n)
+		}
+	}
 	return added, updated, skipped, nil
 }
 
-func syncLibrary(ctx context.Context, c *Client, st *store.Store, lib store.Library) (int, int, int, error) {
+func syncLibrary(ctx context.Context, c *Client, st *store.Store, lib store.Library, wl map[string]bool) (int, int, int, error) {
 	owner, repo, err := repoCoords(lib.UpstreamRepoURL)
 	if err != nil {
 		return 0, 0, 0, err
@@ -181,13 +196,19 @@ func syncLibrary(ctx context.Context, c *Client, st *store.Store, lib store.Libr
 			skipped++
 			continue
 		}
+		// 作者白名单（设计：只跟踪我方开发的 PR；人工录入不受限）
+		author := strings.ToLower(pr.User.Login)
+		if len(wl) > 0 && !wl[author] {
+			skipped++
+			continue
+		}
 		// 降噪：已关闭（合入/被拒）的历史 PR 不跟踪——只收 open 或库登记后创建的。
 		if pr.State != "open" && pr.CreatedAt.Unix() < libEpoch {
 			skipped++
 			continue
 		}
 		groupID := matchGroup(pr.Title, groups)
-		a, u, err := st.UpsertPRAuto(ctx, lib.ID, pr.HTMLURL, pr.Title, base, mapStatus(pr.State), groupID)
+		a, u, err := st.UpsertPRAuto(ctx, lib.ID, pr.HTMLURL, pr.Title, pr.User.Login, base, mapStatus(pr.State), groupID)
 		if err != nil {
 			return added, updated, skipped, err
 		}

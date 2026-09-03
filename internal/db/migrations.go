@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -35,6 +36,20 @@ var migrations = []migration{
 		// 存量库如有历史结构，后续按需追加真正的整形迁移。
 		ID: "0001_baseline",
 		Up: func(ctx context.Context, d *sql.DB) error { return nil },
+	},
+	{
+		// upstream_prs 增加 pr_author 列（PR 作者白名单过滤用）。
+		ID: "0002_pr_author",
+		Up: func(ctx context.Context, d *sql.DB) error {
+			if _, err := d.ExecContext(ctx, `ALTER TABLE upstream_prs ADD COLUMN pr_author TEXT`); err != nil {
+				// 幂等：已存在该列则忽略
+				if strings.Contains(err.Error(), "duplicate column name") {
+					return nil
+				}
+				return err
+			}
+			return nil
+		},
 	},
 }
 

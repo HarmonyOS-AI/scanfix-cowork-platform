@@ -342,8 +342,8 @@ async function pageBatch(batchId) {
           <a class="btn btn-sm" href="/api/export/blackbox.xlsx?batch_id=${b.id}">导出黑盒</a>
         </div>
         <div class="kv" style="grid-template-columns:130px 1fr 130px 1fr">
-          <div class="k">私仓（备份 B）</div><div class="mono">${esc(lib.private_repo_url)}</div>
-          <div class="k">原仓（A）</div><div class="mono">${esc(lib.upstream_repo_url)}</div>
+          <div class="k">扫描仓（私仓）</div><div class="mono">${esc(lib.private_repo_url)}</div>
+          <div class="k">目标仓</div><div class="mono">${esc(lib.upstream_repo_url)}</div>
           <div class="k">开发 / 测试</div><div>${esc(lib.dev_owner || '—')} / ${esc(lib.test_owner || '—')}</div>
           <div class="k">基线 / 同步状态</div><div class="mono">${sha8(b.baseline_sha)} · ${{ok:'正常',failed:'失败',syncing:'同步中',pending:'待同步'}[b.sync_status] || esc(b.sync_status || '待同步')}</div>
         </div>
@@ -387,7 +387,7 @@ function wbTabHTML() {
     }
     return true;
   }).map((x) => `<tr>
-    <td class="mono link" onclick="go('#/issue/${x.id}')">${esc(x.finding_key)}</td>
+    <td class="mono link" style="white-space:nowrap" onclick="go('#/issue/${x.id}')">${esc(x.finding_key)}</td>
     <td><b>${esc(x.title)}</b>${x.needs_review ? ' ' + tag('t-warn', '需复核') : ''}
       ${x.checklist_category ? `<div style="font-size:12px;color:var(--sub)">${esc(x.checklist_category)}</div>` : ''}
       ${x.family_title ? `<div style="font-size:12px;color:var(--purple)">${esc(x.family_title)}</div>` : ''}</td>
@@ -410,7 +410,7 @@ function wbTabHTML() {
     </div>
     <div class="card"><div class="card-b" style="padding:0">
     <table>
-      <tr><th>编号</th><th>标题</th><th>类型</th><th>等级</th><th>位置</th><th>开发确认</th><th>测试确认</th><th>综合状态</th></tr>
+      <tr><th style="white-space:nowrap">编号</th><th>标题</th><th>类型</th><th>等级</th><th>位置</th><th style="white-space:nowrap">开发确认</th><th style="white-space:nowrap">测试确认</th><th>综合状态</th></tr>
       ${rows || emptyRow(8)}
     </table>
     </div></div>`;
@@ -799,7 +799,7 @@ function issueFixHTML(x) {
     ...(x.cases || []).map((c) => linkRow('用例', c.case_key, c.title, resultTag(c.dev_result), resultTag(c.test_result),
       `#/case/${c.case_key.startsWith('GB-') ? 'graybox' : 'blackbox'}/${c.id}`)),
     ...(x.suite_cases || []).map((c) => linkRow('验证测试集', c.case_key, c.title, resultTag(c.dev_result), resultTag(c.test_result), '')),
-    ...(x.prs || []).map((p) => `<tr><td>原库 PR</td><td class="mono">${safeUrl(p.pr_url) ? `<a href="${esc(p.pr_url)}" target="_blank" rel="noopener noreferrer">${esc(p.pr_title || p.pr_url)}</a>` : esc(p.pr_title || p.pr_url)}</td>
+    ...(x.prs || []).map((p) => `<tr><td>目标库 PR</td><td class="mono">${safeUrl(p.pr_url) ? `<a href="${esc(p.pr_url)}" target="_blank" rel="noopener noreferrer">${esc(p.pr_title || p.pr_url)}</a>` : esc(p.pr_title || p.pr_url)}</td>
       <td colspan="2">${prStatusTag(p.status)} · 原库测试 ${upstreamResultTag(p.upstream_test_result)}</td></tr>`),
   ].join('');
   return `
@@ -928,9 +928,12 @@ async function pageFixGroups() {
   setNav('fixgroups'); setCrumb('修复组');
   renderIntoS(_s, '<div class="empty">加载中…</div>');
   try {
-    const groups = await api('/api/fix-groups');
+    const [groups, libs] = await Promise.all([api('/api/fix-groups'), api('/api/libraries')]);
     PG.fixGroups = groups;
-    const list = groups.filter((g) => !PG.fgStatusFilter || g.status === PG.fgStatusFilter);
+    const list = groups.filter((g) =>
+      (!PG.fgStatusFilter || g.status === PG.fgStatusFilter) &&
+      (!PG.fgLibFilter || g.library_id === PG.fgLibFilter) &&
+      (!PG.fgQ || g.title.toLowerCase().includes(PG.fgQ.toLowerCase())));
     const rows = list.map((g) => `<tr>
       <td><b>${esc(g.title)}</b><div class="mono" style="font-size:11px">${esc(g.id.slice(0, 8))}</div></td>
       <td>${esc(g.library_name)}</td>
@@ -942,13 +945,20 @@ async function pageFixGroups() {
     </tr>`).join('');
     renderIntoS(_s, `
       <div class="hint">跨版本分支（0.72 / 0.77 / 0.82）的修复 commit 已自动聚合为组：同作者 + 72h 内 + 标题/文件相似。组级一次确认，组内各分支 commit 继承关联。</div>
+      <div class="filter-bar">
+        <select onchange="PG.fgLibFilter=this.value;pageFixGroups()">
+          <option value="">库：全部</option>
+          ${libs.map((l) => `<option value="${l.id}" ${l.id === PG.fgLibFilter ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}
+        </select>
+        <select onchange="PG.fgStatusFilter=this.value;pageFixGroups()">
+          <option value="">状态：全部</option>
+          ${['待确认', '修复中', '修复完成'].map((s) => `<option ${s === PG.fgStatusFilter ? 'selected' : ''}>${s}</option>`).join('')}
+        </select>
+        <input type="text" placeholder="搜索标题" style="width:220px" value="${esc(PG.fgQ || '')}"
+          oninput="PG.fgQ=this.value;pageFixGroups();const n=this;n.focus();n.setSelectionRange(n.value.length,n.value.length)">
+      </div>
       <div class="card">
-        <div class="card-h"><b>修复组</b><div class="spacer"></div>
-          <select style="width:auto" onchange="PG.fgStatusFilter=this.value;pageFixGroups()">
-            <option value="">状态：全部</option>
-            ${['待确认', '修复中', '修复完成'].map((s) => `<option ${s === PG.fgStatusFilter ? 'selected' : ''}>${s}</option>`).join('')}
-          </select>
-        </div>
+        <div class="card-h"><b>修复组 <span class="mono" style="font-weight:400">${list.length} 组</span></b></div>
         <div class="card-b" style="padding:0">
         <table>
           <tr><th>修复组</th><th>库</th><th>覆盖批次</th><th>commit</th><th>AI 预审</th><th>修复状态</th><th></th></tr>
@@ -1239,16 +1249,22 @@ async function pageTestSuites() {
   } catch (err) { pageError(err); }
 }
 
-// ==================== 9. 原库 PR #/prs ====================
+// ==================== 9. 目标库 PR #/prs ====================
 async function pagePRs() {
   const _s = PG._seq;
-  setNav('prs'); setCrumb('原库 PR');
+  setNav('prs'); setCrumb('目标库 PR');
   renderIntoS(_s, '<div class="empty">加载中…</div>');
   try {
-    const prs = await api('/api/upstream-prs');
+    const [prs, libs] = await Promise.all([api('/api/upstream-prs'), api('/api/libraries')]);
     PG.prs = prs;
-    const rows = prs.map((p) => `<tr>
+    const filtered = prs.filter((p) =>
+      (!PG.prLib || p.library_id === PG.prLib) &&
+      (!PG.prStatus || p.status === PG.prStatus) &&
+      (!PG.prResult || (p.upstream_test_result || '待定') === PG.prResult) &&
+      (!PG.prQ || (p.pr_title + p.pr_url + (p.pr_author || '')).toLowerCase().includes(PG.prQ.toLowerCase())));
+    const rows = filtered.map((p) => `<tr>
       <td><b>${esc(p.pr_title || p.pr_url)}</b><div class="mono">${safeUrl(p.pr_url) ? `<a href="${esc(p.pr_url)}" target="_blank" rel="noopener noreferrer">${esc(p.pr_url.replace(/^https?:\/\//, ''))}</a>` : esc(p.pr_url)}</div></td>
+      <td>${esc(p.pr_author || '—')}</td>
       <td>${esc(p.library_name)}<div class="mono">${esc(p.target_branch || '')}</div></td>
       <td class="mono">${p.fix_group_id
         ? `<span class="link" onclick="go('#/fixgroup/${p.fix_group_id}')">${esc(p.fix_group_title || p.fix_group_id.slice(0, 8))}</span>` : '—'}</td>
@@ -1257,14 +1273,30 @@ async function pagePRs() {
       <td><button class="btn btn-sm" onclick="openPRUpdate('${p.id}')">更新</button></td>
     </tr>`).join('');
     renderIntoS(_s, `
+      <div class="filter-bar">
+        <select onchange="PG.prLib=this.value;pagePRs()">
+          <option value="">库：全部</option>
+          ${libs.map((l) => `<option value="${l.id}" ${l.id === PG.prLib ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}
+        </select>
+        <select onchange="PG.prStatus=this.value;pagePRs()">
+          <option value="">状态：全部</option>
+          ${['评审中', '已合入', '被拒', '已关闭'].map((x) => `<option ${x === PG.prStatus ? 'selected' : ''}>${x}</option>`).join('')}
+        </select>
+        <select onchange="PG.prResult=this.value;pagePRs()">
+          <option value="">原库测试：全部</option>
+          ${['待定', '通过', '不通过', '无结果'].map((x) => `<option ${x === PG.prResult ? 'selected' : ''}>${x}</option>`).join('')}
+        </select>
+        <input type="text" placeholder="搜索标题 / 链接 / 作者" style="width:220px" value="${esc(PG.prQ || '')}"
+          oninput="PG.prQ=this.value;pagePRs();const n=this;n.focus();n.setSelectionRange(n.value.length,n.value.length)">
+      </div>
       <div class="card">
-        <div class="card-h"><b>原库 PR（人工录入）</b><div class="spacer"></div>
+        <div class="card-h"><b>目标库 PR（人工录入 + 白名单自动拉取）<span class="mono" style="font-weight:400"> ${filtered.length} 条</span></b><div class="spacer"></div>
           ${canDev() ? '<button class="btn btn-sm btn-pri" onclick="openAddPR()">+ 录入 PR</button>' : ''}
         </div>
         <div class="card-b" style="padding:0">
         <table>
-          <tr><th>PR</th><th>库 / 目标分支</th><th>关联修复组</th><th>状态</th><th>原库测试结果</th><th></th></tr>
-          ${rows || emptyRow(6)}
+          <tr><th>PR</th><th>作者</th><th>库 / 目标分支</th><th>关联修复组</th><th>状态</th><th>原库测试结果</th><th></th></tr>
+          ${rows || emptyRow(7)}
         </table>
         <div style="padding:8px 12px;font-size:12px;color:var(--sub)">状态改为「被拒」或原库测试「不通过」时，关联修复组自动重开为修复中。</div>
         </div>
@@ -1274,7 +1306,7 @@ async function pagePRs() {
 async function openAddPR() {
   const libs = await api('/api/libraries');
   openModal(`
-    <div class="modal-h"><b>录入原库 PR</b><div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
+    <div class="modal-h"><b>录入目标库 PR</b><div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
     <div class="modal-b">
       <div class="f-row"><label><b>*</b> PR 链接</label><input type="text" id="pr_url" placeholder="https://gitcode.com/EXAMPLE-RN/.../pulls/24"></div>
       <div class="f-row"><label>PR 标题</label><input type="text" id="pr_title"></div>

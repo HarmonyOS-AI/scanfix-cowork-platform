@@ -16,6 +16,7 @@ type UpstreamPR struct {
 	FixGroupID         string `json:"fix_group_id"`
 	FixGroupTitle      string `json:"fix_group_title"`
 	PRURL              string `json:"pr_url"`
+	PRAuthor           string `json:"pr_author"`
 	PRTitle            string `json:"pr_title"`
 	TargetBranch       string `json:"target_branch"`
 	Status             string `json:"status"`
@@ -48,14 +49,14 @@ func validUpstreamResult(s string) bool {
 }
 
 const prCols = `p.id,p.library_id,COALESCE(lib.name,''),COALESCE(p.fix_group_id,''),COALESCE(g.title,''),
-	p.pr_url,COALESCE(p.pr_title,''),COALESCE(p.target_branch,''),COALESCE(p.status,'评审中'),
+	p.pr_url,COALESCE(p.pr_author,''),COALESCE(p.pr_title,''),COALESCE(p.target_branch,''),COALESCE(p.status,'评审中'),
 	COALESCE(p.submitted_by,''),COALESCE(p.submitted_at,0),COALESCE(p.updated_by,''),
 	COALESCE(p.upstream_test_result,''),COALESCE(p.upstream_test_note,''),COALESCE(p.upstream_test_at,0),p.created_at`
 
 func scanPR(sc interface{ Scan(...any) error }) (*UpstreamPR, error) {
 	var p UpstreamPR
 	if err := sc.Scan(&p.ID, &p.LibraryID, &p.LibraryName, &p.FixGroupID, &p.FixGroupTitle,
-		&p.PRURL, &p.PRTitle, &p.TargetBranch, &p.Status,
+		&p.PRURL, &p.PRAuthor, &p.PRTitle, &p.TargetBranch, &p.Status,
 		&p.SubmittedBy, &p.SubmittedAt, &p.UpdatedBy,
 		&p.UpstreamTestResult, &p.UpstreamTestNote, &p.UpstreamTestAt, &p.CreatedAt); err != nil {
 		return nil, err
@@ -147,9 +148,9 @@ func (s *Store) CreatePR(ctx context.Context, in PRInput, by string) (*UpstreamP
 		status = *in.Status
 	}
 	if _, err := s.DB.ExecContext(ctx, `
-		INSERT INTO upstream_prs(id,library_id,fix_group_id,pr_url,pr_title,target_branch,status,submitted_by,submitted_at,updated_by)
-		VALUES(?,?,?,?,?,?,?,?,strftime('%s','now'),?)`,
-		id, *in.LibraryID, nz(deref(in.FixGroupID)), *in.PRURL, nz(deref(in.PRTitle)),
+		INSERT INTO upstream_prs(id,library_id,fix_group_id,pr_url,pr_author,pr_title,target_branch,status,submitted_by,submitted_at,updated_by)
+		VALUES(?,?,?,?,?,?,?,?,?,strftime('%s','now'),?)`,
+		id, *in.LibraryID, nz(deref(in.FixGroupID)), *in.PRURL, nz(by), nz(deref(in.PRTitle)),
 		nz(deref(in.TargetBranch)), status, nz(by), nz(by)); err != nil {
 		return nil, err
 	}
@@ -215,20 +216,20 @@ func (s *Store) UpdatePR(ctx context.Context, id string, in PRInput, by string) 
 // UpsertPRAuto PR 自动拉取的自然键 upsert（pr_url 唯一）：
 // 已存在 → 只更新标题/目标分支/状态/updated_by=auto（人工录入的关联与原库测试结果不动）；
 // 不存在 → 插入（关联修复组 groupID 可空）。返回 (新增, 更新)。
-func (s *Store) UpsertPRAuto(ctx context.Context, libraryID, prURL, title, base, status, groupID string) (int, int, error) {
-	var id, curTitle, curBase, curStatus, curGroup string
+func (s *Store) UpsertPRAuto(ctx context.Context, libraryID, prURL, title, author, base, status, groupID string) (int, int, error) {
+	var id, curTitle, curBase, curStatus, curGroup, curAuthor string
 	err := s.DB.QueryRowContext(ctx, `
-		SELECT id,COALESCE(pr_title,''),COALESCE(target_branch,''),COALESCE(status,''),COALESCE(fix_group_id,'')
+		SELECT id,COALESCE(pr_title,''),COALESCE(target_branch,''),COALESCE(status,''),COALESCE(fix_group_id,''),COALESCE(pr_author,'')
 		FROM upstream_prs WHERE library_id=? AND pr_url=? AND deleted_at IS NULL`, libraryID, prURL).
-		Scan(&id, &curTitle, &curBase, &curStatus, &curGroup)
+		Scan(&id, &curTitle, &curBase, &curStatus, &curGroup, &curAuthor)
 	if err != nil && err != sql.ErrNoRows {
 		return 0, 0, err
 	}
 	if err == sql.ErrNoRows {
 		if _, err := s.DB.ExecContext(ctx, `
-			INSERT INTO upstream_prs(id,library_id,fix_group_id,pr_url,pr_title,target_branch,status,submitted_by,submitted_at,updated_by)
-			VALUES(?,?,?,?,?,?,?,'auto',strftime('%s','now'),'auto')`,
-			newID(), libraryID, nz(groupID), prURL, nz(title), nz(base), status); err != nil {
+			INSERT INTO upstream_prs(id,library_id,fix_group_id,pr_url,pr_author,pr_title,target_branch,status,submitted_by,submitted_at,updated_by)
+			VALUES(?,?,?,?,?,?,?,?,'auto',strftime('%s','now'),'auto')`,
+			newID(), libraryID, nz(groupID), prURL, nz(author), nz(title), nz(base), status); err != nil {
 			return 0, 0, err
 		}
 		return 1, 0, nil
@@ -238,13 +239,44 @@ func (s *Store) UpsertPRAuto(ctx context.Context, libraryID, prURL, title, base,
 	if newGroup == "" {
 		newGroup = groupID
 	}
-	if curTitle == title && curBase == base && curStatus == status && curGroup == newGroup {
+	if curTitle == title && curBase == base && curStatus == status && curGroup == newGroup && curAuthor == author {
 		return 0, 0, nil
 	}
 	if _, err := s.DB.ExecContext(ctx, `
-		UPDATE upstream_prs SET pr_title=?,target_branch=?,status=?,fix_group_id=?,updated_by='auto' WHERE id=?`,
-		nz(title), nz(base), status, nz(newGroup), id); err != nil {
+		UPDATE upstream_prs SET pr_title=?,target_branch=?,status=?,fix_group_id=?,pr_author=?,updated_by='auto' WHERE id=?`,
+		nz(title), nz(base), status, nz(newGroup), nz(author), id); err != nil {
 		return 0, 0, err
 	}
 	return 0, 1, nil
+}
+
+// CleanupAutoPRsNotInWhitelist 软删「自动创建且作者不在白名单」的 PR（人工录入行不动）。
+func (s *Store) CleanupAutoPRsNotInWhitelist(ctx context.Context, wl map[string]bool) (int64, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT id, COALESCE(pr_author,'') FROM upstream_prs
+		WHERE submitted_by='auto' AND deleted_at IS NULL`)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	ids := []string{}
+	for rows.Next() {
+		var id, author string
+		if err := rows.Scan(&id, &author); err != nil {
+			return 0, err
+		}
+		if !wl[strings.ToLower(author)] {
+			ids = append(ids, id)
+		}
+	}
+	var n int64
+	for _, id := range ids {
+		res, err := s.DB.ExecContext(ctx,
+			`UPDATE upstream_prs SET deleted_at=strftime('%s','now') WHERE id=?`, id)
+		if err != nil {
+			return n, err
+		}
+		n, _ = res.RowsAffected()
+	}
+	return int64(len(ids)), nil
 }
