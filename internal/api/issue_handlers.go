@@ -38,3 +38,13 @@ func (s *Server) libraryProgress(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, p)
 }
+
+// allLibraryProgress GET /api/libraries-progress（工作台一次拉全库进度）。
+func (s *Server) allLibraryProgress(w http.ResponseWriter, r *http.Request) {
+	out, err := s.st.AllLibraryProgress(r.Context())
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, out)
+}

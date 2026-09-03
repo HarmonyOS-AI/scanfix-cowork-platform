@@ -107,6 +107,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/stats", s.auth(s.stats, false))
 	mux.HandleFunc("GET /api/stats/funnel", s.auth(s.statsFunnel, false))
 	mux.HandleFunc("GET /api/libraries/{id}/progress", s.auth(s.libraryProgress, false))
+	mux.HandleFunc("GET /api/libraries-progress", s.auth(s.allLibraryProgress, false))
 	mux.HandleFunc("GET /api/meta/filters", s.auth(s.metaFilters, false))
 
 	// 问题族（人工建族/挂族/摘族，写操作 dev/admin）

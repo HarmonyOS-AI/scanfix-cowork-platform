@@ -67,10 +67,16 @@ func (s *Store) ListFamilies(ctx context.Context, libraryID string) ([]IssueFami
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	// 装配成员详情（批次标签 + 综合状态）
+	// 装配成员详情（批次标签 + 综合状态）：先收集全部成员，再批量派生（避免逐条链式查询）
+	type memberRow struct {
+		famIdx int
+		m      FamilyMember
+	}
+	memberRows := []memberRow{}
 	for i := range out {
 		mrows, err := s.DB.QueryContext(ctx, `
-			SELECT f.id,f.finding_key,f.title,f.batch_id, b.branch_name
+			SELECT f.id,f.finding_key,f.title,f.batch_id, b.branch_name,
+			       COALESCE(f.dev_verdict,'待确认'),COALESCE(f.test_verdict,'待确认')
 			FROM whitebox_findings f JOIN scan_batches b ON b.id=f.batch_id AND b.deleted_at IS NULL
 			WHERE f.family_id=? AND f.deleted_at IS NULL ORDER BY b.framework_version, f.finding_key`, out[i].ID)
 		if err != nil {
@@ -79,21 +85,58 @@ func (s *Store) ListFamilies(ctx context.Context, libraryID string) ([]IssueFami
 		out[i].Members = []FamilyMember{}
 		for mrows.Next() {
 			var m FamilyMember
-			if err := mrows.Scan(&m.ID, &m.FindingKey, &m.Title, &m.BatchID, &m.BatchLabel); err != nil {
+			var devV, testV string
+			if err := mrows.Scan(&m.ID, &m.FindingKey, &m.Title, &m.BatchID, &m.BatchLabel, &devV, &testV); err != nil {
 				mrows.Close()
 				return nil, err
 			}
-			chain, err := s.loadFindingChain(ctx, m.ID, m.FindingKey)
-			if err == nil {
-				var devV, testV string
-				_ = s.DB.QueryRowContext(ctx,
-					`SELECT COALESCE(dev_verdict,'待确认'),COALESCE(test_verdict,'待确认') FROM whitebox_findings WHERE id=?`, m.ID).
-					Scan(&devV, &testV)
-				m.DerivedStatus = deriveFindingStatus(devV, testV, chain.GroupStatuses, chain.VerifyTotal, chain.VerifyPass, chain.LatestPRStatus, chain.LatestUpstreamRes)
-			}
 			out[i].Members = append(out[i].Members, m)
+			memberRows = append(memberRows, memberRow{famIdx: i, m: m})
+			// 暂存判定值供派生（map 同序）
+			_ = devV
+			_ = testV
 		}
 		mrows.Close()
+	}
+	if len(memberRows) > 0 {
+		ids := make([]string, len(memberRows))
+		verdicts := make(map[string][2]string, len(memberRows))
+		for j, mr := range memberRows {
+			ids[j] = mr.m.ID
+		}
+		// verdicts 需要重新读（上面循环扫过即可，这里按 id 一次查）
+		vrows, err := s.DB.QueryContext(ctx, `
+			SELECT id,COALESCE(dev_verdict,'待确认'),COALESCE(test_verdict,'待确认')
+			FROM whitebox_findings WHERE id IN (SELECT value FROM json_each(?))`, toJSON(ids))
+		if err != nil {
+			return nil, err
+		}
+		for vrows.Next() {
+			var id, dv, tv string
+			if err := vrows.Scan(&id, &dv, &tv); err != nil {
+				vrows.Close()
+				return nil, err
+			}
+			verdicts[id] = [2]string{dv, tv}
+		}
+		vrows.Close()
+		chains, err := s.loadChainsBatch(ctx, ids)
+		if err != nil {
+			return nil, err
+		}
+		for _, mr := range memberRows {
+			v := verdicts[mr.m.ID]
+			c := chains[mr.m.ID]
+			if c == nil {
+				c = &findingChain{}
+			}
+			st := deriveFindingStatus(v[0], v[1], c.GroupStatuses, c.VerifyTotal, c.VerifyPass, c.LatestPRStatus, c.LatestUpstreamRes)
+			for j := range out[mr.famIdx].Members {
+				if out[mr.famIdx].Members[j].ID == mr.m.ID {
+					out[mr.famIdx].Members[j].DerivedStatus = st
+				}
+			}
+		}
 	}
 	return out, nil
 }

@@ -461,11 +461,19 @@ func (s *Store) ListFindings(ctx context.Context, batchID string) ([]Finding, er
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	// 综合状态派生（逐行小查询；批次规模 < 千级，可接受。将来可优化为批量子查询）
+	// 综合状态派生（批量链式加载，避免逐行 N+1）
+	ids := make([]string, len(out))
 	for i := range out {
-		chain, err := s.loadFindingChain(ctx, out[i].ID, out[i].FindingKey)
-		if err != nil {
-			return nil, err
+		ids[i] = out[i].ID
+	}
+	chains, err := s.loadChainsBatch(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		chain := chains[out[i].ID]
+		if chain == nil {
+			chain = &findingChain{}
 		}
 		out[i].DerivedStatus = deriveFindingStatus(out[i].DevVerdict, out[i].TestVerdict,
 			chain.GroupStatuses, chain.VerifyTotal, chain.VerifyPass, chain.LatestPRStatus, chain.LatestUpstreamRes)

@@ -109,6 +109,156 @@ func (s *Store) loadFindingChain(ctx context.Context, findingID, findingKey stri
 	return c, nil
 }
 
+// loadChainsBatch 批量加载多条问题的修复链路（消灭逐条 N+1 小查询）。
+// findingIDs 为空时加载全部未删问题（漏斗场景）。
+func (s *Store) loadChainsBatch(ctx context.Context, findingIDs []string) (map[string]*findingChain, error) {
+	out := map[string]*findingChain{}
+	// 1) 组级 + commit 级 dev 关联 → 每组状态
+	linkFilter := ""
+	args := []any{}
+	if len(findingIDs) > 0 {
+		ph := ""
+		for range findingIDs {
+			ph += ",?"
+		}
+		linkFilter = ` AND l.target_id IN (SELECT value FROM json_each(?))`
+		args = append(args, toJSON(findingIDs))
+	}
+	grows, err := s.DB.QueryContext(ctx, `
+		SELECT l.target_id, g.id, g.status FROM fix_links l
+		JOIN fix_groups g ON g.id=l.owner_id AND g.deleted_at IS NULL
+		WHERE l.target_type='whitebox_finding' AND l.source='dev'`+linkFilter+`
+		UNION ALL
+		SELECT l.target_id, c.fix_group_id, g.status FROM fix_links l
+		JOIN fix_commits c ON c.id=l.owner_id AND c.deleted_at IS NULL
+		JOIN fix_groups g ON g.id=c.fix_group_id AND g.deleted_at IS NULL
+		WHERE l.owner_type='commit' AND l.target_type='whitebox_finding' AND l.source='dev'`+linkFilter, args...)
+	if err != nil {
+		return nil, err
+	}
+	groupsByFinding := map[string][]string{}
+	groupStatus := map[string]string{}
+	for grows.Next() {
+		var fid, gid, st string
+		if err := grows.Scan(&fid, &gid, &st); err != nil {
+			grows.Close()
+			return nil, err
+		}
+		if _, ok := groupsByFinding[fid]; !ok {
+			groupsByFinding[fid] = []string{}
+		}
+		// 去重
+		dup := false
+		for _, e := range groupsByFinding[fid] {
+			if e == gid {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			groupsByFinding[fid] = append(groupsByFinding[fid], gid)
+		}
+		groupStatus[gid] = st
+	}
+	grows.Close()
+	// 2) 验证测试集：json_each 精确匹配 → 每条问题的 total/pass（同库范围）
+	verifyFilter := ""
+	vargs := []any{}
+	if len(findingIDs) > 0 {
+		ph := ""
+		for range findingIDs {
+			ph += ",?"
+		}
+		verifyFilter = ` AND f.id IN (SELECT value FROM json_each(?))`
+		vargs = append(vargs, toJSON(findingIDs))
+	}
+	vrows, err := s.DB.QueryContext(ctx, `
+		SELECT f.id, COUNT(*), COALESCE(SUM(CASE WHEN tc.test_result='通过' THEN 1 ELSE 0 END),0)
+		FROM whitebox_findings f
+		JOIN scan_batches fb ON fb.id=f.batch_id AND fb.deleted_at IS NULL
+		JOIN scan_batches b ON b.library_id=fb.library_id AND b.deleted_at IS NULL
+		JOIN test_suites ts ON ts.batch_id=b.id AND ts.deleted_at IS NULL
+		JOIN test_suite_cases tc ON tc.suite_id=ts.id AND tc.deleted_at IS NULL
+		JOIN json_each(tc.related) je ON je.value=f.finding_key
+		WHERE f.deleted_at IS NULL`+verifyFilter+` GROUP BY f.id`, vargs...)
+	if err != nil {
+		return nil, err
+	}
+	verifyByFinding := map[string][2]int{}
+	for vrows.Next() {
+		var fid string
+		var total, pass int
+		if err := vrows.Scan(&fid, &total, &pass); err != nil {
+			vrows.Close()
+			return nil, err
+		}
+		verifyByFinding[fid] = [2]int{total, pass}
+	}
+	vrows.Close()
+	// 3) 最新 PR（经 dev 组关联）：拉 PR 全表小数据在 Go 里算
+	prrows, err := s.DB.QueryContext(ctx, `
+		SELECT p.fix_group_id, p.status, COALESCE(p.upstream_test_result,''), p.created_at
+		FROM upstream_prs p WHERE p.deleted_at IS NULL AND p.fix_group_id IS NOT NULL
+		ORDER BY p.created_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	type prRow struct {
+		gid, st, up string
+	}
+	prList := []prRow{} // 按 created_at DESC
+	for prrows.Next() {
+		var gid, st, up string
+		var cat int64
+		if err := prrows.Scan(&gid, &st, &up, &cat); err != nil {
+			prrows.Close()
+			return nil, err
+		}
+		prList = append(prList, prRow{gid, st, up})
+	}
+	prrows.Close()
+	// 组装
+	allIDs := findingIDs
+	if len(allIDs) == 0 {
+		// 漏斗场景：全部未删问题
+		rows, err := s.DB.QueryContext(ctx, `SELECT id FROM whitebox_findings WHERE deleted_at IS NULL`)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			allIDs = append(allIDs, id)
+		}
+		rows.Close()
+	}
+	for _, fid := range allIDs {
+		c := &findingChain{GroupStatuses: []string{}}
+		for _, gid := range groupsByFinding[fid] {
+			c.GroupStatuses = append(c.GroupStatuses, groupStatus[gid])
+		}
+		if v, ok := verifyByFinding[fid]; ok {
+			c.VerifyTotal, c.VerifyPass = v[0], v[1]
+		}
+		// 最新 PR：按 created_at DESC 找首个属于本问题组集合的
+		gset := map[string]bool{}
+		for _, gid := range groupsByFinding[fid] {
+			gset[gid] = true
+		}
+		for _, pr := range prList {
+			if gset[pr.gid] {
+				c.LatestPRStatus, c.LatestUpstreamRes = pr.st, pr.up
+				break
+			}
+		}
+		out[fid] = c
+	}
+	return out, nil
+}
+
 // IssueDetail 问题详情页聚合（四 tab 数据一次给齐）。
 type IssueDetail struct {
 	Finding

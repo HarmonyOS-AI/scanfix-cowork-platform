@@ -219,14 +219,13 @@ async function pageDash() {
   try {
     const [stats, libs] = await Promise.all([api('/api/stats'), api('/api/libraries')]);
     // 每库并发拉进度 + 批次列表（「进入批次」需要批次 id）
-    const extras = await Promise.all(libs.map(async (l) => {
-      const [prog, batches] = await Promise.all([
-        api(`/api/libraries/${l.id}/progress`),
-        api(`/api/libraries/${l.id}/batches`),
-      ]);
-      return { id: l.id, prog, batches };
-    }));
-    const exMap = Object.fromEntries(extras.map((e) => [e.id, e]));
+    // 一次拉全库进度（消灭每库两请求的 N+1）
+    const [progAll, batchArr] = await Promise.all([
+      api('/api/libraries-progress'),
+      Promise.all(libs.map((l) => api(`/api/libraries/${l.id}/batches`))),
+    ]);
+    const batchesMap = Object.fromEntries(libs.map((l, i) => [l.id, batchArr[i]]));
+    const exMap = Object.fromEntries(libs.map((l) => [l.id, { prog: progAll[l.id] || {}, batches: batchesMap[l.id] || [] }]));
     PG.libs = libs; PG.prog = exMap;
     // 待确认口径按角色：dev 看开发列、test 看测试列、admin 并列展示
     const pend = me.role === 'test' ? stats.findings - stats.findings_test_done : stats.findings - stats.findings_dev_done;

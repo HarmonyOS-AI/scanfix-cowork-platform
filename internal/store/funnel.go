@@ -84,6 +84,11 @@ func (s *Store) StatsFunnel(ctx context.Context) (*FunnelStats, error) {
 	}
 	rows.Close()
 
+	// 批量链式加载（消灭逐条 N+1；funnel 在慢盘上 1.1s → 目标 <100ms）
+	chains, err := s.loadChainsBatch(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
 	// 每条问题派生综合状态，累计漏斗 + 矩阵
 	type matAgg struct {
 		found, valid, fixDone, verified, prSub, merged, upPassed int
@@ -91,9 +96,9 @@ func (s *Store) StatsFunnel(ctx context.Context) (*FunnelStats, error) {
 	mat := map[string]*matAgg{} // key batchID
 	statusByFinding := map[string]string{}
 	for _, f := range all {
-		chain, err := s.loadFindingChain(ctx, f.id, f.key)
-		if err != nil {
-			return nil, err
+		chain := chains[f.id]
+		if chain == nil {
+			chain = &findingChain{}
 		}
 		st := deriveFindingStatus(f.dev, f.test, chain.GroupStatuses, chain.VerifyTotal, chain.VerifyPass, chain.LatestPRStatus, chain.LatestUpstreamRes)
 		statusByFinding[f.id] = st
@@ -301,4 +306,114 @@ func (s *Store) LibraryProgress(ctx context.Context, libraryID string) (*Library
 		}
 	}
 	return p, rows.Err()
+}
+
+// AllLibraryProgress 全库进度一次算齐（工作台用，消灭每库一个请求的 N+1）。
+func (s *Store) AllLibraryProgress(ctx context.Context) (map[string]*LibraryProgress, error) {
+	out := map[string]*LibraryProgress{}
+	rows, err := s.DB.QueryContext(ctx, `SELECT id FROM libraries WHERE deleted_at IS NULL`)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		out[id] = &LibraryProgress{BatchLabels: []string{}}
+	}
+	rows.Close()
+	// 白盒问题：总数 + 任一方已确认
+	q := func(sql string, apply func(libID string, n int)) error {
+		r, err := s.DB.QueryContext(ctx, sql)
+		if err != nil {
+			return err
+		}
+		defer r.Close()
+		for r.Next() {
+			var id string
+			var n int
+			if err := r.Scan(&id, &n); err != nil {
+				return err
+			}
+			if _, ok := out[id]; ok {
+				apply(id, n)
+			}
+		}
+		return r.Err()
+	}
+	if err := q(`SELECT b.library_id, COUNT(*) FROM whitebox_findings f
+		JOIN scan_batches b ON b.id=f.batch_id AND b.deleted_at IS NULL
+		WHERE f.deleted_at IS NULL GROUP BY b.library_id`,
+		func(id string, n int) { out[id].FindingsTotal = n }); err != nil {
+		return nil, err
+	}
+	if err := q(`SELECT b.library_id, COUNT(*) FROM whitebox_findings f
+		JOIN scan_batches b ON b.id=f.batch_id AND b.deleted_at IS NULL
+		WHERE f.deleted_at IS NULL AND (f.dev_confirmed_at IS NOT NULL OR f.test_confirmed_at IS NOT NULL)
+		GROUP BY b.library_id`, func(id string, n int) { out[id].FindingsConfirmed = n }); err != nil {
+		return nil, err
+	}
+	// 用例三表：总数 / 开发通过 / 测试通过
+	for _, t := range []string{"whitebox_demos", "blackbox_cases", "graybox_cases"} {
+		if err := q(`SELECT b.library_id, COUNT(*) FROM `+t+` x
+			JOIN scan_batches b ON b.id=x.batch_id AND b.deleted_at IS NULL
+			WHERE x.deleted_at IS NULL GROUP BY b.library_id`,
+			func(id string, n int) { out[id].CaseTotal += n }); err != nil {
+			return nil, err
+		}
+		if err := q(`SELECT b.library_id, COUNT(*) FROM `+t+` x
+			JOIN scan_batches b ON b.id=x.batch_id AND b.deleted_at IS NULL
+			WHERE x.deleted_at IS NULL AND x.dev_result='通过' GROUP BY b.library_id`,
+			func(id string, n int) { out[id].CaseDevPass += n }); err != nil {
+			return nil, err
+		}
+		if err := q(`SELECT b.library_id, COUNT(*) FROM `+t+` x
+			JOIN scan_batches b ON b.id=x.batch_id AND b.deleted_at IS NULL
+			WHERE x.deleted_at IS NULL AND x.test_result='通过' GROUP BY b.library_id`,
+			func(id string, n int) { out[id].CaseTestPass += n }); err != nil {
+			return nil, err
+		}
+	}
+	if err := q(`SELECT library_id, COUNT(*) FROM fix_groups WHERE deleted_at IS NULL AND status='待确认' GROUP BY library_id`,
+		func(id string, n int) { out[id].PendingGroups = n }); err != nil {
+		return nil, err
+	}
+	// 每库最新 PR 状态
+	prows, err := s.DB.QueryContext(ctx, `
+		SELECT library_id, COALESCE(status,'') FROM upstream_prs WHERE deleted_at IS NULL
+		ORDER BY created_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	for prows.Next() {
+		var id, st string
+		if err := prows.Scan(&id, &st); err != nil {
+			prows.Close()
+			return nil, err
+		}
+		if p, ok := out[id]; ok && p.LatestPRStatus == "" {
+			p.LatestPRStatus = st
+		}
+	}
+	prows.Close()
+	// 每库批次分支标签
+	brows, err := s.DB.QueryContext(ctx, `
+		SELECT library_id, branch_name FROM scan_batches WHERE deleted_at IS NULL ORDER BY library_id, created_at`)
+	if err != nil {
+		return nil, err
+	}
+	for brows.Next() {
+		var id, br string
+		if err := brows.Scan(&id, &br); err != nil {
+			brows.Close()
+			return nil, err
+		}
+		if p, ok := out[id]; ok && br != "" {
+			p.BatchLabels = append(p.BatchLabels, br)
+		}
+	}
+	brows.Close()
+	return out, nil
 }
