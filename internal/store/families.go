@@ -10,18 +10,29 @@ import (
 	"fmt"
 )
 
+// FamilyMember 族内一条成员问题（族视图展示用）。
+type FamilyMember struct {
+	ID            string `json:"id"`
+	FindingKey    string `json:"finding_key"`
+	Title         string `json:"title"`
+	BatchID       string `json:"batch_id"`
+	BatchLabel    string `json:"batch_label"`
+	DerivedStatus string `json:"derived_status"`
+}
+
 // IssueFamily 一个问题族（含成员问题数与成员 key 列表，供展示）。
 type IssueFamily struct {
-	ID             string   `json:"id"`
-	LibraryID      string   `json:"library_id"`
-	Title          string   `json:"title"`
-	IsCrossVersion bool     `json:"is_cross_version"`
-	CrossVersions  []string `json:"cross_versions"`
-	Note           string   `json:"note"`
-	FindingCount   int      `json:"finding_count"`
-	FindingKeys    []string `json:"finding_keys"`
-	CreatedBy      string   `json:"created_by"`
-	CreatedAt      int64    `json:"created_at"`
+	ID             string         `json:"id"`
+	LibraryID      string         `json:"library_id"`
+	Title          string         `json:"title"`
+	IsCrossVersion bool           `json:"is_cross_version"`
+	CrossVersions  []string       `json:"cross_versions"`
+	Note           string         `json:"note"`
+	FindingCount   int            `json:"finding_count"`
+	FindingKeys    []string       `json:"finding_keys"`
+	Members        []FamilyMember `json:"members,omitempty"`
+	CreatedBy      string         `json:"created_by"`
+	CreatedAt      int64          `json:"created_at"`
 }
 
 // ListFamilies 库内问题族列表（按覆盖版本数降序，共性问题优先——设计 11 修复原则对齐）。
@@ -53,7 +64,39 @@ func (s *Store) ListFamilies(ctx context.Context, libraryID string) ([]IssueFami
 		fam.FindingKeys = splitNonEmpty(keys)
 		out = append(out, fam)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// 装配成员详情（批次标签 + 综合状态）
+	for i := range out {
+		mrows, err := s.DB.QueryContext(ctx, `
+			SELECT f.id,f.finding_key,f.title,f.batch_id,
+			       (COALESCE(NULLIF(b.framework_version,''),'')||'_'||COALESCE(NULLIF(b.batch_date,''),''))
+			FROM whitebox_findings f JOIN scan_batches b ON b.id=f.batch_id AND b.deleted_at IS NULL
+			WHERE f.family_id=? AND f.deleted_at IS NULL ORDER BY b.framework_version, f.finding_key`, out[i].ID)
+		if err != nil {
+			return nil, err
+		}
+		out[i].Members = []FamilyMember{}
+		for mrows.Next() {
+			var m FamilyMember
+			if err := mrows.Scan(&m.ID, &m.FindingKey, &m.Title, &m.BatchID, &m.BatchLabel); err != nil {
+				mrows.Close()
+				return nil, err
+			}
+			chain, err := s.loadFindingChain(ctx, m.ID, m.FindingKey)
+			if err == nil {
+				var devV, testV string
+				_ = s.DB.QueryRowContext(ctx,
+					`SELECT COALESCE(dev_verdict,'待确认'),COALESCE(test_verdict,'待确认') FROM whitebox_findings WHERE id=?`, m.ID).
+					Scan(&devV, &testV)
+				m.DerivedStatus = deriveFindingStatus(devV, testV, chain.GroupStatuses, chain.VerifyTotal, chain.VerifyPass, chain.LatestPRStatus, chain.LatestUpstreamRes)
+			}
+			out[i].Members = append(out[i].Members, m)
+		}
+		mrows.Close()
+	}
+	return out, nil
 }
 
 // CreateFamily 建族（dev/admin）。

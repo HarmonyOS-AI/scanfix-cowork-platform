@@ -194,6 +194,7 @@ function route() {
     case 'case': return pageCase(parts[1], parts[2]);
     case 'fixgroups': return pageFixGroups();
     case 'fixgroup': return pageFixGroup(parts[1]);
+    case 'families': return pageFamilies();
     case 'testsuites': return pageTestSuites();
     case 'prs': return pagePRs();
     case 'stats': return pageStats();
@@ -1194,6 +1195,56 @@ async function reopenGroup(id) {
   try {
     await apiPut(`/api/fix-groups/${id}`, { action: 'reopen' });
     route();
+  } catch (err) { alert(err.message); }
+}
+
+// ==================== 7.5 问题族 #/families ====================
+// 族视图：跨版本共性优先（后端已按 is_cross_version DESC 排序），成员可跳问题详情。
+async function pageFamilies() {
+  const _s = PG._seq;
+  setNav('families'); setCrumb('问题族');
+  renderIntoS(_s, '<div class="empty">加载中…</div>');
+  try {
+    const libs = await api('/api/libraries');
+    PG.famLib = PG.famLib || (libs[0] && libs[0].id);
+    const fams = PG.famLib ? await api(`/api/libraries/${PG.famLib}/families`) : [];
+    const cards = fams.map((f) => `
+      <div class="card">
+        <div class="card-h"><b>${esc(f.title)}</b>
+          ${f.is_cross_version ? tag('t-purple', '跨版本共性 ' + (f.cross_versions || []).join('/')) : tag('t-gray', '单版本')}
+          <span class="mono">${f.finding_count} 条</span>
+          ${f.note ? `<span class="mono" style="font-weight:400">${esc(f.note)}</span>` : ''}
+          <div class="spacer"></div>
+          ${canDev() ? `<button class="btn btn-sm" onclick="delFamily('${f.id}','${esc(f.title)}')">删族</button>` : ''}
+        </div>
+        <div class="card-b" style="padding:0">
+        <table>
+          <tr><th>编号</th><th>标题</th><th>批次</th><th>综合状态</th></tr>
+          ${(f.members || []).map((m) => `<tr>
+            <td class="mono link" style="white-space:nowrap" onclick="go('#/issue/${m.id}')">${esc(m.finding_key)}</td>
+            <td>${esc(m.title)}</td>
+            <td class="mono">${esc(m.batch_label)}</td>
+            <td>${statusTag(m.derived_status)}</td>
+          </tr>`).join('') || emptyRow(4)}
+        </table>
+        </div>
+      </div>`).join('');
+    renderIntoS(_s, `
+      <div class="hint blue">同一问题跨批次/跨版本再现归为一族，族内确认状态独立、共性上下文共享。<b>跨版本共性族优先修复</b>（按覆盖版本数排序）。成员确认在各批次内独立进行。</div>
+      <div class="filter-bar">
+        <select onchange="PG.famLib=this.value;pageFamilies()">
+          ${libs.map((l) => `<option value="${l.id}" ${l.id === PG.famLib ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}
+        </select>
+        <span class="mono">${fams.length} 个族</span>
+      </div>
+      ${cards || '<div class="card"><div class="empty">该库暂无问题族（可在问题详情页「挂入问题族」创建，或等规则自动归族）</div></div>'}`);
+  } catch (err) { pageError(err); }
+}
+async function delFamily(id, title) {
+  if (!confirm(`删除问题族「${title}」？族内问题会自动摘除（问题本身不删）。`)) return;
+  try {
+    await apiDel(`/api/families/${id}`);
+    pageFamilies();
   } catch (err) { alert(err.message); }
 }
 
