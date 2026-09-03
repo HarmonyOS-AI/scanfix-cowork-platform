@@ -327,6 +327,7 @@ async function pageBatch(batchId) {
     PG.batch = b; PG.lib = lib;
     PG.findings = findings; PG.findingsBatch = batchId;
     PG.demos = demos; PG.bbs = bbs; PG.gbs = gbs;
+    PG.caseListBatch = batchId;
     PG.batchTab = PG.batchTab || 'wb';
     setCrumb(`${esc(lib.name)} · 批次 ${esc(b.branch_name)}`);
     renderIntoS(_s, `
@@ -805,6 +806,22 @@ async function pageCase(typ, id) {
   try {
     const c = await api(`/api/cases/${typ}/${id}`);
     PG.caseDetail = c; PG.caseType = typ;
+    // 上一条/下一条：同类型同批次用例列表内导航（缓存批次变了自动重取）
+    const typeCache = { demo: 'demos', blackbox: 'bbs', graybox: 'gbs' }[typ];
+    if (PG.caseListBatch !== c.batch_id || PG.caseListType !== typ || !PG.caseList) {
+      if (PG.caseListBatch === c.batch_id && typeCache && PG[typeCache]) {
+        PG.caseList = PG[typeCache]; // 复用批次页缓存
+      } else {
+        try {
+          PG.caseList = await api(`/api/batches/${c.batch_id}/cases?tab=${typ}`);
+        } catch { PG.caseList = []; }
+      }
+      PG.caseListBatch = c.batch_id; PG.caseListType = typ;
+    }
+    const nav = PG.caseList || [];
+    const idx = nav.findIndex((x) => x.id === id);
+    const prev = idx > 0 ? nav[idx - 1] : null;
+    const next = idx >= 0 && idx < nav.length - 1 ? nav[idx + 1] : null;
     setCrumb(`用例详情 · ${esc(c.case_key)}`);
     // 主体按类型：黑盒=步骤表；demo=关联问题+编译+HAP；灰盒=raw
     let main = '';
@@ -834,6 +851,9 @@ async function pageCase(typ, id) {
     renderIntoS(_s, `
       <div style="display:flex;gap:12px;align-items:center;margin-bottom:14px;flex-wrap:wrap">
         <button class="btn btn-sm" onclick="go('#/batch/${c.batch_id}')">← 返回</button>
+        ${prev ? `<button class="btn btn-sm" onclick="go('#/case/${typ}/${prev.id}')">‹ 上一条</button>` : '<button class="btn btn-sm" disabled>‹ 上一条</button>'}
+        ${next ? `<button class="btn btn-sm" onclick="go('#/case/${typ}/${next.id}')">下一条 ›</button>` : '<button class="btn btn-sm" disabled>下一条 ›</button>'}
+        ${idx >= 0 ? `<span class="mono">${idx + 1} / ${nav.length}</span>` : ''}
         <b style="font-size:17px">${esc(c.case_key)}</b>
         ${tag('t-pri', caseTypeName[typ] || typ)}${severityTag(c.level)}${compileTag(c.compile_status)}
         ${failed ? tag('t-bad', '存在不通过') : ''}
