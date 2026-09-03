@@ -106,7 +106,7 @@ func (s *Store) ListFixGroups(ctx context.Context, libraryID, status string) ([]
 		       COALESCE(g.dev_confirmed_by,''),COALESCE(g.dev_confirmed_at,0),
 		       COALESCE(g.ai_precheck_status,''),COALESCE(g.ai_precheck_result,''),g.created_at,
 		       (SELECT COUNT(*) FROM fix_commits c WHERE c.fix_group_id=g.id AND c.deleted_at IS NULL),
-		       COALESCE((SELECT GROUP_CONCAT(DISTINCT (COALESCE(NULLIF(b.framework_version,''),'')||'_'||COALESCE(NULLIF(b.batch_date,''),'')))
+		       COALESCE((SELECT GROUP_CONCAT(DISTINCT b.branch_name)
 		         FROM fix_commits c JOIN scan_batches b ON b.id=c.batch_id
 		         WHERE c.fix_group_id=g.id AND c.deleted_at IS NULL),'')
 		FROM fix_groups g LEFT JOIN libraries lib ON lib.id=g.library_id
@@ -149,7 +149,7 @@ func (s *Store) GetFixGroup(ctx context.Context, id string) (*FixGroup, error) {
 	// commits（含批次分支）
 	crows, err := s.DB.QueryContext(ctx, `
 		SELECT c.id,c.fix_group_id,c.batch_id,COALESCE(b.branch_name,''),
-		       (COALESCE(NULLIF(b.framework_version,''),'')||'_'||COALESCE(NULLIF(b.batch_date,''),'')),
+		       COALESCE(b.branch_name,''),
 		       c.sha,COALESCE(c.author_name,''),COALESCE(c.author_email,''),COALESCE(c.message,''),
 		       COALESCE(c.committed_at,0),COALESCE(c.files_changed,'[]'),COALESCE(c.diff_stat,'')
 		FROM fix_commits c LEFT JOIN scan_batches b ON b.id=c.batch_id

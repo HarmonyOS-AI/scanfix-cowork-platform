@@ -234,7 +234,7 @@ async function pageDash() {
         const total = p.findings_total || 0, done = p.findings_confirmed || 0;
         const pct = total ? Math.round((done / total) * 100) : 0;
         const batchTags = batches.length
-          ? batches.map((x) => `<span class="tag t-gray" style="cursor:pointer" title="进入批次 ${esc(x.branch_name)}" onclick="go('#/batch/${x.id}')">${esc(batchLabel(x))}</span>`).join(' ')
+          ? batches.map((x) => `<span class="tag t-gray" style="cursor:pointer" onclick="go('#/batch/${x.id}')">${esc(x.branch_name)}</span>`).join(' ')
           : '<span class="mono">—</span>';
         const groups = p.pending_groups ? tag('t-warn', `${p.pending_groups} 待确认`) : '<span class="mono">无待确认</span>';
         const latestBatch = batches[0];
@@ -305,7 +305,6 @@ async function submitAddLib() {
 }
 
 // ==================== 2. 批次详情 #/batch/{id} ====================
-const batchLabel = (b) => `${b.framework_version || ''}_${b.batch_date || ''}`.replace(/^_|_$/g, '') || b.branch_name;
 async function pageBatch(batchId) {
   const _s = PG._seq;
   setNav('dash');
@@ -325,7 +324,7 @@ async function pageBatch(batchId) {
     PG.findings = findings; PG.findingsBatch = batchId;
     PG.demos = demos; PG.bbs = bbs; PG.gbs = gbs;
     PG.batchTab = PG.batchTab || 'wb';
-    setCrumb(`${esc(lib.name)} · 批次 ${esc(batchLabel(b))}`);
+    setCrumb(`${esc(lib.name)} · 批次 ${esc(b.branch_name)}`);
     renderIntoS(_s, `
       <div class="card"><div class="card-b">
         <div style="display:flex;align-items:center;gap:12px;margin-bottom:12px;flex-wrap:wrap">
@@ -1286,7 +1285,7 @@ async function pageTestSuites() {
     try { PG.tsLib = (await api(`/api/batches/${PG.tsBatch}`)).library_id; } catch {}
     PG.suiteCases = suites.flatMap((s) => s.cases || []);
     const opts = batches.map((b) =>
-      `<option value="${b.id}" ${b.id === PG.tsBatch ? 'selected' : ''}>${esc(b.library_name)} · ${esc(batchLabel(b))}（${counts[b.id] || 0} 条）</option>`).join('');
+      `<option value="${b.id}" ${b.id === PG.tsBatch ? 'selected' : ''}>${esc(b.library_name)} · ${esc(b.branch_name)}（${counts[b.id] || 0} 条）</option>`).join('');
     const cards = suites.map((s) => `
       <div class="card">
         <div class="card-h"><b>${esc(s.path)}</b>
@@ -1546,7 +1545,7 @@ async function pageAdmin() {
     const precheckFailed = groups.filter((g) => g.ai_precheck_status === 'failed');
     PG.adminBatches = batches;
     const rows = batches.map((b) => `<tr>
-      <td class="link" onclick="go('#/batch/${b.id}')">${esc(b.library_name)} · ${esc(batchLabel(b))}</td>
+      <td class="link" onclick="go('#/batch/${b.id}')">${esc(b.library_name)}</td>
       <td class="mono">${esc(b.branch_name)}</td>
       <td class="mono">${fmtTime(b.last_synced_at)}</td>
       <td>${syncStatusTag(b.sync_status)}</td>

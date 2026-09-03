@@ -203,8 +203,7 @@ func (s *Store) StatsFunnel(ctx context.Context) (*FunnelStats, error) {
 
 	// 按库过程矩阵（批次粒度行）
 	mrows, err := s.DB.QueryContext(ctx, `
-		SELECT b.id, COALESCE(lib.name,''),
-		       (COALESCE(NULLIF(b.framework_version,''),'')||'_'||COALESCE(NULLIF(b.batch_date,''),'')),
+		SELECT b.id, COALESCE(lib.name,''), b.branch_name,
 		       (SELECT COUNT(*) FROM whitebox_demos d WHERE d.batch_id=b.id AND d.deleted_at IS NULL) +
 		       (SELECT COUNT(*) FROM blackbox_cases c WHERE c.batch_id=b.id AND c.deleted_at IS NULL) +
 		       (SELECT COUNT(*) FROM graybox_cases g WHERE g.batch_id=b.id AND g.deleted_at IS NULL),
@@ -286,7 +285,7 @@ func (s *Store) LibraryProgress(ctx context.Context, libraryID string) (*Library
 		SELECT COALESCE(status,'') FROM upstream_prs WHERE library_id=? AND deleted_at IS NULL
 		ORDER BY created_at DESC LIMIT 1`, libraryID).Scan(&p.LatestPRStatus)
 	rows, err := s.DB.QueryContext(ctx, `
-		SELECT (COALESCE(NULLIF(framework_version,''),'')||'_'||COALESCE(NULLIF(batch_date,''),''))
+		SELECT branch_name
 		FROM scan_batches WHERE library_id=? AND deleted_at IS NULL ORDER BY created_at`, libraryID)
 	if err != nil {
 		return nil, err
@@ -297,7 +296,7 @@ func (s *Store) LibraryProgress(ctx context.Context, libraryID string) (*Library
 		if err := rows.Scan(&l); err != nil {
 			return nil, err
 		}
-		if l != "_" {
+		if l != "" {
 			p.BatchLabels = append(p.BatchLabels, l)
 		}
 	}
