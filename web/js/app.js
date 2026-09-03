@@ -1236,7 +1236,7 @@ async function pageFamilies() {
           <span class="mono">${f.finding_count} 条</span>
           ${f.note ? `<span class="mono" style="font-weight:400">${esc(f.note)}</span>` : ''}
           <div class="spacer"></div>
-          ${canDev() ? `<button class="btn btn-sm" onclick="openAddMember('${f.id}')">添加成员</button>
+          ${canDev() ? `<button class="btn btn-sm" onclick="openAddMember('${f.id}','${f.library_id}')">添加成员</button>
           <button class="btn btn-sm" onclick="editFamily('${f.id}','${esc(f.title)}','${esc(f.note || '')}')">改名</button>
           <button class="btn btn-sm" onclick="delFamily('${f.id}','${esc(f.title)}')">删族</button>` : ''}
         </div>
@@ -1295,12 +1295,13 @@ async function detachMember(famId, findingId, key) {
   } catch (err) { alert(err.message); }
 }
 // 添加成员：本库未挂族问题列表（可搜索）
-async function openAddMember(famId) {
+async function openAddMember(famId, libraryId) {
   try {
-    const fams = await api(`/api/libraries/${PG.famLib}/families`);
+    const libId = libraryId || PG.famLib;
+    const fams = await api(`/api/libraries/${libId}/families`);
     const assigned = new Set(fams.flatMap((f) => (f.members || []).map((m) => m.id)));
     // 库内全部批次的问题（经 link-candidates 的白盒清单即是未闭环全集）
-    const cand = await api(`/api/libraries/${PG.famLib}/link-candidates`);
+    const cand = await api(`/api/libraries/${libId}/link-candidates`);
     const list = (cand.whitebox_finding || []).filter((c) => !assigned.has(c.id));
     PG.addMemberFam = famId;
     openModal(`
