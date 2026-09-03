@@ -41,6 +41,7 @@ type Sync struct {
 	PRAutoPull        bool   `json:"pr_auto_pull"`        // 同步末尾自动拉取原库 PR（二期白名单方案）
 	PRAuthorWhitelist string `json:"pr_author_whitelist"` // PR 作者白名单（GitCode login，逗号分隔；空=不过滤）。非白名单作者的自动 PR 不收且清理；人工录入不受限
 	PRSinceDays       int    `json:"pr_since_days"`       // >0 时只收「最近 N 天创建的」+ 全部 open 的 PR；0=按库登记时间过滤
+	AllBranches       *bool  `json:"all_branches"`        // 全分支增量收集（fix_* 等修复分支/版本基分支直推的修复也入池），默认 true
 }
 
 // PrecheckBackend 一个预审后端（CLI 调用方式；按序降级或轮换分路由）。
@@ -68,6 +69,11 @@ func (c *Config) ResolvedBackends() []PrecheckBackend {
 		return c.OpenCode.Backends
 	}
 	return []PrecheckBackend{{Name: "opencode", Bin: c.OpenCode.Bin, Args: []string{"run"}}}
+}
+
+// SyncAllBranches 是否启用全分支增量收集（默认 true，显式 false 关闭）。
+func (c *Config) SyncAllBranches() bool {
+	return c.Sync.AllBranches == nil || *c.Sync.AllBranches
 }
 
 // ResolvedStrategy 预审调度策略（默认 fallback）。

@@ -63,7 +63,7 @@ func main() {
 	gm := gitfetch.NewManager(cfg.Git.ReposDir, cfg.Git.Username, cfg.Git.Token)
 	sy := gitfetch.NewSyncer(st, gm,
 		time.Duration(cfg.Sync.IntervalMinutes)*time.Minute, cfg.Sync.Concurrency,
-		cfg.Sync.ExcludePrefixes, cfg.Sync.ExcludeAuthors)
+		cfg.Sync.ExcludePrefixes, cfg.Sync.ExcludeAuthors, cfg.SyncAllBranches())
 	sy.ParseBatch = func(ctx context.Context, m *gitfetch.Mirror, b store.ScanBatch) error {
 		return parser.ParseBatch(ctx, st, gm, m, b)
 	}

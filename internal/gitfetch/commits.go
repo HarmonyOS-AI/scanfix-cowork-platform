@@ -39,6 +39,25 @@ func (m *Mirror) BaselineSHA(ctx context.Context, mng *Manager, branch string) (
 	return strings.TrimSpace(string(out)), nil
 }
 
+// NewCommitsOnBranchSince 收集 branch 上「时间 >= since 且不在 excludeRefs 任一分支上」的增量 commit。
+// 用于全分支增量收集（修复分支 fix_*、版本基分支上直推的修复）。
+func (m *Mirror) NewCommitsOnBranchSince(ctx context.Context, mng *Manager, branch string, since int64, excludeRefs []string) ([]Commit, error) {
+	args := []string{"-C", m.Dir, "log", "--no-merges",
+		"--format=%x1e%H%x1f%an%x1f%ae%x1f%at%x1f%s", "--numstat",
+		fmt.Sprintf("--since=%d", since), branch}
+	// 排除 ref 必须在路径分隔符 -- 之前，否则会被当路径过滤而静默返回空
+	for _, r := range excludeRefs {
+		if r != "" {
+			args = append(args, "^refs/heads/"+r)
+		}
+	}
+	out, err := mng.run(ctx, "", args...)
+	if err != nil {
+		return nil, err
+	}
+	return parseLog(string(out)), nil
+}
+
 // ErrBaselineDiverged 基线不在分支历史中（force push / 分支删除重建）。
 // 需要 admin 重置基线（POST /api/batches/{id}/reset-baseline）。
 var ErrBaselineDiverged = fmt.Errorf("产物基线已不在分支历史中（可能 force push），需重置基线")

@@ -198,3 +198,12 @@ func (s *Store) ResetBatchBaseline(ctx context.Context, id string) (bool, error)
 	n, _ := res.RowsAffected()
 	return n > 0, nil
 }
+
+// SHAExistsInLibrary 该 sha 是否已存在于本库任意批次的修复池（全库去重用）。
+func (s *Store) SHAExistsInLibrary(ctx context.Context, libraryID, sha string) (bool, error) {
+	var cnt int
+	err := s.DB.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM fix_commits c JOIN scan_batches b ON b.id=c.batch_id AND b.deleted_at IS NULL
+		WHERE b.library_id=? AND c.sha=? AND c.deleted_at IS NULL`, libraryID, sha).Scan(&cnt)
+	return cnt > 0, err
+}

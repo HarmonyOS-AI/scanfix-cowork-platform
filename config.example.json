@@ -51,7 +51,8 @@
     "exclude_authors": "vodscan@local",
     "pr_auto_pull": true,
     "pr_author_whitelist": "",
-    "pr_since_days": 7
+    "pr_since_days": 7,
+    "all_branches": true
   },
   "opencode": {
     "bin": "opencode",

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -193,6 +194,31 @@ func (m *Mirror) LsTree(ctx context.Context, mng *Manager, branch, prefix string
 		}
 	}
 	return files, nil
+}
+
+// ListBranches 列出 mirror 全部分支名（refs/heads）。
+func (m *Mirror) ListBranches(ctx context.Context, mng *Manager) ([]string, error) {
+	out, err := mng.run(ctx, "", "-C", m.Dir, "for-each-ref", "--format=%(refname:short)", "refs/heads")
+	if err != nil {
+		return nil, err
+	}
+	branches := []string{}
+	for _, line := range strings.Split(string(out), "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			branches = append(branches, line)
+		}
+	}
+	return branches, nil
+}
+
+// CommitTime 取 commit 时间（Unix 秒）。
+func (m *Mirror) CommitTime(ctx context.Context, mng *Manager, sha string) (int64, error) {
+	out, err := mng.run(ctx, "", "-C", m.Dir, "log", "-1", "--format=%at", sha)
+	if err != nil {
+		return 0, err
+	}
+	t, _ := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
+	return t, nil
 }
 
 // Diff 取 commit 的 message+diff 全文（预审输入；调用方控制截断）。

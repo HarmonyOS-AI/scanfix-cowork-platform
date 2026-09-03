@@ -21,6 +21,7 @@ type Syncer struct {
 	concurrency     int
 	excludePrefixes []string
 	excludeAuthors  []string
+	allBranches     bool
 
 	// ParseBatch 产物解析钩子（item 2 装配）：在批次 head 变化后调用。
 	ParseBatch func(ctx context.Context, m *Mirror, b store.ScanBatch) error
@@ -42,7 +43,7 @@ type Syncer struct {
 }
 
 // NewSyncer 创建同步调度器。
-func NewSyncer(st *store.Store, gm *Manager, interval time.Duration, concurrency int, excludePrefixes, excludeAuthors string) *Syncer {
+func NewSyncer(st *store.Store, gm *Manager, interval time.Duration, concurrency int, excludePrefixes, excludeAuthors string, allBranches bool) *Syncer {
 	if concurrency <= 0 {
 		concurrency = 1
 	}
@@ -59,7 +60,7 @@ func NewSyncer(st *store.Store, gm *Manager, interval time.Duration, concurrency
 		}
 	}
 	return &Syncer{st: st, gm: gm, interval: interval, concurrency: concurrency,
-		excludePrefixes: prefixes, excludeAuthors: authors}
+		excludePrefixes: prefixes, excludeAuthors: authors, allBranches: allBranches}
 }
 
 // Status 同步器运行状态。
@@ -175,7 +176,117 @@ func (s *Syncer) SyncLibrary(ctx context.Context, lib store.Library) error {
 		}
 		s.syncBatch(ctx, lib, m, b)
 	}
+	// 全分支增量收集（修复分支 fix_*、版本基分支直推的修复）
+	if s.allBranches {
+		if err := s.syncAllBranches(ctx, lib, m, batches); err != nil {
+			slog.Error("全分支增量收集失败", "library", lib.Name, "err", err.Error())
+		}
+	}
 	return nil
+}
+
+// syncAllBranches 收集「登记扫描分支之外的所有分支」在批次基线时间之后的增量 commit。
+// 覆盖：fix_* 修复分支（PR 创建前推的 commit 也能收到）、版本基分支（0.82/master 等直推的修复）。
+func (s *Syncer) syncAllBranches(ctx context.Context, lib store.Library, m *Mirror, batches []store.ScanBatch) error {
+	registered := []string{}
+	var cutoff int64
+	for _, b := range batches {
+		registered = append(registered, b.BranchName)
+		if b.BaselineSHA != "" {
+			if t, err := m.CommitTime(ctx, s.gm, b.BaselineSHA); err == nil && (cutoff == 0 || t < cutoff) {
+				cutoff = t
+			}
+		}
+	}
+	if cutoff == 0 {
+		for _, b := range batches {
+			if cutoff == 0 || (b.CreatedAt > 0 && b.CreatedAt < cutoff) {
+				cutoff = b.CreatedAt
+			}
+		}
+	}
+	if cutoff == 0 {
+		return nil
+	}
+	branches, err := m.ListBranches(ctx, s.gm)
+	if err != nil {
+		return err
+	}
+	isRegistered := map[string]bool{}
+	for _, r := range registered {
+		isRegistered[r] = true
+	}
+	newFix := 0
+	for _, br := range branches {
+		if isRegistered[br] {
+			continue
+		}
+		commits, err := m.NewCommitsOnBranchSince(ctx, s.gm, br, cutoff, registered)
+		if err != nil {
+			slog.Warn("分支增量收集失败，跳过", "library", lib.Name, "branch", br, "err", err.Error())
+			continue
+		}
+		for _, c := range commits {
+			if !IsFixCommit(c, s.excludePrefixes, s.excludeAuthors) {
+				continue
+			}
+			// 全库去重（同一 commit 可能被多个分支包含，或已在扫描分支收过）
+			exists, err := s.st.SHAExistsInLibrary(ctx, lib.ID, c.SHA)
+			if err != nil {
+				return err
+			}
+			if exists {
+				continue
+			}
+			batchID := matchBatchForBranch(batches, br)
+			in := store.FixCommitInput{
+				SHA: c.SHA, AuthorName: c.AuthorName, AuthorEmail: c.AuthorEmail,
+				Message: c.Subject, CommittedAt: c.CommittedAt, Files: c.Files, DiffStat: c.DiffStat,
+			}
+			var created bool
+			if s.AggregateCommit != nil {
+				b := findBatch(batches, batchID)
+				created, err = s.AggregateCommit(ctx, lib, b, in)
+			} else {
+				created, err = s.st.AddFixCommit(ctx, lib.ID, batchID, "", in)
+			}
+			if err != nil {
+				slog.Error("全分支 commit 入库失败", "library", lib.Name, "branch", br, "sha", c.SHA, "err", err.Error())
+				continue
+			}
+			if created {
+				newFix++
+				slog.Info("全分支修复 commit 入池", "library", lib.Name, "branch", br, "sha", short(c.SHA), "msg", c.Subject)
+			}
+		}
+	}
+	if newFix > 0 {
+		slog.Info("全分支增量收集完成", "library", lib.Name, "new_fix_commits", newFix)
+	}
+	return nil
+}
+
+// matchBatchForBranch 分支归属批次：分支名含批次框架版本（如 fix_0.72 → 0.72 批次），否则取最早登记批次。
+func matchBatchForBranch(batches []store.ScanBatch, branch string) string {
+	for _, b := range batches {
+		if b.FrameworkVersion != "" && strings.Contains(branch, b.FrameworkVersion) {
+			return b.ID
+		}
+	}
+	if len(batches) > 0 {
+		return batches[0].ID
+	}
+	return ""
+}
+
+// findBatch 按 ID 取批次。
+func findBatch(batches []store.ScanBatch, id string) store.ScanBatch {
+	for _, b := range batches {
+		if b.ID == id {
+			return b
+		}
+	}
+	return store.ScanBatch{ID: id}
 }
 
 func (s *Syncer) failBatches(ctx context.Context, batches []store.ScanBatch, err error) error {
