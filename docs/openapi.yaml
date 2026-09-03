@@ -379,3 +379,8 @@ paths:
       summary: 修改问题族标题/备注（dev/admin）
       responses:
         '200': { description: ok }
+  /api/libraries/{id}/families/ai-merge:
+    post:
+      summary: AI 归族（dev/admin；pi 分析未挂族问题，挂既有族或建族，返回 {attached,created,skipped}）
+      responses:
+        '200': { description: 归族结果 }

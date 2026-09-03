@@ -286,6 +286,28 @@ type UnassignedFinding struct {
 	Symbol     string
 }
 
+// ListUnassignedFindingsByLibrary 库内全部未挂族的白盒问题（AI 归族候选）。
+func (s *Store) ListUnassignedFindingsByLibrary(ctx context.Context, libraryID string) ([]UnassignedFinding, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT f.id,f.finding_key,f.title,COALESCE(f.file,''),COALESCE(f.symbol,'')
+		FROM whitebox_findings f JOIN scan_batches b ON b.id=f.batch_id AND b.deleted_at IS NULL
+		WHERE b.library_id=? AND f.deleted_at IS NULL AND f.family_id IS NULL
+		ORDER BY f.finding_key`, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []UnassignedFinding{}
+	for rows.Next() {
+		var f UnassignedFinding
+		if err := rows.Scan(&f.ID, &f.FindingKey, &f.Title, &f.File, &f.Symbol); err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
 // ListUnassignedFindings 批次内未挂族的白盒问题（自动关联候选）。
 func (s *Store) ListUnassignedFindings(ctx context.Context, batchID string) ([]UnassignedFinding, error) {
 	rows, err := s.DB.QueryContext(ctx, `

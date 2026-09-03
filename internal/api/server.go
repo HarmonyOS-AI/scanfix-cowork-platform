@@ -110,6 +110,7 @@ func (s *Server) Handler() http.Handler {
 	// 问题族（人工建族/挂族/摘族，写操作 dev/admin）
 	mux.HandleFunc("GET /api/libraries/{id}/families", s.auth(s.listFamilies, false))
 	mux.HandleFunc("POST /api/libraries/{id}/families", s.auth(s.createFamily, false))
+	mux.HandleFunc("POST /api/libraries/{id}/families/ai-merge", s.auth(s.aiMergeFamilies, false))
 	mux.HandleFunc("PUT /api/families/{id}", s.auth(s.updateFamily, false))
 	mux.HandleFunc("DELETE /api/families/{id}", s.auth(s.deleteFamily, false))
 	mux.HandleFunc("PUT /api/families/{id}/findings", s.auth(s.attachFinding, false))

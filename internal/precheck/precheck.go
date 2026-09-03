@@ -263,6 +263,81 @@ func (p *Prechecker) run(ctx context.Context, prompt string) (*Result, string, e
 	return nil, raw, fmt.Errorf("全部后端失败: %s", strings.Join(errs, " | "))
 }
 
+// RunPrompt 通用 prompt 执行（AI 归族等复用预审后端与降级策略）。
+func (p *Prechecker) RunPrompt(ctx context.Context, prompt string) (string, error) {
+	start := 0
+	if p.strategy == "roundrobin" && len(p.backends) > 1 {
+		start = int(p.rrCounter.Add(1)-1) % len(p.backends)
+	}
+	var errs []string
+	for i := 0; i < len(p.backends); i++ {
+		b := p.backends[(start+i)%len(p.backends)]
+		ctx2, cancel := context.WithTimeout(ctx, p.timeout)
+		args := append(append([]string{}, b.Args...), prompt)
+		cmd := exec.CommandContext(ctx2, b.Bin, args...)
+		out, err := cmd.CombinedOutput()
+		cancel()
+		if err == nil {
+			return string(out), nil
+		}
+		errs = append(errs, b.Name+": "+err.Error())
+	}
+	return "", fmt.Errorf("全部后端失败: %s", strings.Join(errs, " | "))
+}
+
+// ParseJSONOutput 容错解析 AI 输出中的首个完整 JSON 对象（导出给 AI 归族等用）。
+func ParseJSONOutput(raw string, v any) error {
+	s := raw
+	if i := strings.Index(s, "```json"); i >= 0 {
+		s = s[i+7:]
+		if j := strings.Index(s, "```"); j >= 0 {
+			s = s[:j]
+		}
+	} else if i := strings.Index(s, "```"); i >= 0 {
+		s = s[i+3:]
+		if j := strings.Index(s, "```"); j >= 0 {
+			s = s[:j]
+		}
+	}
+	start := strings.IndexByte(s, '{')
+	if start < 0 {
+		return fmt.Errorf("输出中无 JSON 对象")
+	}
+	depth, end := 0, -1
+	inStr, esc := false, false
+	for i := start; i < len(s); i++ {
+		c := s[i]
+		if esc {
+			esc = false
+			continue
+		}
+		if c == '\\' && inStr {
+			esc = true
+			continue
+		}
+		if c == '"' {
+			inStr = !inStr
+			continue
+		}
+		if inStr {
+			continue
+		}
+		if c == '{' {
+			depth++
+		} else if c == '}' {
+			depth--
+			if depth == 0 {
+				end = i + 1
+				break
+			}
+		}
+	}
+	if end < 0 {
+		return fmt.Errorf("JSON 对象未闭合")
+	}
+	return json.Unmarshal([]byte(s[start:end]), v)
+}
+
 // runBackend 调单个后端 CLI（prompt 作为最后一个位置参数）。
 func (p *Prechecker) runBackend(ctx context.Context, b config.PrecheckBackend, prompt string) (*Result, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, p.timeout)

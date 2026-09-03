@@ -1236,18 +1236,20 @@ async function pageFamilies() {
           <span class="mono">${f.finding_count} 条</span>
           ${f.note ? `<span class="mono" style="font-weight:400">${esc(f.note)}</span>` : ''}
           <div class="spacer"></div>
-          ${canDev() ? `<button class="btn btn-sm" onclick="editFamily('${f.id}','${esc(f.title)}','${esc(f.note || '')}')">改名</button>
+          ${canDev() ? `<button class="btn btn-sm" onclick="openAddMember('${f.id}')">添加成员</button>
+          <button class="btn btn-sm" onclick="editFamily('${f.id}','${esc(f.title)}','${esc(f.note || '')}')">改名</button>
           <button class="btn btn-sm" onclick="delFamily('${f.id}','${esc(f.title)}')">删族</button>` : ''}
         </div>
         <div class="card-b" style="padding:0">
         <table>
-          <tr><th>编号</th><th>标题</th><th>批次</th><th>综合状态</th></tr>
+          <tr><th>编号</th><th>标题</th><th>批次</th><th>综合状态</th><th></th></tr>
           ${(f.members || []).map((m) => `<tr>
             <td class="mono link" style="white-space:nowrap" onclick="go('#/issue/${m.id}')">${esc(m.finding_key)}</td>
             <td>${esc(m.title)}</td>
             <td class="mono">${esc(m.batch_label)}</td>
             <td>${statusTag(m.derived_status)}</td>
-          </tr>`).join('') || emptyRow(4)}
+            <td>${canDev() ? `<button class="btn btn-sm" onclick="detachMember('${f.id}','${m.id}','${esc(m.finding_key)}')">摘出</button>` : ''}</td>
+          </tr>`).join('') || emptyRow(5)}
         </table>
         </div>
       </div>`).join('');
@@ -1259,6 +1261,8 @@ async function pageFamilies() {
           ${libs.map((l) => `<option value="${l.id}" ${l.id === PG.famLib ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}
         </select>
         <span class="mono">${fams.length} 个族</span>
+        <div class="spacer"></div>
+        ${canDev() && PG.famLib ? '<button class="btn btn-sm btn-pri" id="aiMergeBtn" onclick="aiMergeFamilies()">AI 归族（本库）</button>' : ''}
       </div>
       ${cards || '<div class="card"><div class="empty">该库暂无问题族（可在问题详情页「挂入问题族」创建，或等规则自动归族）</div></div>'}`);
   } catch (err) { pageError(err); }
@@ -1281,6 +1285,62 @@ async function submitEditFamily(id) {
     });
     closeModal(); pageFamilies();
   } catch (err) { alert(err.message); }
+}
+// 摘出成员（族内移除，不删问题）
+async function detachMember(famId, findingId, key) {
+  if (!confirm(`把 ${key} 摘出该族？（问题本身保留，仅解除族归属）`)) return;
+  try {
+    await apiDel(`/api/families/${famId}/findings/${findingId}`);
+    pageFamilies();
+  } catch (err) { alert(err.message); }
+}
+// 添加成员：本库未挂族问题列表（可搜索）
+async function openAddMember(famId) {
+  try {
+    const fams = await api(`/api/libraries/${PG.famLib}/families`);
+    const assigned = new Set(fams.flatMap((f) => (f.members || []).map((m) => m.id)));
+    // 库内全部批次的问题（经 link-candidates 的白盒清单即是未闭环全集）
+    const cand = await api(`/api/libraries/${PG.famLib}/link-candidates`);
+    const list = (cand.whitebox_finding || []).filter((c) => !assigned.has(c.id));
+    PG.addMemberFam = famId;
+    openModal(`
+      <div class="modal-h"><b>添加成员到族</b><div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
+      <div class="modal-b">
+        <div class="f-row"><input type="text" id="am_q" placeholder="搜索编号/标题" oninput="renderAddMember(this.value)"></div>
+        <div id="am_list"></div>
+      </div>`);
+    PG.amList = list;
+    renderAddMember('');
+  } catch (err) { alert(err.message); }
+}
+function renderAddMember(q) {
+  const list = (PG.amList || []).filter((c) => !q || (c.key + c.title).toLowerCase().includes(q.toLowerCase()));
+  document.getElementById('am_list').innerHTML = list.length
+    ? list.slice(0, 50).map((c) => `<label class="ms-item" style="display:flex">
+        <span class="k">${esc(c.key)}</span><span class="t" style="flex:1">${esc(c.title)}</span>
+        <button class="btn btn-sm" onclick="attachMember('${c.id}',this)">挂入</button></label>`).join('')
+    : '<div class="empty">本库没有可挂入的未挂族问题</div>';
+}
+async function attachMember(findingId, btn) {
+  try {
+    btn.disabled = true;
+    await apiPut(`/api/families/${PG.addMemberFam}/findings`, { finding_id: findingId });
+    closeModal(); pageFamilies();
+  } catch (err) { btn.disabled = false; alert(err.message); }
+}
+// AI 归族（当前筛选库）：AI 分析未挂族问题并自动挂/建族
+async function aiMergeFamilies() {
+  const btn = document.getElementById('aiMergeBtn');
+  const setBtn = (t, d) => { if (btn) { btn.textContent = t; btn.disabled = !!d; } };
+  try {
+    setBtn('AI 归族中（约 1-2 分钟）…', true);
+    const r = await apiPost(`/api/libraries/${PG.famLib}/families/ai-merge`);
+    alert(`AI 归族完成：挂入 ${r.attached} 条，新建 ${r.created} 个族${(r.skipped || []).length ? '；跳过 ' + r.skipped.length + ' 条' : ''}`);
+    pageFamilies();
+  } catch (err) {
+    setBtn('AI 归族（本库）', false);
+    alert(err.message);
+  }
 }
 async function delFamily(id, title) {
   if (!confirm(`删除问题族「${title}」？族内问题会自动摘除（问题本身不删）。`)) return;
