@@ -91,8 +91,12 @@ const emptyRow = (cols) => `<tr><td colspan="${cols}" class="empty">暂无数据
 function openModal(html) {
   document.getElementById('modalBox').innerHTML = html;
   document.getElementById('mask').classList.add('show');
+  document.body.style.overflow = 'hidden'; // 锁定背景滚动（防穿透）
 }
-function closeModal() { document.getElementById('mask').classList.remove('show'); }
+function closeModal() {
+  document.getElementById('mask').classList.remove('show');
+  document.body.style.overflow = ''; // 恢复背景滚动
+}
 // ESC 关闭弹窗
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && document.getElementById('mask').classList.contains('show')) closeModal();
