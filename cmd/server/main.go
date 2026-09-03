@@ -92,7 +92,7 @@ func main() {
 	// 原库 PR 自动拉取（二期白名单，设计 15；sync.pr_auto_pull 开启时随全量同步执行）。
 	if cfg.Sync.PRAutoPull {
 		sy.AfterSync = func(ctx context.Context) {
-			added, updated, skipped, err := prsync.SyncAll(ctx, st, cfg.Git.Token, cfg.Sync.PRAuthorWhitelist)
+			added, updated, skipped, err := prsync.SyncAll(ctx, st, cfg.Git.Token, cfg.Sync.PRAuthorWhitelist, cfg.Sync.PRSinceDays)
 			if err != nil {
 				slog.Error("PR 自动拉取失败", "err", err.Error())
 				return

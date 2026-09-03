@@ -103,7 +103,7 @@ func mapStatus(state string) string {
 
 // SyncAll 对全部库执行 PR 白名单拉取（同步流程末尾调用）。返回 (新增, 更新, 跳过)。
 // authorWhitelist 为空不过滤；非白名单作者的自动 PR 不收，且清理存量自动 PR（人工录入不动）。
-func SyncAll(ctx context.Context, st *store.Store, token, authorWhitelist string) (int, int, int, error) {
+func SyncAll(ctx context.Context, st *store.Store, token, authorWhitelist string, sinceDays int) (int, int, int, error) {
 	if token == "" {
 		return 0, 0, 0, nil
 	}
@@ -123,7 +123,7 @@ func SyncAll(ctx context.Context, st *store.Store, token, authorWhitelist string
 		if !strings.Contains(lib.UpstreamRepoURL, "gitcode.com") {
 			continue
 		}
-		a, u, s, err := syncLibrary(ctx, c, st, lib, wl)
+		a, u, s, err := syncLibrary(ctx, c, st, lib, wl, sinceDays)
 		if err != nil {
 			slog.Error("PR 拉取失败", "library", lib.Name, "err", err.Error())
 			continue
@@ -138,7 +138,7 @@ func SyncAll(ctx context.Context, st *store.Store, token, authorWhitelist string
 	return added, updated, skipped, nil
 }
 
-func syncLibrary(ctx context.Context, c *Client, st *store.Store, lib store.Library, wl map[string]bool) (int, int, int, error) {
+func syncLibrary(ctx context.Context, c *Client, st *store.Store, lib store.Library, wl map[string]bool, sinceDays int) (int, int, int, error) {
 	owner, repo, err := repoCoords(lib.UpstreamRepoURL)
 	if err != nil {
 		return 0, 0, 0, err
@@ -158,6 +158,10 @@ func syncLibrary(ctx context.Context, c *Client, st *store.Store, lib store.Libr
 	}
 	if libEpoch == 0 {
 		libEpoch = time.Now().Unix()
+	}
+	// 滚动窗口优先：>0 时只看最近 N 天（替代登记时间口径）
+	if sinceDays > 0 {
+		libEpoch = time.Now().Unix() - int64(sinceDays)*86400
 	}
 	for _, b := range batches {
 		base := b.BaseBranch
