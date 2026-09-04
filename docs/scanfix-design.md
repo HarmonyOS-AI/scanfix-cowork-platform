@@ -45,7 +45,7 @@ VOD-SCAN 是对 Flutter / React Native / 原生 SDK 三方库已鸿蒙化的原�
 | 批次迭代 | 批次独立入库确认；同一问题跨批次再现时按规则关联到「问题族」，继承共性上下文，确认状态重新走 |
 | 技术栈 | 沿用 autofix：Go + SQLite(modernc 纯 Go) + 原生 HTML/JS go:embed + 版本化迁移 |
 | 跨版本 commit 确认 | 自动聚合修复组：同作者 + 时间窗口 + 标题/文件相似 → 一组，组级一次确认，组内各分支 commit 继承，可单独覆盖 |
-| AI 预审 | 服务器起子进程调 opencode CLI（服务器装 opencode 并保持登录） |
+| AI 预审 | 服务器起子进程调 pi agent CLI（`pi -p` 非交互，多 provider 降级；一期为 opencode，2026-09 已替换） |
 | 验证测试集 | 开发直接在私仓分支提交约定格式/路径的结构化文件，平台拉取解析展示，测试网页点验证；平台只读，提供模板下载 |
 | 权限 | 三角色 admin / dev / test + 按库指派 dev_owner / test_owner（「只看我的」） |
 | 库与分支注册 | admin 手动注册（网页表单 + API 双通道，同 autofix 流水线接口思路） |
@@ -57,16 +57,16 @@ VOD-SCAN 是对 Flutter / React Native / 原生 SDK 三方库已鸿蒙化的原�
 
 ```text
 cmd/server/main.go            装配：config → db.Open(建库+迁移) → store/auth/backup/syncer → api.NewServer
-internal/config               读 config.json（账号/Token/GitCode 凭证/同步周期/opencode 配置/聚合参数）
-internal/db                   schema.sql + 版本化迁移（铁律同 autofix：append-only、幂等）
-internal/store                纯 SQL 数据访问（软删/自然键 upsert/派生状态/统计；含 export.go 的 xlsx 导出查询）
+internal/config               读 config.json（账号/Token/GitCode 凭证/同步周期与白名单/precheck 多后端配置/聚合参数）
+internal/db                   schema.sql + 版本化迁移（铁律同 autofix：append-only、幂等；当前到 0003）
+internal/store                纯 SQL 数据访问（软删/自然键 upsert/派生状态/统计；含 export.go 的 xlsx 导出查询、loadChainsBatch 批量链式加载消 N+1）
 internal/auth                 三角色会话（cookie + Bearer token，凭证不入库）
 internal/api                  路由/handler/中间件/在线文档（含 export_handlers.go 导出接口）
-internal/gitfetch             私仓 mirror 克隆与 fetch、git show 读文件、commit log 解析
+internal/gitfetch             私仓 mirror 克隆与 fetch、git show 读文件、commit log 解析（登记扫描分支 + 全分支增量收集）
 internal/parser               产物解析器（whitebox / bugdemo / blackbox / graybox / testsuite，接口化）
 internal/aggregate            修复组聚合（跨批次 commit 相似度聚类）+ 问题族规则自动关联
-internal/precheck             AI 预审（opencode CLI 子进程，异步 job）
-internal/prsync               原库 PR 自动拉取（二期白名单方案，sync.pr_auto_pull 开关）
+internal/precheck             AI 预审（pi agent 子进程，多后端降级，异步 job）
+internal/prsync               原库 PR 自动拉取（作者白名单 + 滚动窗口，sync.pr_auto_pull 开关）
 internal/backup               定时备份（VACUUM INTO，同 autofix）
 web/                          内嵌前端 SPA（原生 HTML/CSS/JS）
 ```
@@ -186,12 +186,14 @@ upstream_prs 原库PR（人工录入，关联修复组与四类条目，跟踪�
 - 批次首次同步时记录「产物基线 commit」（`git log -1 --format=%H -- <产物目录>` 中最后一个），存 `scan_batches.baseline_sha`。**基线一经记录不前移**——防止后续 VOD-SCAN 补推产物导致漏收修复 commit。**force push / 分支重建导致基线祖先校验失败时，由 admin `POST /api/batches/{id}/reset-baseline` 清空基线与 head，下次同步重新定位产物基线**。
 - 基线之后的新 commit 逐条判定（`git log --no-merges`——**merge commit 无 numstat，不入池**），**判定优先级**：
   1. 作者命中黑名单（`sync.exclude_authors`，如 `vodscan@local` 工具开发提交，message 无规律前缀挡不住）→ **跳过**；
-  2. message 命中前缀黑名单（`sync.exclude_prefixes`，默认 6 前缀：`chore(vodscan):` / `chore: 提交扫描 HAP 产物` / `chore: add .ohos-scan` / `chore: upload HAP outputs` / `chore: prepare br_` / `feat: add bug_demo(whitebox)`）→ **跳过**（纯工具提交）；
-  3. 改动文件**全部**位于产物目录（8 个：`.ohos-scan/`、`outputs/`、`bug_demo/`、`example_scan/`、`ohos_graybox/`、`signed-hap/`、`fixed-hap/`、`fix_verify/`；仅改 `.gitattributes`/`.gitignore` 也算非源码）→ **跳过**（纯产物提交，如 VOD-SCAN 补跑阶段）；
-  4. 其余（含混合提交：既改产物又改源码）→ **入修复池**。
+  2. **作者白名单**（`sync.commit_author_whitelist`，git author name 或 email，大小写不敏感；2026-09-03 新增）——**非空时未命中即跳过**，同步末尾并清理存量非白名单 commit（级联软删空组）；为空则放行；
+  3. message 命中前缀黑名单（`sync.exclude_prefixes`，默认 6 前缀：`chore(vodscan):` / `chore: 提交扫描 HAP 产物` / `chore: add .ohos-scan` / `chore: upload HAP outputs` / `chore: prepare br_` / `feat: add bug_demo(whitebox)`）→ **跳过**（纯工具提交）；
+  4. 改动文件**全部**位于产物目录（8 个：`.ohos-scan/`、`outputs/`、`bug_demo/`、`example_scan/`、`ohos_graybox/`、`signed-hap/`、`fixed-hap/`、`fix_verify/`；仅改 `.gitattributes`/`.gitignore` 也算非源码）→ **跳过**（纯产物提交，如 VOD-SCAN 补跑阶段）；
+  5. 其余（含混合提交：既改产物又改源码）→ **入修复池**。
 - `git log --numstat` 对非 ASCII 路径输出 C 风格八进制转义（`core.quotepath`，如 `"signed-hap/\347\201\260...hap"`），解析时须先 `unquoteGitPath` 解码再做目录归属判断，否则误判入池。
 - 产物新鲜度检测**独立于基线**：每次同步对比 head 上产物文件内容哈希，变化即触发重解析（见 7.2）。
 - commit 元数据（sha/author/message/time/files/diff_stat）入库 `fix_commits`，diff 全文不落库（预审时按需 `git show`）。
+- **收集范围（2026-09-03 扩展）**：`sync.all_branches`（默认 true）时，除登记扫描分支外，对库内其余分支做增量收集（`git log branch --since=T ^refs/heads/<扫描分支> --no-merges`——`^ref` 必须在 `--` 之前），SHA 全库去重，按分支名所含框架版本归属批次（fix_0.72→0.72 批次，无匹配归最早批次），入池后走同一聚合/预审通道。
 
 ## 8. 修复闭环：聚合 → AI 预审 → 确认
 
@@ -207,15 +209,19 @@ upstream_prs 原库PR（人工录入，关联修复组与四类条目，跟踪�
 
 聚合在每次同步后增量重算；参数（窗口/阈值）配 `config.json`。
 
-### 8.2 AI 预审（opencode CLI）
+> **2026-09-03 追认**：commit 收集口径已从「仅登记扫描分支」扩为**全分支增量收集**（`sync.all_branches` 默认 true）——开发推到独立修复分支（fix_0.72 等）或版本基分支直推的修复也入池；并新增**修复 commit 作者白名单**（`sync.commit_author_whitelist`，git author name/email）挡住上游维护类噪音提交（docs/README/release 等），同步末尾自动清理非白名单存量并级联软删空组。
 
-- 新建修复组 → 异步 job 起子进程 `opencode run "<prompt>"`（非交互，超时可配）。
+### 8.2 AI 预审（pi agent；一期为 opencode CLI，2026-09 已替换）
+
+- 新建修复组 → 异步 job 起子进程 `pi -p "<prompt>"`（`@earendil-works/pi-coding-agent`，非交互，超时可配）。
+- **多后端降级/分路由**：`opencode.backends` 配置多 provider（生产：kimi-for-coding 主 / volceapi 备，fallback 降级或 roundrobin 分路由）；backends 为空时退化为单后端 `{bin: opencode, args: [run]}`（一期旧语义，向后兼容）。模型配置在服务器 `~/.pi/agent/models.json`。
 - **Prompt 输入（规模控制，防 token 爆炸）**：commit message + diff（截断，默认 24KB 可配）+ 该库**未闭环**条目清单（key + title + file:line）。条目先按相关度初筛：commit 的 `files_changed` 与条目的 `file`/`coveredApis`/`module` 文本重叠优先，最多送 80 条（可配），超出截断并注明。单个库有效条目通常 <150，初筛后可控。
 - 要求输出 JSON：`{links: [{target_type, target_key, confidence, reason}], fix_status_hint}`。
 - **输出解析容错**：剥可能包裹的 \`\`\`json 代码块、截取首个完整 JSON 对象再解析；解析失败按 `failed` 处理。
 - **频控**：全局预审队列**串行**（并发 1，可配）；同库 10 分钟窗口内多次同步产生的组变化合并为一次预审（debounce）；预审结果写 `ai_precheck_result`，作为四个下拉的**预选值**。
 - 失败 / 超时 → `ai_precheck_status=failed`，开发手动全选（降级路径保证可用）；预审 `pending` 时不阻塞人工确认（UI 标注「AI 预审进行中」）。
-- 服务器需装 opencode 并保持登录态；登录过期时预审批量失败，admin 页面可见告警。
+- 失败组可单组重试（`POST /api/fix-groups/{id}/precheck`）或批量重试（`POST /api/admin/precheck-retry-failed`，2026-09-03 新增）。
+- 服务器需装 pi 并配好 models.json；后端不可用时预审批量失败，admin 页面可见告警 + 一键重试。
 
 ### 8.3 确认与推进
 
@@ -249,11 +255,11 @@ upstream_prs 原库PR（人工录入，关联修复组与四类条目，跟踪�
 - 开发修复验证通过后，将修复合入/提交 PR 到**原仓 A 对应基础分支**（如 br_rnoh0.72），并在平台录入 PR 链接、标题、目标分支，多选关联修复组与四类条目（fix_links）。
 - PR 状态由开发点击更新：`评审中 → 已合入 / 被拒 / 已关闭`。**被拒 → 关联的未闭环问题回退「修复中」**（需改代码重走修复）；之后可重新录入新 PR 并关联原修复组（或新修复组）。
 - **二期已实现白名单自动拉取**（`internal/prsync`，开关 `sync.pr_auto_pull`，在同步流程末尾执行；人工录入通道保留并存）：
-  - **白名单规则**：只跟踪「目标分支 ∈ 该库登记批次的 `base_branch` 且源分支 ∈ 扫描分支/base 分支」的 PR，天然排除非我方提交；
-  - **降噪**：已关闭（合入/被拒）的历史 PR 不收——只收 open 或库登记后创建的；
+  - **白名单规则（2026-09-03 演进）**：主口径改为**作者白名单** `sync.pr_author_whitelist`（我方开发的 GitCode login，逗号分隔，大小写不敏感）；作者命中时**放开分支限制**（跨版本全分支跟踪，0.72/0.77/0.82/master 都收）；无作者白名单时退化为分支白名单兜底（目标分支 ∈ 该库登记批次的 `base_branch` 且源分支 ∈ 扫描分支/base 分支）。非白名单作者的自动 PR 不收，且同步末尾自动清理存量（人工录入行不动）。
+  - **滚动窗口**：`sync.pr_since_days`（>0 时收「最近 N 天创建」+ 全部 open 的 PR；0=按库登记时间口径）。生产配 7。
   - 以 `pr_url` 为自然键 upsert，**不覆盖人工字段**（原库测试结果等人工录入保留）；
   - 标题归一化后自动匹配关联修复组（只关联未删除组）；
-  - 状态映射：GitCode `closed`（未合入）映射为「被拒」；**PR 被拒 / 原库测试不通过 → 自动重开关联修复组**（修复完成 → 修复中，对应 6.2 回退规则）。
+  - **状态语义修正（迁移 0003_pr_closed_status）**：GitCode PR 只有 open/closed/merged 三态，`closed`（未合入）多为重发替代 → 映射「已关闭」；「被拒」保留为**纯人工语义**（是回退修复中的唯一 PR 触发），存量 auto 行的「被拒」已纠偏为「已关闭」。**PR 被拒（人工）/ 原库测试不通过 → 自动重开关联修复组**（修复完成 → 修复中，对应 6.2 回退规则）。
 - PR 合入后，等待**原库 A 测试人员**出测试结果（我们的测试只管私仓）；结果由平台任一角色录入：`通过 / 不通过 / 待定 / 无结果` + 备注。
 - 全链路终态：问题综合状态 = `原库测试通过`。原库测试不通过 → 问题回退到 `修复中`，走下一轮修复（新 commit 开新修复组，关联沿用）。
 
@@ -261,7 +267,7 @@ upstream_prs 原库PR（人工录入，关联修复组与四类条目，跟踪�
 
 - **问题族（issue_families）**：同库内，跨批次（0.72_0824 → 0.72_0829）或跨版本（0.72 → 0.77）再现的同一问题挂到同一族。
 - **规则自动关联（已实现 2026-09-01，`internal/aggregate`）**：同库 + `file + symbol` 一致 + 标题相似度 ≥0.7 → 命中则挂既有族、无命中族则自动建族；**白盒解析入库后自动执行**。**挂族/建族/摘族时自动重算**族内问题覆盖的 `framework_version` 去重集合 → 维护 `is_cross_version`（集合 >1）与 `cross_versions`，不手工填写。人工建族/挂族/摘族 API 通道保留。
-- 二期增强（待做）：AI 关联（复用 opencode 预审通道）。
+- ~~二期增强（待做）：AI 关联~~ → **AI 归族已实现（2026-09-03）**：`POST /api/libraries/{id}/families/ai-merge`（dev/admin）复用 pi 预审通道——既有族清单 + 未挂族问题（上限 50/100）送 pi，输出 assignments 挂既有族或建 NEW 族。族成员支持页面增删（挂入弹窗搜索本库未挂族问题 / 成员行摘出）。
 - **确认状态不继承**：新批次条目重新走双角色确认（已确认决策）。
 - 修复原则对齐：优先修共性问题（跨版本），族视图按 `cross_versions` 覆盖度排序提示开发。
 
@@ -282,6 +288,13 @@ upstream_prs 原库PR（人工录入，关联修复组与四类条目，跟踪�
 6. **数据统计页**：三线漏斗（白盒 10 阶段：扫描发现→复核→开发确认→测试确认→挂修复组→修复完成→测试集验证→PR 提交→合入→原库测试通过；黑盒/灰盒：生成→编译→开发执行→测试执行→不通过关联问题→随修复闭环）+ 按库过程矩阵（发现/确认/修复/验证/合入/原库通过/用例通过率横向对比）。口径见 6.2。
 7. **admin 页**：库/批次注册、同步触发与日志、指派、审计、预审批量失败告警。
 
+> **2026-09-03/04 页面与交互追认**（实现为准，原型为视觉基准）：
+> - 新增**问题族专页**（#/families：族卡片 + 成员表 + 挂入/摘出/改名 + AI 归族）与**问题总表**（#/allfindings：跨库检索 + 库/版本/状态/等级/判定筛选 + 分页）。
+> - **确认交互全站页面内联，弹窗移除**：白盒问题/三类用例详情页统一为「左内容 2/3 滚动 + 右侧 1/3 吸顶确认面板」（sticky，开发/测试两节纵列，有权限内联编辑、无权限只读归因）；列表页点确认格直接跳详情；测试集（无详情页）行内展开编辑器。问题详情「确认记录」tab 已并入右侧面板删除。
+> - 问题/用例详情页头部支持「‹ 上一条 / 下一条 › + i/N」连续确认，导航口径沿用列表页筛选。
+> - **批次=分支展示统一**：全站以 branch_name 标识批次（framework_version/batch_date 保留驱动统计与 cross_versions，不做分支名解析）。
+> - commit/PR 一律链接化跳 GitCode 详情；工作台加字段筛选（类型/负责人/待办/搜索）与统一委派入口；修复组/PR 列表加多维筛选；全实体 CRUD 补齐（编辑库批次/删组/删 PR/改族名）。
+
 ## 13. API 设计（REST，风格同 autofix）
 
 认证：UI cookie（`POST /api/auth/login`），自动化 Bearer / X-API-Token。
@@ -300,25 +313,28 @@ upstream_prs 原库PR（人工录入，关联修复组与四类条目，跟踪�
 - `POST|GET /api/upstream-prs`、`PUT /api/upstream-prs/{id}`（状态 + 原库测试结果）
 - `GET /api/stats`（进度/质量统计）、`GET /api/export/*.xlsx`（二期）
 - `GET /api/meta/filters`、在线 OpenAPI 文档（同 autofix docs.go 模式）
+- **2026-09-03/04 新增**（完整契约以 `docs/openapi.yaml` 为准）：`GET /api/findings`（问题总表）、`GET /api/stats/members`（按人产出）、`GET /api/libraries-progress`（全库进度单请求）、`POST /api/libraries/assign-owners`（统一委派）、`DELETE /api/fix-groups/{id}`、`DELETE /api/upstream-prs/{id}`、`PUT /api/families/{id}`、`POST|DELETE /api/fix-groups/{id}/links`（问题详情挂/摘组）、`POST /api/libraries/{id}/families/ai-merge`（AI 归族）、`POST /api/fix-groups/{id}/precheck`（单组重试）、`POST /api/admin/precheck-retry-failed`（批量重试）、`POST /api/batches/{id}/reset-baseline`。
 
 ## 14. 部署方案
 
-- 服务器：与 autofix 同台阿里云（203.0.113.11），端口 :8081，自签 TLS（复用 tlscert 思路）。
-- 目录 `/opt/scanfix/`：`scanfix`（二进制）、`config.json`（chmod 600）、`data/app.db`、`data/repos/`（mirror 克隆）、`backups/`。
+- 服务器：~~与 autofix 同台阿里云（203.0.113.11）~~ **已迁移 203.0.113.10（2026-09-03，老机已停用）**，端口 :8081，自签 TLS（复用 tlscert 思路）。
+- 目录 `/opt/scanfix/`：`scanfix`（二进制）、`config.json`（chmod 600）、`data/app.db`、`data/repos/`（mirror 克隆）、`backups/`。运行用户 admin。
 - systemd 服务 `scanfix.service`（复用 autofix 单元模板改端口/路径）。
-- 服务器依赖：`git`（GitCode 凭证拉私仓）、`opencode`（AI 预审，保持登录态）。
+- 服务器依赖：`git`（GitCode 凭证拉私仓）、node v22（/opt/node）+ **pi 0.74.2**（AI 预审，`~/.pi/agent/models.json` 配 kimi-for-coding 主 / volceapi 备；一期为 opencode，已替换）。
 - `build-linux.sh` 从 autofix 复制改造：服务名/路径/端口参数化，保留迁移门禁、`--push --restart`、`--status` 等开关；`--push-db/--pull-db` 同样仅限播种/灾备。
 - 数据库变更铁律照搬 autofix：schema.sql + migrations.go append-only 幂等迁移，绝不拉推整库。
 
 ## 15. 一期 / 二期划分
 
-**一期（MVP）**：✅ **已全部完成（2026-09-01）**——库/批次注册（网页+API）、定时同步 + 四类产物解析、四标签页双角色确认、修复 commit 拉取 + 聚合修复组 + 人工确认（四多选）、opencode AI 预审（含降级）、测试集解析 + 测试验证、PR 人工录入 + 状态 + 原库测试结果、基础统计、问题族人工建族/挂族。
+**一期（MVP）**：✅ **已全部完成（2026-09-01）**——库/批次注册（网页+API）、定时同步 + 四类产物解析、四标签页双角色确认、修复 commit 拉取 + 聚合修复组 + 人工确认（四多选）、AI 预审（含降级；一期 opencode，2026-09 已换 pi agent 多后端）、测试集解析 + 测试验证、PR 人工录入 + 状态 + 原库测试结果、基础统计、问题族人工建族/挂族。
 
 **二期**：
-- ✅ 问题族规则自动关联（2026-09-01）：同库 file+symbol 一致 + 标题相似 ≥0.7 → 挂既有族或自动建族，白盒解析入库后自动执行（见第 11 节）。AI 关联增强仍待做。
-- ✅ PR 自动拉取（2026-09-01）：白名单过滤（仅跟踪目标分支 ∈ 批次 base_branch 且源分支 ∈ 扫描/base 分支的 PR，天然排除非我方提交），`internal/prsync` + `sync.pr_auto_pull` 开关，详见第 10 节。
+- ✅ 问题族规则自动关联（2026-09-01）：同库 file+symbol 一致 + 标题相似 ≥0.7 → 挂既有族或自动建族，白盒解析入库后自动执行（见第 11 节）。
+- ✅ AI 归族（2026-09-03）：复用 pi 通道，见第 11 节；问题族专页 + 成员增删同步落地。
+- ✅ PR 自动拉取（2026-09-01；2026-09-03 升级为作者白名单 + 滚动窗口 + closed→已关闭语义）：详见第 10 节。
 - ✅ Excel 导出（2026-09-01）：列契约对齐 VOD-SCAN export.py——**WHITEBOX 20 列 / BLACKBOX 21 列**（export.py 注释自称 21 有误）：来源/编号/库名/责任人/AI判定/测试判定/issue/PR 闭环字段；`GET /api/export/whitebox.xlsx|blackbox.xlsx`。
-- ⏳ feature-gap（暂缓）、待确认通知提醒：仍为待办。
+- ✅ 2026-09-03/04 集中迭代：全分支增量收集 + commit 作者白名单、批次=分支展示统一、确认全站内联（吸顶面板+上一条/下一条）、全实体 CRUD 补齐、预审批量重试、性能优化（loadChainsBatch 消 N+1，生产漏斗 1123ms→51ms；全库进度单请求）、统一委派 + 工作台筛选、问题总表、按人产出统计。
+- ⏳ feature-gap（暂缓）、待确认通知提醒、表头排序、图片附件+灯箱（可移植 autofix attachments）、导出筛选联动、审计清理：仍为待办。
 
 ## 16. 风险与开放问题
 
@@ -328,7 +344,7 @@ upstream_prs 原库PR（人工录入，关联修复组与四类条目，跟踪�
 | 灰盒用例在 markdown 报告中，结构化弱 | 解析 GB-C01-NNN 编号清单，详情展示报告原文 |
 | bug-demo 用例三种格式并存（① `testCases.ts`+`cases/chunk_*.ts` TS 常量非 JSON；② `bug-demo-cases/index.json`+`items/*.json` JSON 索引；③ 单文件 `cases.ts` CaseMeta） | 解析器按 ②→①→③ 优先级兼容三格式；HAP 在 `bug_demo/` 或仓库根 `outputs/*whitebox*.hap`（部分 signed），排除 `.bug_demo.building-*` 暂存目录；长期可推动 VOD-SCAN 统一 JSON 导出 |
 | 私仓 mirror 磁盘占用（25+ 库） | mirror 不 checkout；必要时评估 `--filter=blob:none`（GitCode 支持性待验证） |
-| opencode 登录态过期 | 预审失败降级手动；admin 页告警 |
+| AI 预审后端不可用（pi provider 失效/登录过期） | 多后端自动降级（kimi 主 volceapi 备）；全挂则预审失败降级手动；admin 页告警 + 批量重试 |
 | VOD-SCAN chore 提交混入修复池 | message 前缀黑名单可配 |
 | 同批次产物重扫覆盖 | 自然键 upsert + 人工确认保留 + needs_review 标记 |
 | 测试集路径/格式未与开发约定 | 一期固化 `fix_verify/test-cases.json` 约定 + 平台模板下载 |
@@ -341,5 +357,5 @@ upstream_prs 原库PR（人工录入，关联修复组与四类条目，跟踪�
 
 ## 17. 与 sister-platform 的复用清单
 
-直接复制改造：`internal/db`（迁移框架）、`internal/auth`（会话，扩 dev/test 角色）、`internal/api`（路由/中间件/SPA/docs 骨架）、`internal/backup`、`internal/tlscert`、`build-linux.sh`、`deploy/systemd`、前端 SPA 壳（登录/列表/详情布局）。全新实现：gitfetch 同步器、五类产物解析器、聚合器、opencode 预审、四标签页与修复组交互。
+直接复制改造：`internal/db`（迁移框架）、`internal/auth`（会话，扩 dev/test 角色）、`internal/api`（路由/中间件/SPA/docs 骨架）、`internal/backup`、`internal/tlscert`、`build-linux.sh`、`deploy/systemd`、前端 SPA 壳（登录/列表/详情布局）。全新实现：gitfetch 同步器、五类产物解析器、聚合器、AI 预审（pi agent）、四标签页与修复组交互。
 

@@ -10,6 +10,16 @@ paths:
       responses:
         '200':
           description: ok
+  /api/docs:
+    get:
+      summary: 在线 API 文档（内嵌渲染 openapi.yaml）
+      responses:
+        '200': { description: HTML }
+  /api/openapi.yaml:
+    get:
+      summary: 本 OpenAPI 规格原文
+      responses:
+        '200': { description: YAML }
   /api/auth/login:
     post:
       summary: 登录（种会话 cookie）
@@ -217,6 +227,10 @@ paths:
       responses:
         '200': { description: ok }
         '403': { description: 需要开发角色 }
+    delete:
+      summary: 删除修复组（dev/admin；软删，组内 commit 保留但不可见）
+      responses:
+        '200': { description: ok }
   /api/fix-groups/{id}/commits:
     put:
       summary: 人工并组/移出（dev/admin；body {commit_id,target_group_id?}，空 target=移出新组）
@@ -273,6 +287,10 @@ paths:
       summary: 更新 PR（状态等 dev/admin；upstream_test_result/note 三角色均可）
       responses:
         '200': { description: 更新后 PR }
+    delete:
+      summary: 删除 PR 记录（dev/admin；仅删平台记录）
+      responses:
+        '200': { description: ok }
   /api/stats/funnel:
     get:
       summary: 三线漏斗 + 按库过程矩阵（口径见设计 6.2）
@@ -304,6 +322,10 @@ paths:
       responses:
         '201': { description: 创建成功 }
   /api/families/{id}:
+    put:
+      summary: 修改问题族标题/备注（dev/admin）
+      responses:
+        '200': { description: ok }
     delete:
       summary: 删族（dev/admin；族内问题自动摘除，不删问题）
       responses:
@@ -328,6 +350,11 @@ paths:
       summary: 重聚修复组（admin；解散「待确认且无关联无确认」朴素组按聚合规则重组）
       responses:
         '200': { description: 每库 解散/新建/移动 统计 }
+  /api/admin/precheck-retry-failed:
+    post:
+      summary: 批量重试失败/未预审组（admin；对全部 failed 或从未预审的非空组逐个入队，全局串行）
+      responses:
+        '200': { description: '{enqueued}' }
   /api/admin/backups:
     get:
       summary: 备份快照列表（admin）
@@ -364,21 +391,6 @@ paths:
       summary: 导出黑盒用例 Excel（21 列契约；?batch_id=|library_id= 限定范围）
       responses:
         '200': { description: xlsx 文件 }
-  /api/fix-groups/{id}#delete:
-    delete:
-      summary: 删除修复组（dev/admin；软删，组内 commit 保留但不可见）
-      responses:
-        '200': { description: ok }
-  /api/upstream-prs/{id}#delete:
-    delete:
-      summary: 删除 PR 记录（dev/admin；仅删平台记录）
-      responses:
-        '200': { description: ok }
-  /api/families/{id}#put:
-    put:
-      summary: 修改问题族标题/备注（dev/admin）
-      responses:
-        '200': { description: ok }
   /api/libraries/{id}/families/ai-merge:
     post:
       summary: AI 归族（dev/admin；pi 分析未挂族问题，挂既有族或建族，返回 {attached,created,skipped}）
