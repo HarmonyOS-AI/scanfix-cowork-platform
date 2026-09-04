@@ -117,12 +117,9 @@ func (s *Store) loadChainsBatch(ctx context.Context, findingIDs []string) (map[s
 	linkFilter := ""
 	args := []any{}
 	if len(findingIDs) > 0 {
-		ph := ""
-		for range findingIDs {
-			ph += ",?"
-		}
 		linkFilter = ` AND l.target_id IN (SELECT value FROM json_each(?))`
-		args = append(args, toJSON(findingIDs))
+		// UNION 两段各出现一次占位符，参数要补两份
+		args = append(args, toJSON(findingIDs), toJSON(findingIDs))
 	}
 	grows, err := s.DB.QueryContext(ctx, `
 		SELECT l.target_id, g.id, g.status FROM fix_links l

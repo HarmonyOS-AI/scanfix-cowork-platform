@@ -229,8 +229,23 @@ async function pageDash() {
     PG.libs = libs; PG.prog = exMap;
     // 待确认口径按角色：dev 看开发列、test 看测试列、admin 并列展示
     const pend = me.role === 'test' ? stats.findings - stats.findings_test_done : stats.findings - stats.findings_dev_done;
+    const df = PG.dashFilter || (PG.dashFilter = { type: '', owner: '', todo: '', q: '' });
     const rows = libs
       .filter((l) => !dashOnlyMine || l.dev_owner === me.username || l.test_owner === me.username)
+      .filter((l) => {
+        if (df.type && l.project_type !== df.type) return false;
+        if (df.owner && l.dev_owner !== df.owner && l.test_owner !== df.owner) return false;
+        if (df.todo === 'groups' && !(exMap[l.id]?.prog?.pending_groups > 0)) return false;
+        if (df.todo === 'findings') {
+          const p = exMap[l.id]?.prog || {};
+          if ((p.findings_total || 0) - (p.findings_confirmed || 0) <= 0) return false;
+        }
+        if (df.q) {
+          const q = df.q.toLowerCase();
+          if (!((l.name || '') + (l.private_repo_url || '') + (l.dev_owner || '') + (l.test_owner || '')).toLowerCase().includes(q)) return false;
+        }
+        return true;
+      })
       .map((l) => {
         const p = exMap[l.id]?.prog || {};
         const batches = exMap[l.id]?.batches || [];
@@ -266,6 +281,22 @@ async function pageDash() {
         <div class="card-h"><b>库列表</b>
           <label style="font-size:13px;color:var(--sub);margin-left:12px">
             <input type="checkbox" ${dashOnlyMine ? 'checked' : ''} onchange="dashOnlyMine=this.checked;pageDash()"> 只看我的</label>
+          <select style="width:auto" onchange="PG.dashFilter.type=this.value;pageDash()">
+            <option value="">类型：全部</option>
+            ${['rn', 'flutter', 'sdk'].map((t) => `<option value="${t}" ${PG.dashFilter?.type === t ? 'selected' : ''}>${t.toUpperCase()}</option>`).join('')}
+          </select>
+          <select style="width:auto" onchange="PG.dashFilter.owner=this.value;pageDash()">
+            <option value="">负责人：全部</option>
+            ${[...new Set(libs.flatMap((l) => [l.dev_owner, l.test_owner].filter(Boolean)))].map((o) => `<option ${PG.dashFilter?.owner === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}
+          </select>
+          <select style="width:auto" onchange="PG.dashFilter.todo=this.value;pageDash()">
+            <option value="">待办：全部</option>
+            <option value="findings" ${PG.dashFilter?.todo === 'findings' ? 'selected' : ''}>有待确认问题</option>
+            <option value="groups" ${PG.dashFilter?.todo === 'groups' ? 'selected' : ''}>有待确认修复组</option>
+          </select>
+          <input type="text" placeholder="搜索库名/地址/负责人" style="width:200px" value="${esc(PG.dashFilter?.q || '')}"
+            oninput="PG.dashFilter.q=this.value;pageDash();const n=this;n.focus();n.setSelectionRange(n.value.length,n.value.length)">
+          ${isAdmin() ? '<button class="btn btn-sm" onclick="openBulkAssign()">统一委派</button>' : ''}
           <div class="spacer"></div>
           ${isAdmin() ? '<button class="btn btn-sm" onclick="openAddLib()">+ 注册库</button>' : ''}
         </div>
@@ -304,6 +335,38 @@ async function submitAddLib() {
     });
     closeModal();
     route(); // 刷新当前页
+  } catch (err) { alert(err.message); }
+}
+
+// 统一委派弹窗：多选库 + 开发/测试负责人（留空不改）
+function openBulkAssign() {
+  openModal(`
+    <div class="modal-h"><b>统一委派负责人</b><div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
+    <div class="modal-b">
+      <div class="f-row"><label>选择库（多选）</label>
+        <div style="max-height:220px;overflow:auto;border:1px solid var(--line);border-radius:6px;padding:8px">
+          ${(PG.libs || []).map((l) => `<label class="ms-item"><input type="checkbox" class="ba-lib" value="${l.id}"><span class="t">${esc(l.name)}</span></label>`).join('')}
+        </div></div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+        <div class="f-row"><label>开发负责人（留空不改）</label><input type="text" id="ba_dev" placeholder="如 李咸柯"></div>
+        <div class="f-row"><label>测试负责人（留空不改）</label><input type="text" id="ba_test" placeholder="如 王昕"></div>
+      </div>
+    </div>
+    <div class="modal-f"><button class="btn" onclick="closeModal()">取消</button>
+      <button class="btn btn-pri" onclick="submitBulkAssign()">委派</button></div>`);
+}
+async function submitBulkAssign() {
+  const ids = [...document.querySelectorAll('.ba-lib:checked')].map((c) => c.value);
+  if (!ids.length) return alert('请选择至少一个库');
+  try {
+    const r = await apiPost('/api/libraries/assign-owners', {
+      library_ids: ids,
+      dev_owner: document.getElementById('ba_dev').value.trim(),
+      test_owner: document.getElementById('ba_test').value.trim(),
+    });
+    closeModal();
+    alert(`已委派 ${r.assigned} 个库`);
+    pageDash();
   } catch (err) { alert(err.message); }
 }
 

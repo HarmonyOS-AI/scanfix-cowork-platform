@@ -199,6 +199,24 @@ func (s *Store) DeleteLibrary(ctx context.Context, id string) (bool, error) {
 	})
 }
 
+// BulkAssignOwners 批量指派开发/测试负责人（统一委派）。
+func (s *Store) BulkAssignOwners(ctx context.Context, ids []string, devOwner, testOwner string) (int, error) {
+	n := 0
+	for _, id := range ids {
+		res, err := s.DB.ExecContext(ctx, `
+			UPDATE libraries SET dev_owner=COALESCE(NULLIF(?,''),dev_owner),
+			       test_owner=COALESCE(NULLIF(?,''),test_owner)
+			WHERE id=? AND deleted_at IS NULL`, devOwner, testOwner, id)
+		if err != nil {
+			return n, err
+		}
+		if c, _ := res.RowsAffected(); c > 0 {
+			n++
+		}
+	}
+	return n, nil
+}
+
 // ---------- ScanBatch ----------
 
 // ScanBatch 一个扫描批次（库 × 私仓扫描分支）。

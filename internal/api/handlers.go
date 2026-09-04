@@ -112,6 +112,34 @@ func (s *Server) deleteLibrary(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]string{"status": "ok"})
 }
 
+// assignOwners POST /api/libraries/assign-owners（admin）：批量统一委派开发/测试负责人。
+func (s *Server) assignOwners(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		LibraryIDs []string `json:"library_ids"`
+		DevOwner   string   `json:"dev_owner"`
+		TestOwner  string   `json:"test_owner"`
+	}
+	if err := decode(r, &in); err != nil {
+		writeErr(w, 400, "请求体格式错误")
+		return
+	}
+	if len(in.LibraryIDs) == 0 {
+		writeErr(w, 400, "library_ids 不能为空")
+		return
+	}
+	if in.DevOwner == "" && in.TestOwner == "" {
+		writeErr(w, 400, "至少填一个负责人")
+		return
+	}
+	n, err := s.st.BulkAssignOwners(r.Context(), in.LibraryIDs, in.DevOwner, in.TestOwner)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	s.st.Audit(r.Context(), auth.FromContext(r.Context()).Username, "assign_owners", "library", "", in)
+	writeJSON(w, 200, map[string]int{"assigned": n})
+}
+
 // ---------- ScanBatch ----------
 
 func (s *Server) listBatches(w http.ResponseWriter, r *http.Request) {

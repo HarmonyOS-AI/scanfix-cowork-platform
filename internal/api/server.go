@@ -54,6 +54,7 @@ func (s *Server) Handler() http.Handler {
 	// 库
 	mux.HandleFunc("GET /api/libraries", s.auth(s.listLibraries, false))
 	mux.HandleFunc("POST /api/libraries", s.auth(s.createLibrary, true))
+	mux.HandleFunc("POST /api/libraries/assign-owners", s.auth(s.assignOwners, true))
 	mux.HandleFunc("GET /api/libraries/{id}", s.auth(s.getLibrary, false))
 	mux.HandleFunc("PUT /api/libraries/{id}", s.auth(s.updateLibrary, true))
 	mux.HandleFunc("DELETE /api/libraries/{id}", s.auth(s.deleteLibrary, true))
