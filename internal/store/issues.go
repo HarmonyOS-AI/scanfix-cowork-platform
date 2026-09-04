@@ -476,3 +476,124 @@ func toJSON(v any) string {
 	}
 	return string(b)
 }
+
+// FindingFilter 全局问题总表筛选条件。
+type FindingFilter struct {
+	LibraryID string
+	Framework string
+	Derived   string // 综合状态
+	Severity  string
+	Verdict   string // 任一列判定值
+	Keyword   string
+	Page      int
+	PageSize  int
+}
+
+// PagedFindings 分页结果。
+type PagedFindings struct {
+	Total int       `json:"total"`
+	Items []Finding `json:"items"`
+}
+
+// ListAllFindings 全局问题总表：全库检索 + 筛选 + 分页（综合状态派生用批量链）。
+func (s *Store) ListAllFindings(ctx context.Context, f FindingFilter) (*PagedFindings, error) {
+	cond := `f.deleted_at IS NULL AND b.deleted_at IS NULL AND l.deleted_at IS NULL`
+	args := []any{}
+	if f.LibraryID != "" {
+		cond += ` AND l.id=?`
+		args = append(args, f.LibraryID)
+	}
+	if f.Framework != "" {
+		cond += ` AND b.framework_version=?`
+		args = append(args, f.Framework)
+	}
+	if f.Verdict != "" {
+		cond += ` AND (f.dev_verdict=? OR f.test_verdict=?)`
+		args = append(args, f.Verdict, f.Verdict)
+	}
+	if f.Severity != "" {
+		cond += ` AND f.dev_severity=?`
+		args = append(args, f.Severity)
+	}
+	if f.Keyword != "" {
+		cond += ` AND (f.finding_key LIKE ? OR f.title LIKE ? OR f.file LIKE ?)`
+		kw := "%" + f.Keyword + "%"
+		args = append(args, kw, kw, kw)
+	}
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT f.id,f.batch_id,f.finding_key,f.title,COALESCE(f.problem_type,''),COALESCE(f.checklist_category,''),
+		       COALESCE(f.file,''),COALESCE(f.line,0),COALESCE(f.symbol,''),COALESCE(f.description,''),
+		       COALESCE(f.needs_review,0),COALESCE(f.family_id,''),COALESCE(fam.title,''),
+		       COALESCE(f.dev_verdict,'待确认'),COALESCE(f.dev_problem_type,''),COALESCE(f.dev_severity,''),
+		       COALESCE(f.dev_note,''),COALESCE(f.dev_confirmed_by,''),COALESCE(f.dev_confirmed_at,0),
+		       COALESCE(f.test_verdict,'待确认'),COALESCE(f.test_note,''),COALESCE(f.test_confirmed_by,''),COALESCE(f.test_confirmed_at,0),
+		       COALESCE(l.name,'')
+		FROM whitebox_findings f
+		JOIN scan_batches b ON b.id=f.batch_id
+		JOIN libraries l ON l.id=b.library_id
+		LEFT JOIN issue_families fam ON fam.id=f.family_id
+		WHERE `+cond+` ORDER BY f.updated_at DESC`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Finding{}
+	for rows.Next() {
+		var f2 Finding
+		if err := rows.Scan(&f2.ID, &f2.BatchID, &f2.FindingKey, &f2.Title, &f2.ProblemType, &f2.ChecklistCategory,
+			&f2.File, &f2.Line, &f2.Symbol, &f2.Description,
+			&f2.NeedsReview, &f2.FamilyID, &f2.FamilyTitle,
+			&f2.DevVerdict, &f2.DevProblemType, &f2.DevSeverity, &f2.DevNote, &f2.DevConfirmedBy, &f2.DevConfirmedAt,
+			&f2.TestVerdict, &f2.TestNote, &f2.TestConfirmedBy, &f2.TestConfirmedAt, &f2.LibraryName); err != nil {
+			return nil, err
+		}
+		out = append(out, f2)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// 综合状态批量派生
+	ids := make([]string, len(out))
+	for i := range out {
+		ids[i] = out[i].ID
+	}
+	chains, err := s.loadChainsBatch(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		c := chains[out[i].ID]
+		if c == nil {
+			c = &findingChain{}
+		}
+		out[i].DerivedStatus = deriveFindingStatus(out[i].DevVerdict, out[i].TestVerdict,
+			c.GroupStatuses, c.VerifyTotal, c.VerifyPass, c.LatestPRStatus, c.LatestUpstreamRes)
+	}
+	// 综合状态筛选（派生后内存过滤）
+	if f.Derived != "" {
+		filtered := []Finding{}
+		for _, x := range out {
+			if x.DerivedStatus == f.Derived {
+				filtered = append(filtered, x)
+			}
+		}
+		out = filtered
+	}
+	// 分页
+	if f.PageSize <= 0 {
+		f.PageSize = 50
+	}
+	if f.Page <= 0 {
+		f.Page = 1
+	}
+	total := len(out)
+	start := (f.Page - 1) * f.PageSize
+	if start > total {
+		start = total
+	}
+	end := start + f.PageSize
+	if end > total {
+		end = total
+	}
+	return &PagedFindings{Total: total, Items: out[start:end]}, nil
+}

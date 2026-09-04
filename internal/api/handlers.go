@@ -234,6 +234,22 @@ func (s *Server) deleteBatch(w http.ResponseWriter, r *http.Request) {
 
 // ---------- 白盒问题：双角色确认 ----------
 
+// listAllFindings GET /api/findings（全局问题总表：跨库检索+筛选+分页）。
+func (s *Server) listAllFindings(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	out, err := s.st.ListAllFindings(r.Context(), store.FindingFilter{
+		LibraryID: q.Get("library_id"), Framework: q.Get("framework"),
+		Derived: q.Get("derived_status"), Severity: q.Get("severity"),
+		Verdict: q.Get("verdict"), Keyword: q.Get("q"),
+		Page: intQuery(r, "page", 1), PageSize: intQuery(r, "page_size", 50),
+	})
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, out)
+}
+
 func (s *Server) listFindings(w http.ResponseWriter, r *http.Request) {
 	out, err := s.st.ListFindings(r.Context(), r.PathValue("id"))
 	if err != nil {

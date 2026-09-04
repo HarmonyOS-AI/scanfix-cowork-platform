@@ -68,6 +68,7 @@ func (s *Server) Handler() http.Handler {
 
 	// 白盒问题（骨架：列表 + 双角色确认；黑盒/灰盒/Demo/测试集/修复组接口随迭代追加）
 	mux.HandleFunc("GET /api/batches/{id}/findings", s.auth(s.listFindings, false))
+	mux.HandleFunc("GET /api/findings", s.auth(s.listAllFindings, false))
 	mux.HandleFunc("PUT /api/findings/{id}/dev-confirm", s.auth(s.devConfirm, false))
 	mux.HandleFunc("PUT /api/findings/{id}/test-confirm", s.auth(s.testConfirm, false))
 	mux.HandleFunc("GET /api/issues/{id}", s.auth(s.getIssue, false))
@@ -107,6 +108,7 @@ func (s *Server) Handler() http.Handler {
 	// 统计
 	mux.HandleFunc("GET /api/stats", s.auth(s.stats, false))
 	mux.HandleFunc("GET /api/stats/funnel", s.auth(s.statsFunnel, false))
+	mux.HandleFunc("GET /api/stats/members", s.auth(s.statsMembers, false))
 	mux.HandleFunc("GET /api/libraries/{id}/progress", s.auth(s.libraryProgress, false))
 	mux.HandleFunc("GET /api/libraries-progress", s.auth(s.allLibraryProgress, false))
 	mux.HandleFunc("GET /api/meta/filters", s.auth(s.metaFilters, false))

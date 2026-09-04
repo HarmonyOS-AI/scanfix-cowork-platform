@@ -48,3 +48,15 @@ func (s *Server) allLibraryProgress(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, out)
 }
+
+// statsMembers GET /api/stats/members?from=&to=（按人产出统计）。
+func (s *Server) statsMembers(w http.ResponseWriter, r *http.Request) {
+	from := int64(intQuery(r, "from", 0))
+	to := int64(intQuery(r, "to", 0))
+	out, err := s.st.StatsMembers(r.Context(), from, to)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, out)
+}

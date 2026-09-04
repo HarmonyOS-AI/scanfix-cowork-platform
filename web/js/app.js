@@ -198,6 +198,7 @@ function route() {
     case 'case': return pageCase(parts[1], parts[2]);
     case 'fixgroups': return pageFixGroups();
     case 'fixgroup': return pageFixGroup(parts[1]);
+    case 'allfindings': return pageAllFindings();
     case 'families': return pageFamilies();
     case 'testsuites': return pageTestSuites();
     case 'prs': return pagePRs();
@@ -1339,6 +1340,68 @@ async function reopenGroup(id) {
   } catch (err) { alert(err.message); }
 }
 
+// ==================== 7.2 问题总表 #/allfindings（跨库检索，姊妹工程 viewTotal 对应物） ====================
+PG.afFilter = PG.afFilter || { library_id: '', framework: '', derived_status: '', severity: '', verdict: '', q: '', page: 1 };
+async function pageAllFindings() {
+  const _s = PG._seq;
+  setNav('allfindings'); setCrumb('问题总表');
+  renderIntoS(_s, '<div class="empty">加载中…</div>');
+  try {
+    const f = PG.afFilter;
+    const qs = `library_id=${f.library_id}&framework=${encodeURIComponent(f.framework)}&derived_status=${encodeURIComponent(f.derived_status)}&severity=${f.severity}&verdict=${encodeURIComponent(f.verdict)}&q=${encodeURIComponent(f.q)}&page=${f.page}&page_size=50`;
+    const [d, libs, meta] = await Promise.all([
+      api(`/api/findings?${qs}`), api('/api/libraries'), api('/api/meta/filters'),
+    ]);
+    const rows = (d.items || []).map((x) => `<tr>
+      <td class="mono link" style="white-space:nowrap" onclick="go('#/issue/${x.id}')">${esc(x.finding_key)}</td>
+      <td><b>${esc(x.title)}</b>${x.needs_review ? tag('t-warn', '需复核') : ''}${x.family_title ? `<div style="font-size:12px;color:var(--purple)">${esc(x.family_title)}</div>` : ''}</td>
+      <td class="mono" style="font-size:12px">${esc(x.library_name || '')}</td>
+      <td>${problemTypeTag(x.problem_type)}</td>
+      <td>${severityTag(x.dev_severity)}</td>
+      <td class="mono">${esc(x.file || '')}${x.line ? ':' + x.line : ''}</td>
+      <td>${verdictTag(x.dev_verdict)}</td><td>${verdictTag(x.test_verdict)}</td>
+      <td>${statusTag(x.derived_status)}</td></tr>`).join('');
+    const pages = Math.max(1, Math.ceil(d.total / 50));
+    renderIntoS(_s, `
+      <div class="filter-bar">
+        <select onchange="PG.afFilter.library_id=this.value;PG.afFilter.page=1;pageAllFindings()">
+          <option value="">库：全部</option>
+          ${libs.map((l) => `<option value="${l.id}" ${l.id === f.library_id ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}
+        </select>
+        <select onchange="PG.afFilter.framework=this.value;PG.afFilter.page=1;pageAllFindings()">
+          <option value="">框架版本：全部</option>
+          ${(meta.framework_versions || []).map((v) => `<option ${v === f.framework ? 'selected' : ''}>${esc(v)}</option>`).join('')}
+        </select>
+        <select onchange="PG.afFilter.derived_status=this.value;PG.afFilter.page=1;pageAllFindings()">
+          <option value="">综合状态：全部</option>
+          ${(meta.derived_statuses || []).map((v) => `<option ${v === f.derived_status ? 'selected' : ''}>${esc(v)}</option>`).join('')}
+        </select>
+        <select onchange="PG.afFilter.severity=this.value;PG.afFilter.page=1;pageAllFindings()">
+          <option value="">等级：全部</option>
+          ${(meta.severities || []).map((v) => `<option ${v === f.severity ? 'selected' : ''}>${esc(v)}</option>`).join('')}
+        </select>
+        <select onchange="PG.afFilter.verdict=this.value;PG.afFilter.page=1;pageAllFindings()">
+          <option value="">判定：全部</option>
+          ${(meta.verdicts || []).map((v) => `<option ${v === f.verdict ? 'selected' : ''}>${esc(v)}</option>`).join('')}
+        </select>
+        <input type="text" placeholder="搜索编号/标题/文件" style="width:220px" value="${esc(f.q)}"
+          onkeydown="if(event.key==='Enter'){PG.afFilter.q=this.value;PG.afFilter.page=1;pageAllFindings()}">
+        <span class="mono">共 ${d.total} 条</span>
+      </div>
+      <div class="card"><div class="card-b" style="padding:0">
+      <table>
+        <tr><th>编号</th><th>标题</th><th>类型</th><th>等级</th><th>位置</th><th>开发确认</th><th>测试确认</th><th>综合状态</th></tr>
+        ${rows || emptyRow(8)}
+      </table>
+      </div></div>
+      <div style="display:flex;gap:10px;align-items:center;justify-content:flex-end">
+        <button class="btn btn-sm" ${f.page <= 1 ? 'disabled' : ''} onclick="PG.afFilter.page--;pageAllFindings()">‹ 上一页</button>
+        <span class="mono">${f.page} / ${pages}</span>
+        <button class="btn btn-sm" ${f.page >= pages ? 'disabled' : ''} onclick="PG.afFilter.page++;pageAllFindings()">下一页 ›</button>
+      </div>`);
+  } catch (err) { pageError(err); }
+}
+
 // ==================== 7.5 问题族 #/families ====================
 // 族视图：跨版本共性优先（后端已按 is_cross_version DESC 排序），成员可跳问题详情。
 async function pageFamilies() {
@@ -1692,6 +1755,26 @@ async function submitPRUpdate(id) {
 }
 
 // ==================== 10. 数据统计 #/stats ====================
+// 成员产出卡（按人聚合归因列）
+async function loadMemberStats() {
+  try {
+    const d = await api('/api/stats/members');
+    const el = document.getElementById('memberStats');
+    if (!el) return;
+    const rows = Object.values(d)
+      .sort((a, b) => (b.findings_dev + b.findings_test + b.cases_dev + b.cases_test) - (a.findings_dev + a.findings_test + a.cases_dev + a.cases_test))
+      .map((m) => `<tr>
+        <td><b>${esc(m.username)}</b></td>
+        <td>${m.findings_dev || '—'}</td><td>${m.findings_test || '—'}</td>
+        <td>${m.cases_dev || '—'}</td><td>${m.cases_test || '—'}</td>
+        <td>${m.suite_dev || '—'}</td><td>${m.suite_test || '—'}</td>
+        <td>${m.groups_confirmed || '—'}</td><td>${m.prs_submitted || '—'}</td></tr>`).join('');
+    el.innerHTML = `<table>
+      <tr><th>成员</th><th>确认问题(开)</th><th>确认问题(测)</th><th>执行用例(开)</th><th>执行用例(测)</th><th>自验测试集</th><th>验证测试集</th><th>确认修复组</th><th>录入 PR</th></tr>
+      ${rows || emptyRow(9)}
+    </table>`;
+  } catch {}
+}
 function funRow(lbl, n, total, color) {
   const pct = total ? Math.round((n / total) * 100) : 0;
   return `<div class="fun-row"><span class="fun-lbl">${lbl}</span>
@@ -1704,6 +1787,7 @@ async function pageStats() {
   renderIntoS(_s, '<div class="empty">加载中…</div>');
   try {
     const f = await api('/api/stats/funnel');
+    loadMemberStats();
     const w = f.whitebox, bb = f.blackbox, gb = f.graybox;
     const green = 'linear-gradient(90deg,var(--ok),#4ade80)';
     const purple = 'linear-gradient(90deg,var(--purple),#a78bfa)';
@@ -1749,6 +1833,7 @@ async function pageStats() {
           ${funRow('随修复闭环', gb.closed, gb.total, 'var(--ok)')}
         </div></div>
       </div>
+      <div class="card" style="grid-column:1/3"><div class="card-h"><b>成员产出</b><span class="mono">双角色确认/执行/验证/录入归因</span></div><div class="card-b" style="padding:0" id="memberStats"><div class="empty">加载中…</div></div></div>
       <div class="card"><div class="card-h"><b>按库过程矩阵</b><span class="mono">发现 → 确认 → 修复 → 验证 → 合入 → 原库通过</span></div><div class="card-b" style="padding:0">
       <table>
         <tr><th>库</th><th>批次</th><th>发现</th><th>任一方有效</th><th>修复完成</th><th>验证通过</th><th>PR/合入</th><th>原库通过</th><th>用例通过(开/测)</th></tr>

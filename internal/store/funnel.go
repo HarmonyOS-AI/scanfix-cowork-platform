@@ -417,3 +417,76 @@ func (s *Store) AllLibraryProgress(ctx context.Context) (map[string]*LibraryProg
 	brows.Close()
 	return out, nil
 }
+
+// MemberStats 一个成员的产出统计。
+type MemberStats struct {
+	Username        string `json:"username"`
+	FindingsDev     int    `json:"findings_dev"`     // 开发确认问题数
+	FindingsTest    int    `json:"findings_test"`    // 测试确认问题数
+	CasesDev        int    `json:"cases_dev"`        // 用例开发执行数
+	CasesTest       int    `json:"cases_test"`       // 用例测试执行数
+	SuiteDev        int    `json:"suite_dev"`        // 测试集开发自验数
+	SuiteTest       int    `json:"suite_test"`       // 测试集测试验证数
+	GroupsConfirmed int    `json:"groups_confirmed"` // 修复组确认数
+	PRsSubmitted    int    `json:"prs_submitted"`    // PR 录入数
+}
+
+// StatsMembers 按人产出统计（from/to 为 Unix 秒，0 不限）。
+func (s *Store) StatsMembers(ctx context.Context, from, to int64) (map[string]*MemberStats, error) {
+	out := map[string]*MemberStats{}
+	get := func(u string) *MemberStats {
+		if _, ok := out[u]; !ok {
+			out[u] = &MemberStats{Username: u}
+		}
+		return out[u]
+	}
+	// 统一：按「列名@时间列」逐表聚合
+	type q struct {
+		sql, userCol, timeCol string
+		apply                 func(*MemberStats, int)
+	}
+	qs := []q{
+		{"whitebox_findings", "dev_confirmed_by", "dev_confirmed_at", func(m *MemberStats, n int) { m.FindingsDev = n }},
+		{"whitebox_findings", "test_confirmed_by", "test_confirmed_at", func(m *MemberStats, n int) { m.FindingsTest = n }},
+		{"fix_groups", "dev_confirmed_by", "dev_confirmed_at", func(m *MemberStats, n int) { m.GroupsConfirmed = n }},
+		{"upstream_prs", "submitted_by", "submitted_at", func(m *MemberStats, n int) { m.PRsSubmitted = n }},
+	}
+	for _, t := range []string{"whitebox_demos", "blackbox_cases", "graybox_cases"} {
+		t := t
+		qs = append(qs,
+			q{t, "dev_by", "dev_at", func(m *MemberStats, n int) { m.CasesDev += n }},
+			q{t, "test_by", "test_at", func(m *MemberStats, n int) { m.CasesTest += n }})
+	}
+	qs = append(qs,
+		q{"test_suite_cases", "dev_by", "dev_at", func(m *MemberStats, n int) { m.SuiteDev = n }},
+		q{"test_suite_cases", "test_by", "test_at", func(m *MemberStats, n int) { m.SuiteTest = n }})
+	for _, qq := range qs {
+		sqlq := `SELECT ` + qq.userCol + `, COUNT(*) FROM ` + qq.sql + `
+			WHERE deleted_at IS NULL AND ` + qq.userCol + ` IS NOT NULL AND ` + qq.userCol + `<>''`
+		var args []any
+		if from > 0 {
+			sqlq += ` AND ` + qq.timeCol + ` >= ?`
+			args = append(args, from)
+		}
+		if to > 0 {
+			sqlq += ` AND ` + qq.timeCol + ` <= ?`
+			args = append(args, to)
+		}
+		sqlq += ` GROUP BY ` + qq.userCol
+		rows, err := s.DB.QueryContext(ctx, sqlq, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var u string
+			var n int
+			if err := rows.Scan(&u, &n); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			qq.apply(get(u), n)
+		}
+		rows.Close()
+	}
+	return out, nil
+}

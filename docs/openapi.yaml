@@ -393,3 +393,23 @@ paths:
       summary: 移除单条组级关联（dev/admin；body {target_type,target_id}）
       responses:
         '200': { description: '{removed}' }
+  /api/findings:
+    get:
+      summary: 全局问题总表（跨库检索；?library_id/framework/derived_status/severity/verdict/q/page/page_size）
+      responses:
+        '200': { description: '{total, items}' }
+  /api/stats/members:
+    get:
+      summary: 按人产出统计（?from=&to= Unix 秒；聚合确认/执行/验证/组确认/PR 录入归因列）
+      responses:
+        '200': { description: '{username: {...}}' }
+  /api/libraries/assign-owners:
+    post:
+      summary: 批量统一委派开发/测试负责人（admin；body {library_ids[],dev_owner?,test_owner?}，留空不改）
+      responses:
+        '200': { description: '{assigned}' }
+  /api/libraries-progress:
+    get:
+      summary: 全库进度一次返回（工作台用，消灭 N+1）
+      responses:
+        '200': { description: '{library_id: {...}}' }

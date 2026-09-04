@@ -437,6 +437,7 @@ type Finding struct {
 	NeedsReview       bool   `json:"needs_review"`
 	FamilyID          string `json:"family_id"`
 	FamilyTitle       string `json:"family_title"`
+	LibraryName       string `json:"library_name"`   // 全局总表展示用（ListAllFindings 填）
 	DerivedStatus     string `json:"derived_status"` // 综合状态（设计 6.2，查询期派生）
 	DevVerdict        string `json:"dev_verdict"`
 	DevProblemType    string `json:"dev_problem_type"`
