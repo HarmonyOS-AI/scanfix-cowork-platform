@@ -103,9 +103,71 @@ document.addEventListener('keydown', (e) => {
 });
 // 点击多选面板外部时收起面板（防遮挡保存按钮后无法操作）
 document.addEventListener('click', (e) => {
-  if (e.target.closest('.ms')) return;
-  document.querySelectorAll('.ms-panel.show').forEach((p) => p.classList.remove('show'));
+  if (!e.target.closest('.ms')) document.querySelectorAll('.ms-panel.show').forEach((p) => p.classList.remove('show'));
+  if (!e.target.closest('.pick')) document.querySelectorAll('.pick-pop').forEach((p) => { p.hidden = true; });
 });
+// ---------- 可搜索单选下拉（借鉴姊妹工程 ms 组件思路：按钮+浮层；库/批次/修复组等长列表输入过滤，替代原生 select） ----------
+// 用法：pickHTML(pid, items[{id,name}], curId, allLabel, cb) 渲染；选中后 cb(id)；allLabel 为空串则不给「全部」选项。
+// 动态改选项：pickSetItems(pid, items, curId)（如先选库再加载修复组）。
+PG._picks = {};
+function pickHTML(pid, items, curId, allLabel, cb) {
+  PG._picks[pid] = { items, allLabel, cb, cur: curId || '' };
+  const sel = items.find((x) => x.id === curId);
+  return `<span class="pick">
+    <button type="button" class="pick-toggle" id="pickbtn_${pid}" onclick="pickToggle(event,'${pid}')">${esc(sel ? sel.name : (allLabel || '请选择'))} ▾</button>
+    <div class="pick-pop" id="pickpop_${pid}" hidden>
+      <input type="text" placeholder="搜索…" oninput="pickRender('${pid}',this.value)">
+      <div class="pick-list" id="picklist_${pid}"></div>
+    </div></span>`;
+}
+function pickToggle(e, pid) {
+  e.stopPropagation();
+  const pop = document.getElementById('pickpop_' + pid);
+  if (!pop) return;
+  const show = pop.hidden;
+  document.querySelectorAll('.pick-pop').forEach((p) => { p.hidden = true; });
+  if (show) {
+    pop.hidden = false;
+    const q = pop.querySelector('input');
+    q.value = '';
+    pickRender(pid, '');
+    q.focus();
+  }
+}
+function pickRender(pid, q) {
+  const P = PG._picks[pid];
+  const list = document.getElementById('picklist_' + pid);
+  if (!P || !list) return;
+  const qq = (q || '').trim().toLowerCase();
+  const its = P.items.filter((i) => !qq || i.name.toLowerCase().includes(qq));
+  list.innerHTML =
+    (P.allLabel ? `<div class="pick-it${P.cur === '' ? ' on' : ''}" onclick="pickChoose('${pid}','')">${esc(P.allLabel)}</div>` : '') +
+    (its.map((i) => `<div class="pick-it${i.id === P.cur ? ' on' : ''}" onclick="pickChoose('${pid}','${i.id}')">${esc(i.name)}</div>`).join('') ||
+      '<div class="pick-it mono">无匹配</div>');
+}
+function pickChoose(pid, id) {
+  const P = PG._picks[pid];
+  document.querySelectorAll('.pick-pop').forEach((p) => { p.hidden = true; });
+  if (!P) return;
+  P.cur = id;
+  P.cb(id);
+}
+function pickSetItems(pid, items, curId) {
+  const P = PG._picks[pid];
+  if (!P) return;
+  P.items = items;
+  P.cur = curId || '';
+  const sel = items.find((x) => x.id === P.cur);
+  const btn = document.getElementById('pickbtn_' + pid);
+  if (btn) btn.textContent = (sel ? sel.name : (P.allLabel || '请选择')) + ' ▾';
+}
+// 弹窗长表格行过滤（挂族/关联修复组弹窗）
+function filterModalRows(input, tbodyId) {
+  const q = input.value.trim().toLowerCase();
+  document.querySelectorAll('#' + tbodyId + ' tr').forEach((tr) => {
+    tr.style.display = !q || tr.textContent.toLowerCase().includes(q) ? '' : 'none';
+  });
+}
 function segPick(el) {
   el.parentElement.querySelectorAll('.opt').forEach((o) => o.classList.remove('on'));
   el.classList.add('on');
@@ -399,9 +461,7 @@ async function pageBatch(batchId) {
           <button class="btn btn-sm" onclick="go('#/dash')">← 返回</button>
           <b style="font-size:17px">${esc(lib.name)}</b>
           ${lib.project_type ? tag('t-pri', lib.project_type.toUpperCase()) : ''}
-          <span>批次</span><select style="width:auto" onchange="go('#/batch/'+this.value)">
-            ${libBatches.map((x) => `<option value="${x.id}" ${x.id === b.id ? 'selected' : ''}>${esc(x.branch_name)}</option>`).join('')}
-          </select>
+          <span>批次</span>${pickHTML('batchSw', libBatches.map((x) => ({ id: x.id, name: x.branch_name })), b.id, '', (id) => go('#/batch/' + id))}
           <span class="mono">${esc(b.branch_name)} @ <a class="mono" href="${esc(lib.private_repo_url.replace(/\/$/, ''))}/commit/${esc(b.head_sha)}" target="_blank" rel="noopener noreferrer" title="查看 head commit">${sha8(b.head_sha)}</a></span>
           <div class="spacer"></div>
           <span class="mono">上次同步 ${fmtTime(b.last_synced_at)}</span>
@@ -694,7 +754,8 @@ async function openFamilyModal() {
         ${x.family_id ? `<div class="hint blue" style="display:flex;align-items:center">当前已挂族：${esc(x.family_title)}
           <div class="spacer"></div><button class="btn btn-sm" onclick="detachFamily()">摘族</button></div>` : ''}
         <div class="subttl">库内问题族（按跨版本覆盖排序）</div>
-        <table>${rows || emptyRow(2)}</table>
+        ${fams.length > 5 ? '<div class="f-row"><input type="text" placeholder="搜索族标题 / 成员编号…" oninput="filterModalRows(this,\'famPickTbl\')"></div>' : ''}
+        <table id="famPickTbl">${rows || emptyRow(2)}</table>
         <div class="subttl">新建族并挂入</div>
         <div class="f-row"><input type="text" id="fam_title" placeholder="族标题（如 边缘手势除零崩溃）"></div>
         <div class="f-row"><input type="text" id="fam_note" placeholder="备注（可选）"></div>
@@ -1002,7 +1063,9 @@ async function openToIssue() {
       <div class="f-row"><label><b>*</b> 方式</label>
         ${segHTML(['关联既有问题', '转出新问题'], '关联既有问题').replace('class="seg"', 'class="seg" id="tiSeg"')}
       </div>
-      <div class="f-row" id="tiFindRow"><label>选择既有问题（本批次）</label><select id="tiFinding"><option value="">加载中…</option></select></div>
+      <div class="f-row" id="tiFindRow"><label>选择既有问题（本批次）</label>
+        <input type="hidden" id="tiFinding">
+        ${pickHTML('tiFindPick', [], '', '', (id) => { document.getElementById('tiFinding').value = id; })}</div>
     </div>
     <div class="modal-f"><button class="btn" onclick="closeModal()">取消</button>
       <button class="btn btn-pri" onclick="submitToIssue()">提交</button></div>`);
@@ -1013,11 +1076,11 @@ async function openToIssue() {
   });
   try {
     const findings = await api(`/api/batches/${c.batch_id}/findings`);
-    document.getElementById('tiFinding').innerHTML =
-      findings.map((f) => `<option value="${f.id}">${esc(f.finding_key)} · ${esc(f.title)}</option>`).join('') ||
-      '<option value="">（本批次暂无问题）</option>';
+    const items = findings.map((f) => ({ id: f.id, name: `${f.finding_key} · ${f.title}` }));
+    pickSetItems('tiFindPick', items, items[0] ? items[0].id : '');
+    document.getElementById('tiFinding').value = items[0] ? items[0].id : '';
   } catch (err) {
-    document.getElementById('tiFinding').innerHTML = `<option value="">加载失败：${esc(err.message)}</option>`;
+    pickSetItems('tiFindPick', [{ id: '', name: `加载失败：${err.message}` }], '');
   }
 }
 async function submitToIssue() {
@@ -1060,10 +1123,7 @@ async function pageFixGroups() {
         <div class="spacer"></div>
         ${canDev() && groups.some((g) => g.ai_precheck_status === 'failed' || !g.ai_precheck_status) ? '<button class="btn btn-sm" onclick="retryAllPrecheck()">重试全部失败/未预审</button>' : ''}</div>
       <div class="filter-bar">
-        <select onchange="PG.fgLibFilter=this.value;pageFixGroups()">
-          <option value="">库：全部</option>
-          ${libs.map((l) => `<option value="${l.id}" ${l.id === PG.fgLibFilter ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}
-        </select>
+        ${pickHTML('fgLib', libs.map((l) => ({ id: l.id, name: l.name })), PG.fgLibFilter, '库：全部', (id) => { PG.fgLibFilter = id; pageFixGroups(); })}
         <select onchange="PG.fgStatusFilter=this.value;pageFixGroups()">
           <option value="">状态：全部</option>
           ${['待确认', '修复中', '修复完成'].map((s) => `<option ${s === PG.fgStatusFilter ? 'selected' : ''}>${s}</option>`).join('')}
@@ -1225,7 +1285,8 @@ async function openLinkGroup(findingId, findingKey) {
     openModal(`
       <div class="modal-h"><b>关联修复组 — ${esc(findingKey)}</b><div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
       <div class="modal-b">
-        <table>${rows || '<tr><td class="empty">本库没有可关联的修复组（全部已关联或无组）</td></tr>'}</table>
+        ${rows ? `<div class="f-row"><input type="text" placeholder="搜索组标题 / 批次…" oninput="filterModalRows(this,'grpPickTbl')"></div>` : ''}
+        <table id="grpPickTbl">${rows || '<tr><td class="empty">本库没有可关联的修复组（全部已关联或无组）</td></tr>'}</table>
         <div style="font-size:12px;color:var(--sub);margin-top:8px">关联后问题综合状态会推进为「修复中」，组内 commit 与本问题建立修复关系。</div>
       </div>`);
   } catch (err) { alert(err.message); }
@@ -1305,7 +1366,8 @@ async function moveCommitOut(commitId) {
             <div class="opt" onclick="segPick(this);document.getElementById('mvGrpRow').style.display=''">并入既有组</div>
           </div></div>
         <div class="f-row" id="mvGrpRow" style="display:none"><label>目标组（不含已完成组）</label>
-          <select id="mvGrp">${others.map((g) => `<option value="${g.id}">${esc(g.title)}（${esc(g.status)}）</option>`).join('')}</select></div>
+          <input type="hidden" id="mvGrp" value="${esc(others[0] ? others[0].id : '')}">
+          ${pickHTML('mvGrpPick', others.map((g) => ({ id: g.id, name: `${g.title}（${g.status}）` })), others[0] ? others[0].id : '', '', (gid) => { document.getElementById('mvGrp').value = gid; })}</div>
         <div class="hint blue" style="font-size:12px">移出/并入后新组不带当前组的关联，需要重新确认。</div>
       </div>
       <div class="modal-f"><button class="btn" onclick="closeModal()">取消</button>
@@ -1364,10 +1426,7 @@ async function pageAllFindings() {
     const pages = Math.max(1, Math.ceil(d.total / 50));
     renderIntoS(_s, `
       <div class="filter-bar">
-        <select onchange="PG.afFilter.library_id=this.value;PG.afFilter.page=1;pageAllFindings()">
-          <option value="">库：全部</option>
-          ${libs.map((l) => `<option value="${l.id}" ${l.id === f.library_id ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}
-        </select>
+        ${pickHTML('afLib', libs.map((l) => ({ id: l.id, name: l.name })), f.library_id, '库：全部', (id) => { PG.afFilter.library_id = id; PG.afFilter.page = 1; pageAllFindings(); })}
         <select onchange="PG.afFilter.framework=this.value;PG.afFilter.page=1;pageAllFindings()">
           <option value="">框架版本：全部</option>
           ${(meta.framework_versions || []).map((v) => `<option ${v === f.framework ? 'selected' : ''}>${esc(v)}</option>`).join('')}
@@ -1390,8 +1449,8 @@ async function pageAllFindings() {
       </div>
       <div class="card"><div class="card-b" style="padding:0">
       <table>
-        <tr><th>编号</th><th>标题</th><th>类型</th><th>等级</th><th>位置</th><th>开发确认</th><th>测试确认</th><th>综合状态</th></tr>
-        ${rows || emptyRow(8)}
+        <tr><th>编号</th><th>标题</th><th>库</th><th>类型</th><th>等级</th><th>位置</th><th>开发确认</th><th>测试确认</th><th>综合状态</th></tr>
+        ${rows || emptyRow(9)}
       </table>
       </div></div>
       <div style="display:flex;gap:10px;align-items:center;justify-content:flex-end">
@@ -1422,6 +1481,11 @@ async function pageFamilies() {
       }));
       fams = per.flat();
     }
+    if (PG.famQ) {
+      const q = PG.famQ.trim().toLowerCase();
+      fams = fams.filter((f) =>
+        (f.title + (f.library_name || '') + (f.note || '') + (f.finding_keys || []).join(' ')).toLowerCase().includes(q));
+    }
     const cards = fams.map((f) => `
       <div class="card">
         <div class="card-h"><b>${esc(f.title)}</b>
@@ -1450,10 +1514,9 @@ async function pageFamilies() {
     renderIntoS(_s, `
       <div class="hint blue">同一问题跨批次/跨版本再现归为一族，族内确认状态独立、共性上下文共享。<b>跨版本共性族优先修复</b>（按覆盖版本数排序）。成员确认在各批次内独立进行。</div>
       <div class="filter-bar">
-        <select onchange="PG.famLib=this.value;pageFamilies()">
-          <option value="">库：全部</option>
-          ${libs.map((l) => `<option value="${l.id}" ${l.id === PG.famLib ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}
-        </select>
+        ${pickHTML('famLib', libs.map((l) => ({ id: l.id, name: l.name })), PG.famLib, '库：全部', (id) => { PG.famLib = id; pageFamilies(); })}
+        <input type="text" placeholder="搜索族标题 / 编号" style="width:200px" value="${esc(PG.famQ || '')}"
+          oninput="PG.famQ=this.value;pageFamilies();const n=this;n.focus();n.setSelectionRange(n.value.length,n.value.length)">
         <span class="mono">${fams.length} 个族</span>
         <div class="spacer"></div>
         ${canDev() && PG.famLib ? '<button class="btn btn-sm btn-pri" id="aiMergeBtn" onclick="aiMergeFamilies()">AI 归族（本库）</button>' : ''}
@@ -1570,8 +1633,6 @@ async function pageTestSuites() {
     const suites = PG.tsBatch ? await api(`/api/batches/${PG.tsBatch}/test-suites`) : [];
     try { PG.tsLib = (await api(`/api/batches/${PG.tsBatch}`)).library_id; } catch {}
     PG.suiteCases = suites.flatMap((s) => s.cases || []);
-    const opts = batches.map((b) =>
-      `<option value="${b.id}" ${b.id === PG.tsBatch ? 'selected' : ''}>${esc(b.library_name)} · ${esc(b.branch_name)}（${counts[b.id] || 0} 条）</option>`).join('');
     const cards = suites.map((s) => `
       <div class="card">
         <div class="card-h"><b>${esc(s.path)}</b>
@@ -1606,7 +1667,9 @@ async function pageTestSuites() {
     renderIntoS(_s, `
       <div class="hint blue">开发在私仓扫描分支提交 <b>fix_verify/test-cases.json</b>（平台提供模板下载），平台拉取解析后在此逐条点验证结果。</div>
       <div class="filter-bar">
-        <select onchange="PG.tsBatch=this.value;pageTestSuites()">${opts || '<option value="">暂无批次</option>'}</select>
+        ${batches.length
+          ? pickHTML('tsBatch', batches.map((b) => ({ id: b.id, name: `${b.library_name} · ${b.branch_name}（${counts[b.id] || 0} 条）` })), PG.tsBatch, '', (id) => { PG.tsBatch = id; pageTestSuites(); })
+          : '<span class="mono">暂无批次</span>'}
         <div class="spacer"></div>
         <button class="btn btn-sm" onclick="location='/api/test-suites/template'">下载模板</button>
       </div>
@@ -1640,10 +1703,7 @@ async function pagePRs() {
     </tr>`).join('');
     renderIntoS(_s, `
       <div class="filter-bar">
-        <select onchange="PG.prLib=this.value;pagePRs()">
-          <option value="">库：全部</option>
-          ${libs.map((l) => `<option value="${l.id}" ${l.id === PG.prLib ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}
-        </select>
+        ${pickHTML('prLib', libs.map((l) => ({ id: l.id, name: l.name })), PG.prLib, '库：全部', (id) => { PG.prLib = id; pagePRs(); })}
         <select onchange="PG.prStatus=this.value;pagePRs()">
           <option value="">状态：全部</option>
           ${['评审中', '已合入', '被拒', '已关闭'].map((x) => `<option ${x === PG.prStatus ? 'selected' : ''}>${x}</option>`).join('')}
@@ -1678,22 +1738,20 @@ async function openAddPR() {
       <div class="f-row"><label>PR 标题</label><input type="text" id="pr_title"></div>
       <div class="f-row"><label>目标分支</label><input type="text" id="pr_branch" placeholder="br_rnoh0.72"></div>
       <div class="f-row"><label><b>*</b> 所属库</label>
-        <select id="pr_lib" onchange="loadPRGroups()">
-          <option value="">请选择</option>
-          ${libs.map((l) => `<option value="${l.id}">${esc(l.name)}</option>`).join('')}
-        </select></div>
-      <div class="f-row"><label>关联修复组</label><select id="pr_group"><option value="">（先选库）</option></select></div>
+        <input type="hidden" id="pr_lib">
+        ${pickHTML('prLibPick', libs.map((l) => ({ id: l.id, name: l.name })), '', '', (id) => { document.getElementById('pr_lib').value = id; loadPRGroups(); })}</div>
+      <div class="f-row"><label>关联修复组</label>
+        <input type="hidden" id="pr_group">
+        ${pickHTML('prGrpPick', [], '', '不关联', (id) => { document.getElementById('pr_group').value = id; })}</div>
     </div>
     <div class="modal-f"><button class="btn" onclick="closeModal()">取消</button>
       <button class="btn btn-pri" onclick="submitAddPR()">保存</button></div>`);
 }
 async function loadPRGroups() {
   const libId = document.getElementById('pr_lib').value;
-  const sel = document.getElementById('pr_group');
-  if (!libId) { sel.innerHTML = '<option value="">（先选库）</option>'; return; }
+  if (!libId) { pickSetItems('prGrpPick', [], ''); return; }
   const groups = await api(`/api/fix-groups?library_id=${libId}`);
-  sel.innerHTML = '<option value="">不关联</option>' +
-    groups.map((g) => `<option value="${g.id}">${esc(g.title)}（${esc(g.status)}）</option>`).join('');
+  pickSetItems('prGrpPick', groups.map((g) => ({ id: g.id, name: `${g.title}（${g.status}）` })), '');
 }
 async function submitAddPR() {
   const v = (id) => document.getElementById(id).value.trim();
@@ -1710,20 +1768,21 @@ async function submitAddPR() {
 async function openPRUpdate(id) {
   const p = PG.prs.find((x) => x.id === id);
   if (!p) return;
-  let groupOpts = '';
+  let groupItems = null;
   if (canDev()) {
     try {
       const groups = await api(`/api/fix-groups?library_id=${p.library_id}`);
-      groupOpts = '<option value="">不关联</option>' +
-        groups.map((g) => `<option value="${g.id}" ${g.id === p.fix_group_id ? 'selected' : ''}>${esc(g.title)}（${esc(g.status)}）</option>`).join('');
-    } catch {}
+      groupItems = groups.map((g) => ({ id: g.id, name: `${g.title}（${g.status}）` }));
+    } catch { groupItems = []; }
   }
   openModal(`
     <div class="modal-h"><b>更新 PR — ${esc(p.pr_title || p.pr_url)}</b><div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
     <div class="modal-b">
       ${canDev() ? `<div class="f-row"><label>状态（dev/admin）</label>
         <select id="pu_status">${['评审中', '已合入', '被拒', '已关闭'].map((s) => `<option ${s === p.status ? 'selected' : ''}>${s}</option>`).join('')}</select></div>
-      <div class="f-row"><label>关联修复组（可补挂/改挂）</label><select id="pu_group">${groupOpts}</select></div>` : ''}
+      <div class="f-row"><label>关联修复组（可补挂/改挂）</label>
+        <input type="hidden" id="pu_group" value="${esc(p.fix_group_id || '')}">
+        ${pickHTML('puGrpPick', groupItems || [], p.fix_group_id || '', '不关联', (gid) => { document.getElementById('pu_group').value = gid; })}</div>` : ''}
       <div class="f-row"><label>原库测试结果</label>
         <select id="pu_result">${['待定', '通过', '不通过', '无结果'].map((s) => `<option ${s === (p.upstream_test_result || '待定') ? 'selected' : ''}>${s}</option>`).join('')}</select></div>
       <div class="f-row"><label>说明</label><textarea id="pu_note">${esc(p.upstream_test_note || '')}</textarea></div>
@@ -1909,7 +1968,8 @@ async function pageAdmin() {
         <div class="card-h"><b>登记扫描批次</b></div>
         <div class="card-b">
           <div class="f-row"><label>所属库</label>
-            <select id="nb_lib">${PG.libsCache ? '' : ''}</select></div>
+            <input type="hidden" id="nb_lib">
+            ${pickHTML('nbLib', libs.map((l) => ({ id: l.id, name: l.name })), '', '', (id) => { document.getElementById('nb_lib').value = id; })}</div>
           <div class="f-row"><label>私仓分支名（如 br_rnoh0.72_0829）</label><input type="text" id="nb_branch" placeholder="br_rnoh0.72_0829"></div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
             <div class="f-row"><label>框架版本（人工标注）</label><select id="nb_ver"><option>0.72</option><option>0.77</option><option>0.82</option></select></div>
@@ -1919,8 +1979,6 @@ async function pageAdmin() {
         </div>
       </div>
       <div id="adminExtras"></div>`);
-    // 库下拉单独填充
-    document.getElementById('nb_lib').innerHTML = libs.map((l) => `<option value="${l.id}">${esc(l.name)}</option>`).join('');
     adminExtras();
   } catch (err) { pageError(err); }
 }

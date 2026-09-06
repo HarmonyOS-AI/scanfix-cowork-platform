@@ -74,6 +74,14 @@ textarea{resize:vertical;min-height:64px}
 .ms-item .k{font-family:ui-monospace,Menlo,monospace;font-size:11px;color:var(--pri);white-space:nowrap}
 .ms-item .t{font-size:12px}
 .ms-chips{display:flex;flex-wrap:wrap;gap:6px}
+.pick{position:relative;display:inline-block}
+.pick-toggle{border:1px solid var(--line);background:#fff;border-radius:6px;padding:7px 12px;cursor:pointer;font-size:13px;font-family:inherit;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pick-pop{position:absolute;top:110%;left:0;background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.1);min-width:260px;max-width:360px;z-index:60;padding:6px}
+.pick-pop input{width:100%;box-sizing:border-box;margin-bottom:4px}
+.pick-list{max-height:240px;overflow:auto}
+.pick-it{padding:7px 10px;border-radius:6px;cursor:pointer;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pick-it:hover{background:#f5f6f8}
+.pick-it.on{background:var(--pri-bg);color:var(--pri);font-weight:600}
 .chip{background:var(--pri-bg);color:var(--pri);border-radius:6px;padding:2px 8px;font-size:12px;display:inline-flex;gap:6px;align-items:center}
 .chip .x{cursor:pointer;font-weight:700}
 .chip.ai{background:var(--purple-bg);color:var(--purple)}
