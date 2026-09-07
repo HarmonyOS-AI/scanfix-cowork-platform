@@ -407,7 +407,7 @@ paths:
         '200': { description: '{removed}' }
   /api/findings:
     get:
-      summary: 全局问题总表（跨库检索；?library_id/framework/derived_status/severity/verdict/q/page/page_size）
+      summary: 全局问题总表（跨库检索；?library_id/lib_type/framework/derived_status/severity/verdict/q/confirmed_by/from/to/page/page_size，lib_type 为库类型 rn/flutter/sdk，from/to 为 updated_at 的 Unix 秒）
       responses:
         '200': { description: '{total, items}' }
   /api/stats/members:

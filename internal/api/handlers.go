@@ -238,9 +238,11 @@ func (s *Server) deleteBatch(w http.ResponseWriter, r *http.Request) {
 func (s *Server) listAllFindings(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	out, err := s.st.ListAllFindings(r.Context(), store.FindingFilter{
-		LibraryID: q.Get("library_id"), Framework: q.Get("framework"),
+		LibraryID: q.Get("library_id"), LibType: q.Get("lib_type"), Framework: q.Get("framework"),
 		Derived: q.Get("derived_status"), Severity: q.Get("severity"),
 		Verdict: q.Get("verdict"), Keyword: q.Get("q"),
+		ConfirmedBy: q.Get("confirmed_by"),
+		From:        int64(intQuery(r, "from", 0)), To: int64(intQuery(r, "to", 0)),
 		Page: intQuery(r, "page", 1), PageSize: intQuery(r, "page_size", 50),
 	})
 	if err != nil {

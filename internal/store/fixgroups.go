@@ -53,6 +53,7 @@ type FixGroup struct {
 	CreatedAt        int64       `json:"created_at"`
 	CommitCount      int         `json:"commit_count"`
 	BatchLabels      []string    `json:"batch_labels"` // 覆盖批次（去重）
+	Authors          []string    `json:"authors"`      // 组内 commit 作者（去重，供列表页作者筛选）
 	Commits          []FixCommit `json:"commits,omitempty"`
 	Links            []FixLink   `json:"links,omitempty"` // 组级关联
 }
@@ -109,7 +110,9 @@ func (s *Store) ListFixGroups(ctx context.Context, libraryID, status string) ([]
 		       (SELECT COUNT(*) FROM fix_commits c WHERE c.fix_group_id=g.id AND c.deleted_at IS NULL),
 		       COALESCE((SELECT GROUP_CONCAT(DISTINCT b.branch_name)
 		         FROM fix_commits c JOIN scan_batches b ON b.id=c.batch_id
-		         WHERE c.fix_group_id=g.id AND c.deleted_at IS NULL),'')
+		         WHERE c.fix_group_id=g.id AND c.deleted_at IS NULL),''),
+		       COALESCE((SELECT GROUP_CONCAT(DISTINCT c.author_name)
+		         FROM fix_commits c WHERE c.fix_group_id=g.id AND c.deleted_at IS NULL),'')
 		FROM fix_groups g LEFT JOIN libraries lib ON lib.id=g.library_id
 		WHERE `+cond+` ORDER BY g.created_at DESC`, args...)
 	if err != nil {
@@ -119,13 +122,14 @@ func (s *Store) ListFixGroups(ctx context.Context, libraryID, status string) ([]
 	out := []FixGroup{}
 	for rows.Next() {
 		var g FixGroup
-		var labels string
+		var labels, authors string
 		if err := rows.Scan(&g.ID, &g.LibraryID, &g.LibraryName, &g.Title, &g.Status,
 			&g.DevConfirmedBy, &g.DevConfirmedAt, &g.AIPrecheckStatus, &g.AIPrecheckResult,
-			&g.CreatedAt, &g.CommitCount, &labels); err != nil {
+			&g.CreatedAt, &g.CommitCount, &labels, &authors); err != nil {
 			return nil, err
 		}
 		g.BatchLabels = splitNonEmpty(labels)
+		g.Authors = splitNonEmpty(authors)
 		out = append(out, g)
 	}
 	return out, rows.Err()

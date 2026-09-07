@@ -479,14 +479,18 @@ func toJSON(v any) string {
 
 // FindingFilter 全局问题总表筛选条件。
 type FindingFilter struct {
-	LibraryID string
-	Framework string
-	Derived   string // 综合状态
-	Severity  string
-	Verdict   string // 任一列判定值
-	Keyword   string
-	Page      int
-	PageSize  int
+	LibraryID   string
+	LibType     string // 库类型（rn/flutter/sdk）
+	Framework   string
+	Derived     string // 综合状态
+	Severity    string
+	Verdict     string // 任一列判定值
+	Keyword     string
+	ConfirmedBy string // 确认人（开发/测试任一侧，模糊）
+	From        int64  // 更新时间起（Unix 秒，0=不限）
+	To          int64  // 更新时间止（Unix 秒，0=不限）
+	Page        int
+	PageSize    int
 }
 
 // PagedFindings 分页结果。
@@ -502,6 +506,10 @@ func (s *Store) ListAllFindings(ctx context.Context, f FindingFilter) (*PagedFin
 	if f.LibraryID != "" {
 		cond += ` AND l.id=?`
 		args = append(args, f.LibraryID)
+	}
+	if f.LibType != "" {
+		cond += ` AND l.project_type=?`
+		args = append(args, f.LibType)
 	}
 	if f.Framework != "" {
 		cond += ` AND b.framework_version=?`
@@ -519,6 +527,19 @@ func (s *Store) ListAllFindings(ctx context.Context, f FindingFilter) (*PagedFin
 		cond += ` AND (f.finding_key LIKE ? OR f.title LIKE ? OR f.file LIKE ?)`
 		kw := "%" + f.Keyword + "%"
 		args = append(args, kw, kw, kw)
+	}
+	if f.ConfirmedBy != "" {
+		cond += ` AND (f.dev_confirmed_by LIKE ? OR f.test_confirmed_by LIKE ?)`
+		kw := "%" + f.ConfirmedBy + "%"
+		args = append(args, kw, kw)
+	}
+	if f.From > 0 {
+		cond += ` AND f.updated_at>=?`
+		args = append(args, f.From)
+	}
+	if f.To > 0 {
+		cond += ` AND f.updated_at<=?`
+		args = append(args, f.To)
 	}
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT f.id,f.batch_id,f.finding_key,f.title,COALESCE(f.problem_type,''),COALESCE(f.checklist_category,''),

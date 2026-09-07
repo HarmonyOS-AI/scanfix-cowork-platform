@@ -45,6 +45,13 @@ function severityTag(s) { // L0/L1/L2 等级
   const m = { L0: 't-bad', L1: 't-warn', L2: 't-gray' };
   return s ? tag(m[s] || 't-gray', s) : '<span class="mono">—</span>';
 }
+// 库类型下拉选项（rn/flutter/sdk），onchange 由调用方内联拼接
+function libTypeOpts(cur) {
+  return `<option value="">库类型：全部</option>` +
+    [['rn', 'RN'], ['flutter', 'Flutter'], ['sdk', '原生 SDK']].map(([v, t]) => `<option value="${v}" ${v === cur ? 'selected' : ''}>${t}</option>`).join('');
+}
+// 库 id → project_type 映射（各列表页客户端筛选用）
+function libTypeMap(libs) { const m = {}; libs.forEach((l) => { m[l.id] = l.project_type || ''; }); return m; }
 function verdictTag(v) { // 白盒确认结论
   if (v === '是问题') return tag('t-ok', v);
   if (v === '非问题') return tag('t-gray', v);
@@ -114,7 +121,7 @@ function pickHTML(pid, items, curId, allLabel, cb) {
   PG._picks[pid] = { items, allLabel, cb, cur: curId || '' };
   const sel = items.find((x) => x.id === curId);
   return `<span class="pick">
-    <button type="button" class="pick-toggle" id="pickbtn_${pid}" onclick="pickToggle(event,'${pid}')">${esc(sel ? sel.name : (allLabel || '请选择'))} ▾</button>
+    <button type="button" class="pick-toggle" id="pickbtn_${pid}" title="点击展开，可输入关键字过滤" onclick="pickToggle(event,'${pid}')">${esc(sel ? sel.name : (allLabel || '请选择'))} ▾</button>
     <div class="pick-pop" id="pickpop_${pid}" hidden>
       <input type="text" placeholder="搜索…" oninput="pickRender('${pid}',this.value)">
       <div class="pick-list" id="picklist_${pid}"></div>
@@ -292,16 +299,23 @@ async function pageDash() {
     PG.libs = libs; PG.prog = exMap;
     // 待确认口径按角色：dev 看开发列、test 看测试列、admin 并列展示
     const pend = me.role === 'test' ? stats.findings - stats.findings_test_done : stats.findings - stats.findings_dev_done;
-    const df = PG.dashFilter || (PG.dashFilter = { type: '', owner: '', todo: '', q: '' });
+    const df = PG.dashFilter || (PG.dashFilter = { type: '', owner: '', todo: '', q: '', branch: '' });
     const rows = libs
       .filter((l) => !dashOnlyMine || l.dev_owner === me.username || l.test_owner === me.username)
       .filter((l) => {
         if (df.type && l.project_type !== df.type) return false;
-        if (df.owner && l.dev_owner !== df.owner && l.test_owner !== df.owner) return false;
+        if (df.owner) {
+          const o = df.owner.toLowerCase();
+          if (!((l.dev_owner || '').toLowerCase().includes(o) || (l.test_owner || '').toLowerCase().includes(o))) return false;
+        }
         if (df.todo === 'groups' && !(exMap[l.id]?.prog?.pending_groups > 0)) return false;
         if (df.todo === 'findings') {
           const p = exMap[l.id]?.prog || {};
           if ((p.findings_total || 0) - (p.findings_confirmed || 0) <= 0) return false;
+        }
+        if (df.branch) {
+          const br = df.branch.toLowerCase();
+          if (!(exMap[l.id]?.batches || []).some((x) => (x.branch_name || '').toLowerCase().includes(br))) return false;
         }
         if (df.q) {
           const q = df.q.toLowerCase();
@@ -348,17 +362,18 @@ async function pageDash() {
             <option value="">类型：全部</option>
             ${['rn', 'flutter', 'sdk'].map((t) => `<option value="${t}" ${PG.dashFilter?.type === t ? 'selected' : ''}>${t.toUpperCase()}</option>`).join('')}
           </select>
-          <select style="width:auto" onchange="PG.dashFilter.owner=this.value;pageDash()">
-            <option value="">负责人：全部</option>
-            ${[...new Set(libs.flatMap((l) => [l.dev_owner, l.test_owner].filter(Boolean)))].map((o) => `<option ${PG.dashFilter?.owner === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}
-          </select>
+          <input type="text" id="dashOwner" placeholder="负责人（开发/测试，模糊）" style="width:170px" value="${esc(PG.dashFilter?.owner || '')}"
+            oninput="PG.dashFilter.owner=this.value;pageDash();const n=document.getElementById('dashOwner');if(n){n.focus();n.setSelectionRange(n.value.length,n.value.length)}">
           <select style="width:auto" onchange="PG.dashFilter.todo=this.value;pageDash()">
             <option value="">待办：全部</option>
             <option value="findings" ${PG.dashFilter?.todo === 'findings' ? 'selected' : ''}>有待确认问题</option>
             <option value="groups" ${PG.dashFilter?.todo === 'groups' ? 'selected' : ''}>有待确认修复组</option>
           </select>
+          <input type="text" placeholder="批次分支" style="width:120px" value="${esc(PG.dashFilter?.branch || '')}"
+            oninput="PG.dashFilter.branch=this.value;pageDash();const n=this;n.focus();n.setSelectionRange(n.value.length,n.value.length)">
           <input type="text" placeholder="搜索库名/地址/负责人" style="width:200px" value="${esc(PG.dashFilter?.q || '')}"
             oninput="PG.dashFilter.q=this.value;pageDash();const n=this;n.focus();n.setSelectionRange(n.value.length,n.value.length)">
+          <button class="btn btn-sm" onclick="PG.dashFilter={type:'',owner:'',todo:'',q:'',branch:''};pageDash()">清空</button>
           ${isAdmin() ? '<button class="btn btn-sm" onclick="openBulkAssign()">统一委派</button>' : ''}
           <div class="spacer"></div>
           ${isAdmin() ? '<button class="btn btn-sm" onclick="openAddLib()">+ 注册库</button>' : ''}
@@ -407,6 +422,11 @@ function openBulkAssign() {
     <div class="modal-h"><b>统一委派负责人</b><div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
     <div class="modal-b">
       <div class="f-row"><label>选择库（多选）</label>
+        <div style="display:flex;gap:8px;margin-bottom:6px;align-items:center">
+          <input type="text" placeholder="搜索库名…" style="flex:1" oninput="filterBaLibs(this.value)">
+          <button class="btn btn-sm" onclick="baAll(true)">全选</button>
+          <button class="btn btn-sm" onclick="baAll(false)">清空</button>
+        </div>
         <div style="max-height:220px;overflow:auto;border:1px solid var(--line);border-radius:6px;padding:8px">
           ${(PG.libs || []).map((l) => `<label class="ms-item"><input type="checkbox" class="ba-lib" value="${l.id}"><span class="t">${esc(l.name)}</span></label>`).join('')}
         </div></div>
@@ -417,6 +437,18 @@ function openBulkAssign() {
     </div>
     <div class="modal-f"><button class="btn" onclick="closeModal()">取消</button>
       <button class="btn btn-pri" onclick="submitBulkAssign()">委派</button></div>`);
+}
+// 统一委派弹窗：库名过滤 + 全选/清空（作用于当前可见项）
+function filterBaLibs(q) {
+  q = q.trim().toLowerCase();
+  document.querySelectorAll('.ba-lib').forEach((c) => {
+    c.parentElement.style.display = !q || c.parentElement.textContent.toLowerCase().includes(q) ? '' : 'none';
+  });
+}
+function baAll(on) {
+  document.querySelectorAll('.ba-lib').forEach((c) => {
+    if (c.parentElement.style.display !== 'none') c.checked = on;
+  });
 }
 async function submitBulkAssign() {
   const ids = [...document.querySelectorAll('.ba-lib:checked')].map((c) => c.value);
@@ -541,6 +573,7 @@ function wbTabHTML() {
       <select onchange="PG.wbFilter.sev=this.value;switchBatchTab('wb')">${sel(f.sev, ['L0', 'L1', 'L2'], '等级：全部')}</select>
       <input type="text" id="wbSearch" placeholder="搜索标题 / 文件 / 编号" style="width:220px" value="${esc(f.q)}"
         oninput="PG.wbFilter.q=this.value;switchBatchTab('wb');const n=document.getElementById('wbSearch');n.focus();n.setSelectionRange(n.value.length,n.value.length)">
+      <button class="btn btn-sm" onclick="PG.wbFilter={status:'',ptype:'',sev:'',q:''};switchBatchTab('wb')">清空</button>
     </div>
     <div class="card"><div class="card-b" style="padding:0">
     <table>
@@ -609,7 +642,21 @@ async function saveSuiteEditor(caseId, role) {
 
 // ---------- 批次页：白盒 Demo tab ----------
 function demoTabHTML() {
-  const rows = PG.demos.map((c) => `<tr>
+  const f = PG.demoFilter || (PG.demoFilter = { compile: '', dev: '', test: '', q: '' });
+  const list = PG.demos.filter((c) => {
+    if (f.compile && (c.compile_status || '') !== f.compile) return false;
+    if (f.dev && (c.dev_result || '待测试') !== f.dev) return false;
+    if (f.test && (c.test_result || '待测试') !== f.test) return false;
+    if (f.q) {
+      const q = f.q.toLowerCase();
+      if (!(`${c.case_key} ${c.title || ''} ${c.finding_key || ''}`.toLowerCase().includes(q))) return false;
+    }
+    return true;
+  });
+  const compiles = [...new Set(PG.demos.map((c) => c.compile_status).filter(Boolean))];
+  const sel = (cur, opts, all) => `<option value="">${all}</option>` +
+    opts.map((o) => `<option ${o === cur ? 'selected' : ''}>${esc(o)}</option>`).join('');
+  const rows = list.map((c) => `<tr>
     <td class="mono link" onclick="go('#/case/demo/${c.id}')">${esc(c.case_key)}
       ${c.title ? `<div style="font-size:12px;color:var(--sub)">${esc(c.title)}</div>` : ''}</td>
     <td class="mono">${esc(c.finding_key || '—')}</td>
@@ -620,6 +667,15 @@ function demoTabHTML() {
   </tr>`).join('');
   return `
     <div class="hint blue">白盒 Bug Demo：针对白盒 Finding 生成的复现 Demo（编译产物 HAP 路径见列）。开发/测试分别点选执行结果。</div>
+    <div class="filter-bar">
+      <select onchange="PG.demoFilter.compile=this.value;switchBatchTab('demo')">${sel(f.compile, compiles, '编译：全部')}</select>
+      <select onchange="PG.demoFilter.dev=this.value;switchBatchTab('demo')">${sel(f.dev, ['通过', '不通过', '待测试'], '开发结果：全部')}</select>
+      <select onchange="PG.demoFilter.test=this.value;switchBatchTab('demo')">${sel(f.test, ['通过', '不通过', '待测试'], '测试结果：全部')}</select>
+      <input type="text" id="demoSearch" placeholder="搜索用例 / 标题 / 关联问题" style="width:220px" value="${esc(f.q)}"
+        oninput="PG.demoFilter.q=this.value;switchBatchTab('demo');const n=document.getElementById('demoSearch');n.focus();n.setSelectionRange(n.value.length,n.value.length)">
+      <button class="btn btn-sm" onclick="PG.demoFilter={compile:'',dev:'',test:'',q:''};switchBatchTab('demo')">清空</button>
+      <span class="mono">${list.length} / ${PG.demos.length} 条</span>
+    </div>
     <div class="card"><div class="card-b" style="padding:0">
     <table>
       <tr><th>用例</th><th>关联问题</th><th>编译</th><th>HAP</th><th>开发结果</th><th>测试结果</th></tr>
@@ -630,17 +686,34 @@ function demoTabHTML() {
 
 // ---------- 批次页：黑盒用例 tab（按模块分组） ----------
 function bbTabHTML() {
+  const f = PG.bbFilter || (PG.bbFilter = { module: '', level: '', dev: '', test: '', q: '' });
+  const list = PG.bbs.filter((c) => {
+    const mod = `${c.module_code || '未分组'} ${c.module_name || ''}`.trim();
+    if (f.module && mod !== f.module) return false;
+    if (f.level && (c.level || '') !== f.level) return false;
+    if (f.dev && (c.dev_result || '待测试') !== f.dev) return false;
+    if (f.test && (c.test_result || '待测试') !== f.test) return false;
+    if (f.q) {
+      const q = f.q.toLowerCase();
+      if (!(`${c.case_key} ${c.title || ''}`.toLowerCase().includes(q))) return false;
+    }
+    return true;
+  });
+  const modules = [...new Set(PG.bbs.map((c) => `${c.module_code || '未分组'} ${c.module_name || ''}`.trim()))];
+  const levels = [...new Set(PG.bbs.map((c) => c.level).filter(Boolean))];
+  const sel = (cur, opts, all) => `<option value="">${all}</option>` +
+    opts.map((o) => `<option ${o === cur ? 'selected' : ''}>${esc(o)}</option>`).join('');
   const groups = {};
-  PG.bbs.forEach((c) => {
+  list.forEach((c) => {
     const k = `${c.module_code || '未分组'} ${c.module_name || ''}`.trim();
     (groups[k] = groups[k] || []).push(c);
   });
-  const blocks = Object.entries(groups).map(([g, list]) => `
-    <div class="subttl">${esc(g)} <span class="tag t-gray">${list.length} 用例</span></div>
+  const blocks = Object.entries(groups).map(([g, gs]) => `
+    <div class="subttl">${esc(g)} <span class="tag t-gray">${gs.length} 用例</span></div>
     <div class="card"><div class="card-b" style="padding:0">
     <table>
       <tr><th>用例</th><th>标题</th><th>等级</th><th>Demo 编译</th><th>开发结果</th><th>测试结果</th></tr>
-      ${list.map((c) => `<tr>
+      ${gs.map((c) => `<tr>
         <td class="mono link" onclick="go('#/case/blackbox/${c.id}')">${esc(c.case_key)}</td>
         <td>${esc(c.title)}</td>
         <td>${severityTag(c.level)}</td>
@@ -650,22 +723,47 @@ function bbTabHTML() {
       </tr>`).join('')}
     </table>
     </div></div>`).join('');
-  return blocks || '<div class="card"><div class="empty">暂无数据</div></div>';
+  return `
+    <div class="filter-bar">
+      <select onchange="PG.bbFilter.module=this.value;switchBatchTab('bb')">${sel(f.module, modules, '模块：全部')}</select>
+      <select onchange="PG.bbFilter.level=this.value;switchBatchTab('bb')">${sel(f.level, levels, '等级：全部')}</select>
+      <select onchange="PG.bbFilter.dev=this.value;switchBatchTab('bb')">${sel(f.dev, ['通过', '不通过', '待测试'], '开发结果：全部')}</select>
+      <select onchange="PG.bbFilter.test=this.value;switchBatchTab('bb')">${sel(f.test, ['通过', '不通过', '待测试'], '测试结果：全部')}</select>
+      <input type="text" id="bbSearch" placeholder="搜索用例 / 标题" style="width:200px" value="${esc(f.q)}"
+        oninput="PG.bbFilter.q=this.value;switchBatchTab('bb');const n=document.getElementById('bbSearch');n.focus();n.setSelectionRange(n.value.length,n.value.length)">
+      <button class="btn btn-sm" onclick="PG.bbFilter={module:'',level:'',dev:'',test:'',q:''};switchBatchTab('bb')">清空</button>
+      <span class="mono">${list.length} / ${PG.bbs.length} 条</span>
+    </div>
+    ${blocks || '<div class="card"><div class="empty">暂无数据</div></div>'}`;
 }
 
 // ---------- 批次页：灰盒用例 tab（按类分组） ----------
 function gbTabHTML() {
+  const f = PG.gbFilter || (PG.gbFilter = { cls: '', dev: '', test: '', q: '' });
+  const list = PG.gbs.filter((c) => {
+    if (f.cls && (c.class_code || '未分组') !== f.cls) return false;
+    if (f.dev && (c.dev_result || '待测试') !== f.dev) return false;
+    if (f.test && (c.test_result || '待测试') !== f.test) return false;
+    if (f.q) {
+      const q = f.q.toLowerCase();
+      if (!(`${c.case_key} ${c.title || ''}`.toLowerCase().includes(q))) return false;
+    }
+    return true;
+  });
+  const classes = [...new Set(PG.gbs.map((c) => c.class_code || '未分组'))];
+  const sel = (cur, opts, all) => `<option value="">${all}</option>` +
+    opts.map((o) => `<option ${o === cur ? 'selected' : ''}>${esc(o)}</option>`).join('');
   const groups = {};
-  PG.gbs.forEach((c) => {
+  list.forEach((c) => {
     const k = c.class_code || '未分组';
     (groups[k] = groups[k] || []).push(c);
   });
-  const blocks = Object.entries(groups).map(([g, list]) => `
-    <div class="subttl">${esc(g)} <span class="tag t-gray">${list.length} 用例</span></div>
+  const blocks = Object.entries(groups).map(([g, gs]) => `
+    <div class="subttl">${esc(g)} <span class="tag t-gray">${gs.length} 用例</span></div>
     <div class="card"><div class="card-b" style="padding:0">
     <table>
       <tr><th>用例</th><th>场景</th><th>开发结果</th><th>测试结果</th></tr>
-      ${list.map((c) => `<tr>
+      ${gs.map((c) => `<tr>
         <td class="mono link" onclick="go('#/case/graybox/${c.id}')">${esc(c.case_key)}</td>
         <td>${esc(c.title)}</td>
         <td>${ccCaseCell(c, 'dev', 'graybox')}</td>
@@ -675,6 +773,15 @@ function gbTabHTML() {
     </div></div>`).join('');
   return `
     <div class="hint blue">灰盒集成测试：用例编号 GB-C&lt;类&gt;-NNN，按类分组。点用例编号查看详情。</div>
+    <div class="filter-bar">
+      <select onchange="PG.gbFilter.cls=this.value;switchBatchTab('gb')">${sel(f.cls, classes, '类：全部')}</select>
+      <select onchange="PG.gbFilter.dev=this.value;switchBatchTab('gb')">${sel(f.dev, ['通过', '不通过', '待测试'], '开发结果：全部')}</select>
+      <select onchange="PG.gbFilter.test=this.value;switchBatchTab('gb')">${sel(f.test, ['通过', '不通过', '待测试'], '测试结果：全部')}</select>
+      <input type="text" id="gbSearch" placeholder="搜索用例 / 场景" style="width:200px" value="${esc(f.q)}"
+        oninput="PG.gbFilter.q=this.value;switchBatchTab('gb');const n=document.getElementById('gbSearch');n.focus();n.setSelectionRange(n.value.length,n.value.length)">
+      <button class="btn btn-sm" onclick="PG.gbFilter={cls:'',dev:'',test:'',q:''};switchBatchTab('gb')">清空</button>
+      <span class="mono">${list.length} / ${PG.gbs.length} 条</span>
+    </div>
     ${blocks || '<div class="card"><div class="empty">暂无数据</div></div>'}`;
 }
 
@@ -1105,9 +1212,14 @@ async function pageFixGroups() {
   try {
     const [groups, libs] = await Promise.all([api('/api/fix-groups'), api('/api/libraries')]);
     PG.fixGroups = groups;
+    const lt = libTypeMap(libs);
     const list = groups.filter((g) =>
       (!PG.fgStatusFilter || g.status === PG.fgStatusFilter) &&
+      (!PG.fgAiFilter || (PG.fgAiFilter === 'none' ? !g.ai_precheck_status : g.ai_precheck_status === PG.fgAiFilter)) &&
       (!PG.fgLibFilter || g.library_id === PG.fgLibFilter) &&
+      (!PG.fgType || lt[g.library_id] === PG.fgType) &&
+      (!PG.fgAuthor || (g.authors || []).join(' ').toLowerCase().includes(PG.fgAuthor.toLowerCase())) &&
+      (!PG.fgBatch || (g.batch_labels || []).join(' ').toLowerCase().includes(PG.fgBatch.toLowerCase())) &&
       (!PG.fgQ || g.title.toLowerCase().includes(PG.fgQ.toLowerCase())));
     const rows = list.map((g) => `<tr>
       <td><b>${esc(g.title)}</b><div class="mono" style="font-size:11px">${esc(g.id.slice(0, 8))}</div></td>
@@ -1124,12 +1236,22 @@ async function pageFixGroups() {
         ${canDev() && groups.some((g) => g.ai_precheck_status === 'failed' || !g.ai_precheck_status) ? '<button class="btn btn-sm" onclick="retryAllPrecheck()">重试全部失败/未预审</button>' : ''}</div>
       <div class="filter-bar">
         ${pickHTML('fgLib', libs.map((l) => ({ id: l.id, name: l.name })), PG.fgLibFilter, '库：全部', (id) => { PG.fgLibFilter = id; pageFixGroups(); })}
+        <select style="width:auto" onchange="PG.fgType=this.value;pageFixGroups()">${libTypeOpts(PG.fgType || '')}</select>
         <select onchange="PG.fgStatusFilter=this.value;pageFixGroups()">
           <option value="">状态：全部</option>
           ${['待确认', '修复中', '修复完成'].map((s) => `<option ${s === PG.fgStatusFilter ? 'selected' : ''}>${s}</option>`).join('')}
         </select>
-        <input type="text" placeholder="搜索标题" style="width:220px" value="${esc(PG.fgQ || '')}"
+        <select onchange="PG.fgAiFilter=this.value;pageFixGroups()">
+          <option value="">AI 预审：全部</option>
+          ${[['done', '已预审'], ['pending', '预审中'], ['failed', '预审失败'], ['none', '未预审']].map(([v, t]) => `<option value="${v}" ${v === (PG.fgAiFilter || '') ? 'selected' : ''}>${t}</option>`).join('')}
+        </select>
+        <input type="text" placeholder="搜索标题" style="width:180px" value="${esc(PG.fgQ || '')}"
           oninput="PG.fgQ=this.value;pageFixGroups();const n=this;n.focus();n.setSelectionRange(n.value.length,n.value.length)">
+        <input type="text" placeholder="作者" style="width:110px" value="${esc(PG.fgAuthor || '')}"
+          oninput="PG.fgAuthor=this.value;pageFixGroups();const n=this;n.focus();n.setSelectionRange(n.value.length,n.value.length)">
+        <input type="text" placeholder="批次分支" style="width:130px" value="${esc(PG.fgBatch || '')}"
+          oninput="PG.fgBatch=this.value;pageFixGroups();const n=this;n.focus();n.setSelectionRange(n.value.length,n.value.length)">
+        <button class="btn btn-sm" onclick="PG.fgStatusFilter='';PG.fgAiFilter='';PG.fgLibFilter='';PG.fgType='';PG.fgQ='';PG.fgAuthor='';PG.fgBatch='';pageFixGroups()">清空</button>
       </div>
       <div class="card">
         <div class="card-h"><b>修复组 <span class="mono" style="font-weight:400">${list.length} 组</span></b></div>
@@ -1403,14 +1525,19 @@ async function reopenGroup(id) {
 }
 
 // ==================== 7.2 问题总表 #/allfindings（跨库检索，姊妹工程 viewTotal 对应物） ====================
-PG.afFilter = PG.afFilter || { library_id: '', framework: '', derived_status: '', severity: '', verdict: '', q: '', page: 1 };
+PG.afFilter = PG.afFilter || { library_id: '', lib_type: '', framework: '', derived_status: '', severity: '', verdict: '', q: '', confirmed_by: '', from: '', to: '', page: 1 };
 async function pageAllFindings() {
   const _s = PG._seq;
   setNav('allfindings'); setCrumb('问题总表');
   renderIntoS(_s, '<div class="empty">加载中…</div>');
   try {
     const f = PG.afFilter;
-    const qs = `library_id=${f.library_id}&framework=${encodeURIComponent(f.framework)}&derived_status=${encodeURIComponent(f.derived_status)}&severity=${f.severity}&verdict=${encodeURIComponent(f.verdict)}&q=${encodeURIComponent(f.q)}&page=${f.page}&page_size=50`;
+    const dayEpoch = (ds, end) => { // YYYY-MM-DD → Unix 秒（本地；end=true 取当天 23:59:59）
+      if (!ds) return 0;
+      const t = new Date(ds + (end ? 'T23:59:59' : 'T00:00:00')).getTime() / 1000;
+      return isNaN(t) ? 0 : Math.floor(t);
+    };
+    const qs = `library_id=${f.library_id}&lib_type=${f.lib_type || ''}&framework=${encodeURIComponent(f.framework)}&derived_status=${encodeURIComponent(f.derived_status)}&severity=${f.severity}&verdict=${encodeURIComponent(f.verdict)}&q=${encodeURIComponent(f.q)}&confirmed_by=${encodeURIComponent(f.confirmed_by || '')}&from=${dayEpoch(f.from, false)}&to=${dayEpoch(f.to, true)}&page=${f.page}&page_size=50`;
     const [d, libs, meta] = await Promise.all([
       api(`/api/findings?${qs}`), api('/api/libraries'), api('/api/meta/filters'),
     ]);
@@ -1427,6 +1554,7 @@ async function pageAllFindings() {
     renderIntoS(_s, `
       <div class="filter-bar">
         ${pickHTML('afLib', libs.map((l) => ({ id: l.id, name: l.name })), f.library_id, '库：全部', (id) => { PG.afFilter.library_id = id; PG.afFilter.page = 1; pageAllFindings(); })}
+        <select style="width:auto" onchange="PG.afFilter.lib_type=this.value;PG.afFilter.page=1;pageAllFindings()">${libTypeOpts(f.lib_type || '')}</select>
         <select onchange="PG.afFilter.framework=this.value;PG.afFilter.page=1;pageAllFindings()">
           <option value="">框架版本：全部</option>
           ${(meta.framework_versions || []).map((v) => `<option ${v === f.framework ? 'selected' : ''}>${esc(v)}</option>`).join('')}
@@ -1443,8 +1571,15 @@ async function pageAllFindings() {
           <option value="">判定：全部</option>
           ${(meta.verdicts || []).map((v) => `<option ${v === f.verdict ? 'selected' : ''}>${esc(v)}</option>`).join('')}
         </select>
-        <input type="text" placeholder="搜索编号/标题/文件" style="width:220px" value="${esc(f.q)}"
+        <input type="text" placeholder="搜索编号/标题/文件" style="width:200px" value="${esc(f.q)}"
           onkeydown="if(event.key==='Enter'){PG.afFilter.q=this.value;PG.afFilter.page=1;pageAllFindings()}">
+        <input type="text" placeholder="确认人（开发/测试）" style="width:140px" value="${esc(f.confirmed_by || '')}"
+          onkeydown="if(event.key==='Enter'){PG.afFilter.confirmed_by=this.value;PG.afFilter.page=1;pageAllFindings()}">
+        <span class="mono">更新</span>
+        <input type="date" style="width:auto" value="${esc(f.from || '')}" onchange="PG.afFilter.from=this.value;PG.afFilter.page=1;pageAllFindings()">
+        <span class="mono">至</span>
+        <input type="date" style="width:auto" value="${esc(f.to || '')}" onchange="PG.afFilter.to=this.value;PG.afFilter.page=1;pageAllFindings()">
+        <button class="btn btn-sm" onclick="PG.afFilter={library_id:'',lib_type:'',framework:'',derived_status:'',severity:'',verdict:'',q:'',confirmed_by:'',from:'',to:'',page:1};pageAllFindings()">清空</button>
         <span class="mono">共 ${d.total} 条</span>
       </div>
       <div class="card"><div class="card-b" style="padding:0">
@@ -1470,12 +1605,13 @@ async function pageFamilies() {
   try {
     const libs = await api('/api/libraries');
     PG.famLib = PG.famLib ?? '';
+    PG.famType = PG.famType ?? '';
     // 默认全部库：并发拉取各库族列表，按库分组展示（库内共性优先；全部视图按库名排序）
     let fams = [];
     if (PG.famLib) {
       fams = await api(`/api/libraries/${PG.famLib}/families`);
     } else {
-      const per = await Promise.all(libs.map(async (l) => {
+      const per = await Promise.all(libs.filter((l) => !PG.famType || l.project_type === PG.famType).map(async (l) => {
         try { return (await api(`/api/libraries/${l.id}/families`)).map((f) => ({ ...f, library_name: l.name })); }
         catch { return []; }
       }));
@@ -1515,8 +1651,10 @@ async function pageFamilies() {
       <div class="hint blue">同一问题跨批次/跨版本再现归为一族，族内确认状态独立、共性上下文共享。<b>跨版本共性族优先修复</b>（按覆盖版本数排序）。成员确认在各批次内独立进行。</div>
       <div class="filter-bar">
         ${pickHTML('famLib', libs.map((l) => ({ id: l.id, name: l.name })), PG.famLib, '库：全部', (id) => { PG.famLib = id; pageFamilies(); })}
+        <select style="width:auto" onchange="PG.famType=this.value;pageFamilies()">${libTypeOpts(PG.famType)}</select>
         <input type="text" placeholder="搜索族标题 / 编号" style="width:200px" value="${esc(PG.famQ || '')}"
           oninput="PG.famQ=this.value;pageFamilies();const n=this;n.focus();n.setSelectionRange(n.value.length,n.value.length)">
+        <button class="btn btn-sm" onclick="PG.famLib='';PG.famType='';PG.famQ='';pageFamilies()">清空</button>
         <span class="mono">${fams.length} 个族</span>
         <div class="spacer"></div>
         ${canDev() && PG.famLib ? '<button class="btn btn-sm btn-pri" id="aiMergeBtn" onclick="aiMergeFamilies()">AI 归族（本库）</button>' : ''}
@@ -1615,7 +1753,7 @@ async function allBatches() {
   const libs = await api('/api/libraries');
   const per = await Promise.all(libs.map((l) => api(`/api/libraries/${l.id}/batches`)));
   const out = [];
-  libs.forEach((l, i) => per[i].forEach((b) => out.push({ ...b, library_name: l.name })));
+  libs.forEach((l, i) => per[i].forEach((b) => out.push({ ...b, library_name: l.name, library_type: l.project_type })));
   return out;
 }
 async function pageTestSuites() {
@@ -1626,14 +1764,29 @@ async function pageTestSuites() {
     const batches = await allBatches();
     // 各批次测试集条数（批量接口，一次请求）
     const counts = await api('/api/test-suites/counts').catch(() => ({}));
-    if (!PG.tsBatch || !(PG.tsBatch in counts)) {
-      const withData = batches.find((b) => counts[b.id] > 0);
-      PG.tsBatch = withData ? withData.id : (batches[0] && batches[0].id);
+    PG.tsType = PG.tsType ?? '';
+    const viewBatches = batches.filter((b) => !PG.tsType || b.library_type === PG.tsType);
+    if (!PG.tsBatch || !viewBatches.some((b) => b.id === PG.tsBatch)) {
+      const withData = viewBatches.find((b) => counts[b.id] > 0);
+      PG.tsBatch = withData ? withData.id : (viewBatches[0] && viewBatches[0].id);
     }
     const suites = PG.tsBatch ? await api(`/api/batches/${PG.tsBatch}/test-suites`) : [];
     try { PG.tsLib = (await api(`/api/batches/${PG.tsBatch}`)).library_id; } catch {}
     PG.suiteCases = suites.flatMap((s) => s.cases || []);
-    const cards = suites.map((s) => `
+    const tf = PG.tsFilter || (PG.tsFilter = { result: '', q: '' });
+    const filtering = !!(tf.result || tf.q);
+    const matchCase = (c) => {
+      if (tf.result && (c.test_result || '待测试') !== tf.result && (c.dev_result || '待测试') !== tf.result) return false;
+      if (tf.q) {
+        const q = tf.q.toLowerCase();
+        if (!(`${c.case_key} ${c.title || ''} ${c.path || ''}`.toLowerCase().includes(q))) return false;
+      }
+      return true;
+    };
+    const viewSuites = suites
+      .map((s) => ({ ...s, cases: (s.cases || []).filter(matchCase) }))
+      .filter((s) => s.cases.length > 0 || !filtering);
+    const cards = viewSuites.map((s) => `
       <div class="card">
         <div class="card-h"><b>${esc(s.path)}</b>
           <span class="mono">@ ${sha8(s.commit_sha)} · 解析于 ${fmtTime(s.parsed_at)}</span></div>
@@ -1668,12 +1821,20 @@ async function pageTestSuites() {
       <div class="hint blue">开发在私仓扫描分支提交 <b>fix_verify/test-cases.json</b>（平台提供模板下载），平台拉取解析后在此逐条点验证结果。</div>
       <div class="filter-bar">
         ${batches.length
-          ? pickHTML('tsBatch', batches.map((b) => ({ id: b.id, name: `${b.library_name} · ${b.branch_name}（${counts[b.id] || 0} 条）` })), PG.tsBatch, '', (id) => { PG.tsBatch = id; pageTestSuites(); })
+          ? pickHTML('tsBatch', viewBatches.map((b) => ({ id: b.id, name: `${b.library_name} · ${b.branch_name}（${counts[b.id] || 0} 条）` })), PG.tsBatch, '', (id) => { PG.tsBatch = id; pageTestSuites(); })
           : '<span class="mono">暂无批次</span>'}
+        <select style="width:auto" onchange="PG.tsType=this.value;pageTestSuites()">${libTypeOpts(PG.tsType)}</select>
+        <select onchange="PG.tsFilter.result=this.value;pageTestSuites()">
+          <option value="">验证结果：全部</option>
+          ${['通过', '不通过', '待测试'].map((o) => `<option ${o === (PG.tsFilter?.result || '') ? 'selected' : ''}>${o}</option>`).join('')}
+        </select>
+        <input type="text" id="tsSearch" placeholder="搜索用例 / 标题" style="width:200px" value="${esc(PG.tsFilter?.q || '')}"
+          oninput="PG.tsFilter.q=this.value;pageTestSuites();const n=document.getElementById('tsSearch');if(n){n.focus();n.setSelectionRange(n.value.length,n.value.length)}">
+        <button class="btn btn-sm" onclick="PG.tsType='';PG.tsFilter={result:'',q:''};pageTestSuites()">清空</button>
         <div class="spacer"></div>
         <button class="btn btn-sm" onclick="location='/api/test-suites/template'">下载模板</button>
       </div>
-      ${cards || '<div class="card"><div class="empty">该批次暂无验证测试集</div></div>'}`);
+      ${cards || `<div class="card"><div class="empty">${filtering ? '无匹配用例（可清空筛选条件）' : '该批次暂无验证测试集'}</div></div>`}`);
   } catch (err) { pageError(err); }
 }
 
@@ -1685,10 +1846,13 @@ async function pagePRs() {
   try {
     const [prs, libs] = await Promise.all([api('/api/upstream-prs'), api('/api/libraries')]);
     PG.prs = prs;
+    const lt = libTypeMap(libs);
     const filtered = prs.filter((p) =>
       (!PG.prLib || p.library_id === PG.prLib) &&
+      (!PG.prType || lt[p.library_id] === PG.prType) &&
       (!PG.prStatus || p.status === PG.prStatus) &&
       (!PG.prResult || (p.upstream_test_result || '待定') === PG.prResult) &&
+      (!PG.prBranch || (p.target_branch || '').toLowerCase().includes(PG.prBranch.toLowerCase())) &&
       (!PG.prQ || (p.pr_title + p.pr_url + (p.pr_author || '')).toLowerCase().includes(PG.prQ.toLowerCase())));
     const rows = filtered.map((p) => `<tr>
       <td><b>${esc(p.pr_title || p.pr_url)}</b><div class="mono">${safeUrl(p.pr_url) ? `<a href="${esc(p.pr_url)}" target="_blank" rel="noopener noreferrer">${esc(p.pr_url.replace(/^https?:\/\//, ''))}</a>` : esc(p.pr_url)}</div></td>
@@ -1704,6 +1868,7 @@ async function pagePRs() {
     renderIntoS(_s, `
       <div class="filter-bar">
         ${pickHTML('prLib', libs.map((l) => ({ id: l.id, name: l.name })), PG.prLib, '库：全部', (id) => { PG.prLib = id; pagePRs(); })}
+        <select style="width:auto" onchange="PG.prType=this.value;pagePRs()">${libTypeOpts(PG.prType || '')}</select>
         <select onchange="PG.prStatus=this.value;pagePRs()">
           <option value="">状态：全部</option>
           ${['评审中', '已合入', '被拒', '已关闭'].map((x) => `<option ${x === PG.prStatus ? 'selected' : ''}>${x}</option>`).join('')}
@@ -1712,8 +1877,11 @@ async function pagePRs() {
           <option value="">原库测试：全部</option>
           ${['待定', '通过', '不通过', '无结果'].map((x) => `<option ${x === PG.prResult ? 'selected' : ''}>${x}</option>`).join('')}
         </select>
-        <input type="text" placeholder="搜索标题 / 链接 / 作者" style="width:220px" value="${esc(PG.prQ || '')}"
+        <input type="text" placeholder="目标分支" style="width:130px" value="${esc(PG.prBranch || '')}"
+          oninput="PG.prBranch=this.value;pagePRs();const n=this;n.focus();n.setSelectionRange(n.value.length,n.value.length)">
+        <input type="text" placeholder="搜索标题 / 链接 / 作者" style="width:200px" value="${esc(PG.prQ || '')}"
           oninput="PG.prQ=this.value;pagePRs();const n=this;n.focus();n.setSelectionRange(n.value.length,n.value.length)">
+        <button class="btn btn-sm" onclick="PG.prLib='';PG.prType='';PG.prStatus='';PG.prResult='';PG.prBranch='';PG.prQ='';pagePRs()">清空</button>
       </div>
       <div class="card">
         <div class="card-h"><b>目标库 PR（人工录入 + 白名单自动拉取）<span class="mono" style="font-weight:400"> ${filtered.length} 条</span></b><div class="spacer"></div>
@@ -1918,6 +2086,11 @@ async function pageAdmin() {
     const [batches, groups, libs] = await Promise.all([allBatches(), api('/api/fix-groups'), api('/api/libraries')]);
     const precheckFailed = groups.filter((g) => g.ai_precheck_status === 'failed');
     PG.adminBatches = batches;
+    // 库管理表格筛选（类型 + 关键字）
+    const alf = PG.admLibFilter || (PG.admLibFilter = { type: '', q: '' });
+    const viewLibs = libs.filter((l) =>
+      (!alf.type || l.project_type === alf.type) &&
+      (!alf.q || (l.name + ' ' + (l.private_repo_url || '') + ' ' + (l.dev_owner || '') + ' ' + (l.test_owner || '')).toLowerCase().includes(alf.q.toLowerCase())));
     const rows = batches.map((b) => `<tr>
       <td class="link" onclick="go('#/batch/${b.id}')">${esc(b.library_name)}</td>
       <td class="mono">${esc(b.branch_name)}</td>
@@ -1947,12 +2120,17 @@ async function pageAdmin() {
         </div>
       </div>
       <div class="card">
-        <div class="card-h"><b>库管理</b><div class="spacer"></div>
+        <div class="card-h"><b>库管理</b>
+          <select style="width:auto" onchange="PG.admLibFilter.type=this.value;pageAdmin()">${libTypeOpts(alf.type)}</select>
+          <input type="text" id="admLibQ" placeholder="搜索库名/地址/负责人" style="width:180px" value="${esc(alf.q)}"
+            oninput="PG.admLibFilter.q=this.value;pageAdmin();const n=document.getElementById('admLibQ');if(n){n.focus();n.setSelectionRange(n.value.length,n.value.length)}">
+          <button class="btn btn-sm" onclick="PG.admLibFilter={type:'',q:''};pageAdmin()">清空</button>
+          <div class="spacer"></div>
           <button class="btn btn-sm" onclick="openAddLib()">+ 注册库</button></div>
         <div class="card-b" style="padding:0">
         <table>
           <tr><th>库</th><th>类型</th><th>开发/测试</th><th>批次</th><th></th></tr>
-          ${libs.map((l) => `<tr>
+          ${viewLibs.map((l) => `<tr>
             <td><b>${esc(l.name)}</b><div class="mono" style="font-size:11px">${esc((l.private_repo_url || '').replace(/^https?:\/\//, ''))}</div></td>
             <td>${l.project_type ? tag('t-pri', l.project_type.toUpperCase()) : '—'}</td>
             <td>${esc(l.dev_owner || '—')} / ${esc(l.test_owner || '—')}</td>
@@ -1960,7 +2138,7 @@ async function pageAdmin() {
             <td style="white-space:nowrap">
               <button class="btn btn-sm" onclick="openEditLib('${l.id}')">编辑</button>
               <button class="btn btn-sm" onclick="delLib('${l.id}','${esc(l.name)}')">删除</button></td>
-          </tr>`).join('')}
+          </tr>`).join('') || emptyRow(5)}
         </table>
         </div>
       </div>
