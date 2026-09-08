@@ -287,12 +287,14 @@ func (s *Server) devConfirm(w http.ResponseWriter, r *http.Request) {
 		ProblemType string `json:"problem_type"`
 		Severity    string `json:"severity"`
 		Note        string `json:"note"`
+		RootCause   string `json:"root_cause"` // 根因分析
+		RefLinks    string `json:"ref_links"`  // 相关资料（链接，每行一条）
 	}
 	if err := decode(r, &in); err != nil {
 		writeErr(w, 400, "请求体格式错误")
 		return
 	}
-	ok, err := s.st.DevConfirm(r.Context(), r.PathValue("id"), in.Verdict, in.ProblemType, in.Severity, in.Note, id.Username)
+	ok, err := s.st.DevConfirm(r.Context(), r.PathValue("id"), in.Verdict, in.ProblemType, in.Severity, in.Note, in.RootCause, in.RefLinks, id.Username)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return

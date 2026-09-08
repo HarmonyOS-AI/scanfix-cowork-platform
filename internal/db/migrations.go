@@ -61,6 +61,22 @@ var migrations = []migration{
 			return err
 		},
 	},
+	{
+		// 白盒问题开发确认补充字段：根因分析 + 相关资料（对齐姊妹工程问题表单）。
+		ID: "0004_finding_dev_fields",
+		Up: func(ctx context.Context, d *sql.DB) error {
+			for _, col := range []string{"dev_root_cause", "dev_ref_links"} {
+				if _, err := d.ExecContext(ctx, `ALTER TABLE whitebox_findings ADD COLUMN `+col+` TEXT`); err != nil {
+					// 幂等：已存在该列则忽略
+					if strings.Contains(err.Error(), "duplicate column name") {
+						continue
+					}
+					return err
+				}
+			}
+			return nil
+		},
+	},
 }
 
 // runMigrations 按 schema_migrations 台账幂等重放未应用的迁移；迁移前对当前库做 VACUUM INTO 快照。

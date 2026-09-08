@@ -73,6 +73,8 @@ CREATE TABLE IF NOT EXISTS whitebox_findings (
   dev_problem_type   TEXT,
   dev_severity       TEXT,
   dev_note           TEXT,
+  dev_root_cause     TEXT,                   -- 根因分析（对齐姊妹工程问题字段）
+  dev_ref_links      TEXT,                   -- 相关资料（链接，每行一条）
   dev_confirmed_by   TEXT,
   dev_confirmed_at   INTEGER,
   -- 测试确认列

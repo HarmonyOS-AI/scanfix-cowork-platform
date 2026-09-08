@@ -274,6 +274,9 @@ type IssueDetail struct {
 	SourceCaseType string `json:"source_case_type"` // demo/blackbox/graybox
 	SourceCaseID   string `json:"source_case_id"`
 	SourceCaseKey  string `json:"source_case_key"`
+	// 开发确认补充字段（对齐姊妹工程问题表单）
+	DevRootCause string `json:"dev_root_cause"`
+	DevRefLinks  string `json:"dev_ref_links"`
 }
 
 // TimelineEvent 时间线事件。
@@ -294,14 +297,14 @@ func (s *Store) GetIssue(ctx context.Context, id string) (*IssueDetail, error) {
 		       COALESCE(f.dev_note,''),COALESCE(f.dev_confirmed_by,''),COALESCE(f.dev_confirmed_at,0),
 		       COALESCE(f.test_verdict,'待确认'),COALESCE(f.test_note,''),COALESCE(f.test_confirmed_by,''),COALESCE(f.test_confirmed_at,0),
 		       COALESCE(f.raw,''),COALESCE(f.family_id,''),COALESCE(fam.title,''),COALESCE(f.needs_review,0),
-		       COALESCE(f.description,'')
+		       COALESCE(f.description,''),COALESCE(f.dev_root_cause,''),COALESCE(f.dev_ref_links,'')
 		FROM whitebox_findings f LEFT JOIN issue_families fam ON fam.id=f.family_id
 		WHERE f.id=? AND f.deleted_at IS NULL`, id).
 		Scan(&d.ID, &d.BatchID, &d.FindingKey, &d.Title, &d.ProblemType, &d.ChecklistCategory,
 			&d.File, &d.Line, &d.Symbol,
 			&d.DevVerdict, &d.DevProblemType, &d.DevSeverity, &d.DevNote, &d.DevConfirmedBy, &d.DevConfirmedAt,
 			&d.TestVerdict, &d.TestNote, &d.TestConfirmedBy, &d.TestConfirmedAt,
-			&d.Raw, &famID, &famTitle, &d.NeedsReview, &d.Description)
+			&d.Raw, &famID, &famTitle, &d.NeedsReview, &d.Description, &d.DevRootCause, &d.DevRefLinks)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}

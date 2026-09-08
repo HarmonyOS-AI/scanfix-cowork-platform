@@ -154,6 +154,8 @@ paths:
                 problem_type: { type: string }
                 severity: { type: string }
                 note: { type: string }
+                root_cause: { type: string, description: 根因分析（迁移 0004 新增，对齐姊妹工程问题表单） }
+                ref_links: { type: string, description: 相关资料（链接每行一条，迁移 0004 新增） }
       responses:
         '200': { description: 已保存 }
   /api/findings/{id}/test-confirm:

@@ -181,6 +181,12 @@ function ownerCell(dev, test) {
 function confirmSub(by, at) {
   return by ? `<div class="mono" style="font-size:11px;color:var(--sub)">${esc(by)}${at ? ' · ' + fmtTime(at) : ''}</div>` : '';
 }
+// refLinksHTML：相关资料（每行一条；http(s) 渲染为可点链接）
+function refLinksHTML(s) {
+  if (!s) return '';
+  return s.split('\n').map((l) => l.trim()).filter(Boolean).map((l) =>
+    safeUrl(l) ? `<a href="${esc(l)}" target="_blank" rel="noopener noreferrer">${esc(l)}</a>` : esc(l)).join('<br>');
+}
 // applyClientSort：客户端排序（列需带 sortVal(row)；sortState={sort,desc}）
 function applyClientSort(rows, columns, st) {
   if (!st || !st.sort) return rows;
@@ -1035,7 +1041,7 @@ async function pageIssue(id) {
         ${next ? `<button class="btn btn-sm" onclick="go('#/issue/${next.id}')">下一条 ›</button>` : '<button class="btn btn-sm" disabled>下一条 ›</button>'}
         ${idx >= 0 ? `<span class="mono">${idx + 1} / ${nav.length}</span>` : ''}
         <b style="font-size:17px">${esc(x.finding_key)}</b>
-        ${problemTypeTag(x.problem_type)}${severityTag(x.dev_severity)}${statusTag(x.derived_status)}
+        ${problemTypeTag(x.problem_type)}${x.dev_severity ? severityTag(x.dev_severity) : ''}${statusTag(x.derived_status)}
         ${x.needs_review ? `<span title="扫描产物已更新且此前已有确认，请重新复核（任一方重新确认后标记消失）">${tag('t-warn', '需复核')}</span>` : ''}
         ${x.family_title ? tag('t-purple', '问题族 · ' + x.family_title) : ''}
         ${canDev() ? `<button class="btn btn-sm" onclick="openFamilyModal()">${x.family_title ? '调整问题族' : '挂入问题族'}</button>` : ''}
@@ -1174,7 +1180,8 @@ function issueConfirmPanel(x) {
       return `<div class="subttl">${title} ${done ? verdictTag(verdict) : tag('t-warn', '待确认')}</div>
         <div class="kv">
           ${kvRow('确认人', by ? `${esc(by)} · ${fmtTime(at)}` : '')}
-          ${isDev ? kvRow('问题类型', esc(x.dev_problem_type)) + kvRow('问题等级', esc(x.dev_severity)) : ''}
+          ${isDev ? kvRow('问题类型', esc(x.dev_problem_type)) + kvRow('问题等级', esc(x.dev_severity))
+            + kvRow('根因分析', esc(x.dev_root_cause)) + kvRow('相关资料', refLinksHTML(x.dev_ref_links)) : ''}
           ${kvRow(isDev ? '说明' : '备注', esc(note))}
         </div>`;
     }
@@ -1190,7 +1197,9 @@ function issueConfirmPanel(x) {
       <div class="f-row"><label>判定</label>
         <select id="ic_${role}_verdict">${['是问题', '非问题', '待确认'].map((o) => `<option ${o === (verdict || '待确认') ? 'selected' : ''}>${o}</option>`).join('')}</select></div>
       ${isDev ? `<div class="f-row"><label>问题类型</label><select id="ic_dev_ptype">${opts}</select></div>
-      <div class="f-row"><label>问题等级</label><select id="ic_dev_sev">${sevs}</select></div>` : ''}
+      <div class="f-row"><label>问题等级</label><select id="ic_dev_sev">${sevs}</select></div>
+      <div class="f-row"><label>根因分析</label><textarea id="ic_dev_cause" placeholder="问题根因（可选）">${esc(x.dev_root_cause || '')}</textarea></div>
+      <div class="f-row"><label>相关资料</label><textarea id="ic_dev_links" placeholder="链接/资料，每行一条（可选）">${esc(x.dev_ref_links || '')}</textarea></div>` : ''}
       <div class="f-row"><label>${isDev ? '说明' : '备注'}</label><textarea id="ic_${role}_note">${esc(note || '')}</textarea></div>
       <button class="btn btn-pri btn-sm" onclick="issueConfirmSave('${role}')">${done ? '修改确认' : '保存确认'}</button>`;
   };
@@ -1211,6 +1220,8 @@ async function issueConfirmSave(role) {
   if (role === 'dev') {
     body.problem_type = document.getElementById('ic_dev_ptype').value;
     body.severity = document.getElementById('ic_dev_sev').value;
+    body.root_cause = document.getElementById('ic_dev_cause').value.trim();
+    body.ref_links = document.getElementById('ic_dev_links').value.trim();
   }
   try {
     await apiPut(`/api/findings/${x.id}/${role}-confirm`, body);
