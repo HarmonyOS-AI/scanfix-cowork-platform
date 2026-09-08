@@ -270,6 +270,10 @@ type IssueDetail struct {
 	SuiteCases []TestSuiteCase `json:"suite_cases"` // related 含本问题 key 的验证用例
 	PRs        []UpstreamPR    `json:"prs"`
 	Timeline   []TimelineEvent `json:"timeline"`
+	// case_found 转出问题的来源用例（反查三张用例表的 derived_finding_id）
+	SourceCaseType string `json:"source_case_type"` // demo/blackbox/graybox
+	SourceCaseID   string `json:"source_case_id"`
+	SourceCaseKey  string `json:"source_case_key"`
 }
 
 // TimelineEvent 时间线事件。
@@ -305,6 +309,24 @@ func (s *Store) GetIssue(ctx context.Context, id string) (*IssueDetail, error) {
 		return nil, err
 	}
 	d.FamilyID, d.FamilyTitle = famID, famTitle
+
+	// case_found 问题反查来源用例（转出时用例表 derived_finding_id 指向本问题）
+	if d.ProblemType == "case_found" {
+		for _, tc := range []struct{ typ, tbl string }{
+			{"demo", "whitebox_demos"}, {"blackbox", "blackbox_cases"}, {"graybox", "graybox_cases"},
+		} {
+			var cid, ckey string
+			err := s.DB.QueryRowContext(ctx,
+				`SELECT id,case_key FROM `+tc.tbl+` WHERE derived_finding_id=? AND deleted_at IS NULL`, d.ID).Scan(&cid, &ckey)
+			if err == nil {
+				d.SourceCaseType, d.SourceCaseID, d.SourceCaseKey = tc.typ, cid, ckey
+				break
+			}
+			if err != sql.ErrNoRows {
+				return nil, err
+			}
+		}
+	}
 
 	chain, err := s.loadFindingChain(ctx, d.ID, d.FindingKey)
 	if err != nil {
@@ -432,7 +454,11 @@ func (s *Store) buildTimeline(d *IssueDetail) []TimelineEvent {
 	var created int64
 	_ = s.DB.QueryRowContext(context.Background(),
 		`SELECT created_at FROM whitebox_findings WHERE id=?`, d.ID).Scan(&created)
-	add(created, "白盒扫描发现（"+d.ProblemType+"）", "scan")
+	if d.ProblemType == "case_found" {
+		add(created, "用例 "+d.SourceCaseKey+" 测试不通过转出问题", "scan")
+	} else {
+		add(created, "白盒扫描发现（"+mapProblemType(d.ProblemType)+"）", "scan")
+	}
 	if d.DevConfirmedAt > 0 {
 		add(d.DevConfirmedAt, "开发确认："+d.DevVerdict+"（"+d.DevConfirmedBy+"）", "confirm")
 	}
@@ -477,51 +503,105 @@ func toJSON(v any) string {
 	return string(b)
 }
 
-// FindingFilter 全局问题总表筛选条件。
+// FindingFilter 全局问题总表筛选条件（枚举类为多值 → IN；与导出共用 findingCond）。
 type FindingFilter struct {
 	LibraryID   string
-	LibType     string // 库类型（rn/flutter/sdk）
+	BatchID     string   // 导出按批次限定用
+	LibType     string   // 库类型（rn/flutter/sdk）
+	Family      string   // 问题族归属：none=未挂族 any=已挂族 cross=跨版本共性族
 	Framework   string
-	Derived     string // 综合状态
-	Severity    string
-	Verdict     string // 任一列判定值
+	Derived     []string // 综合状态（派生值，查询后内存过滤）
+	Severity    []string
+	Verdict     []string // 任一列判定值
+	Owner       string   // 负责人（库上 dev_owner/test_owner 任一，模糊）
 	Keyword     string
 	ConfirmedBy string // 确认人（开发/测试任一侧，模糊）
 	From        int64  // 更新时间起（Unix 秒，0=不限）
 	To          int64  // 更新时间止（Unix 秒，0=不限）
+	Sort        string // 排序键（findingSorts 白名单，默认 updated_at）
+	Desc        bool   // 默认 true
 	Page        int
 	PageSize    int
 }
 
-// PagedFindings 分页结果。
-type PagedFindings struct {
-	Total int       `json:"total"`
-	Items []Finding `json:"items"`
+// findingSorts 总表排序白名单（前后端共用列 key）。
+var findingSorts = map[string]string{
+	"updated_at":  "f.updated_at",
+	"finding_key": "f.finding_key",
+	"title":       "f.title",
+	"library":     "l.name",
+	"framework":   "b.framework_version",
+	"severity":    "f.dev_severity",
+	"dev_verdict": "f.dev_verdict",
+	"test_verdict": "f.test_verdict",
 }
 
-// ListAllFindings 全局问题总表：全库检索 + 筛选 + 分页（综合状态派生用批量链）。
-func (s *Store) ListAllFindings(ctx context.Context, f FindingFilter) (*PagedFindings, error) {
+// inClause 多值 IN 子句（空切片不加条件）。
+func inClause(col string, vals []string, args *[]any) string {
+	if len(vals) == 0 {
+		return ""
+	}
+	ph := ""
+	for i, v := range vals {
+		if i > 0 {
+			ph += ","
+		}
+		ph += "?"
+		*args = append(*args, v)
+	}
+	return ` AND ` + col + ` IN (` + ph + `)`
+}
+
+// findingCond 全局总表/导出共用的 SQL 级筛选条件（综合状态为派生值，不在此处）。
+// 依赖 FROM 别名：findings f + batches b + libraries l + LEFT JOIN issue_families fam。
+func findingCond(f FindingFilter) (string, []any) {
 	cond := `f.deleted_at IS NULL AND b.deleted_at IS NULL AND l.deleted_at IS NULL`
 	args := []any{}
 	if f.LibraryID != "" {
 		cond += ` AND l.id=?`
 		args = append(args, f.LibraryID)
 	}
+	if f.BatchID != "" {
+		cond += ` AND b.id=?`
+		args = append(args, f.BatchID)
+	}
 	if f.LibType != "" {
 		cond += ` AND l.project_type=?`
 		args = append(args, f.LibType)
+	}
+	switch f.Family {
+	case "none":
+		cond += ` AND COALESCE(f.family_id,'')=''`
+	case "any":
+		cond += ` AND COALESCE(f.family_id,'')<>''`
+	case "cross":
+		cond += ` AND COALESCE(fam.is_cross_version,0)=1`
 	}
 	if f.Framework != "" {
 		cond += ` AND b.framework_version=?`
 		args = append(args, f.Framework)
 	}
-	if f.Verdict != "" {
-		cond += ` AND (f.dev_verdict=? OR f.test_verdict=?)`
-		args = append(args, f.Verdict, f.Verdict)
+	if len(f.Verdict) > 0 { // 任一列命中任一勾选值
+		ph := ""
+		for i := range f.Verdict {
+			if i > 0 {
+				ph += ","
+			}
+			ph += "?"
+		}
+		cond += ` AND (COALESCE(f.dev_verdict,'待确认') IN (` + ph + `) OR COALESCE(f.test_verdict,'待确认') IN (` + ph + `))`
+		for _, v := range f.Verdict {
+			args = append(args, v)
+		}
+		for _, v := range f.Verdict {
+			args = append(args, v)
+		}
 	}
-	if f.Severity != "" {
-		cond += ` AND f.dev_severity=?`
-		args = append(args, f.Severity)
+	cond += inClause("f.dev_severity", f.Severity, &args)
+	if f.Owner != "" {
+		cond += ` AND (l.dev_owner LIKE ? OR l.test_owner LIKE ?)`
+		kw := "%" + f.Owner + "%"
+		args = append(args, kw, kw)
 	}
 	if f.Keyword != "" {
 		cond += ` AND (f.finding_key LIKE ? OR f.title LIKE ? OR f.file LIKE ?)`
@@ -541,6 +621,26 @@ func (s *Store) ListAllFindings(ctx context.Context, f FindingFilter) (*PagedFin
 		cond += ` AND f.updated_at<=?`
 		args = append(args, f.To)
 	}
+	return cond, args
+}
+
+// PagedFindings 分页结果。
+type PagedFindings struct {
+	Total int       `json:"total"`
+	Items []Finding `json:"items"`
+}
+
+// ListAllFindings 全局问题总表：全库检索 + 筛选 + 排序 + 分页（综合状态派生用批量链）。
+func (s *Store) ListAllFindings(ctx context.Context, f FindingFilter) (*PagedFindings, error) {
+	cond, args := findingCond(f)
+	sortCol, ok := findingSorts[f.Sort]
+	if !ok {
+		sortCol = "f.updated_at"
+	}
+	dir := "ASC"
+	if f.Desc {
+		dir = "DESC"
+	}
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT f.id,f.batch_id,f.finding_key,f.title,COALESCE(f.problem_type,''),COALESCE(f.checklist_category,''),
 		       COALESCE(f.file,''),COALESCE(f.line,0),COALESCE(f.symbol,''),COALESCE(f.description,''),
@@ -548,12 +648,13 @@ func (s *Store) ListAllFindings(ctx context.Context, f FindingFilter) (*PagedFin
 		       COALESCE(f.dev_verdict,'待确认'),COALESCE(f.dev_problem_type,''),COALESCE(f.dev_severity,''),
 		       COALESCE(f.dev_note,''),COALESCE(f.dev_confirmed_by,''),COALESCE(f.dev_confirmed_at,0),
 		       COALESCE(f.test_verdict,'待确认'),COALESCE(f.test_note,''),COALESCE(f.test_confirmed_by,''),COALESCE(f.test_confirmed_at,0),
-		       COALESCE(l.name,'')
+		       COALESCE(l.name,''),COALESCE(b.framework_version,''),COALESCE(b.branch_name,''),
+		       COALESCE(l.dev_owner,''),COALESCE(l.test_owner,''),COALESCE(f.updated_at,0)
 		FROM whitebox_findings f
 		JOIN scan_batches b ON b.id=f.batch_id
 		JOIN libraries l ON l.id=b.library_id
 		LEFT JOIN issue_families fam ON fam.id=f.family_id
-		WHERE `+cond+` ORDER BY f.updated_at DESC`, args...)
+		WHERE `+cond+` ORDER BY `+sortCol+` `+dir+`, f.finding_key`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -565,7 +666,8 @@ func (s *Store) ListAllFindings(ctx context.Context, f FindingFilter) (*PagedFin
 			&f2.File, &f2.Line, &f2.Symbol, &f2.Description,
 			&f2.NeedsReview, &f2.FamilyID, &f2.FamilyTitle,
 			&f2.DevVerdict, &f2.DevProblemType, &f2.DevSeverity, &f2.DevNote, &f2.DevConfirmedBy, &f2.DevConfirmedAt,
-			&f2.TestVerdict, &f2.TestNote, &f2.TestConfirmedBy, &f2.TestConfirmedAt, &f2.LibraryName); err != nil {
+			&f2.TestVerdict, &f2.TestNote, &f2.TestConfirmedBy, &f2.TestConfirmedAt, &f2.LibraryName, &f2.FrameworkVersion, &f2.BranchName,
+			&f2.DevOwner, &f2.TestOwner, &f2.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, f2)
@@ -590,11 +692,15 @@ func (s *Store) ListAllFindings(ctx context.Context, f FindingFilter) (*PagedFin
 		out[i].DerivedStatus = deriveFindingStatus(out[i].DevVerdict, out[i].TestVerdict,
 			c.GroupStatuses, c.VerifyTotal, c.VerifyPass, c.LatestPRStatus, c.LatestUpstreamRes)
 	}
-	// 综合状态筛选（派生后内存过滤）
-	if f.Derived != "" {
+	// 综合状态筛选（派生后内存过滤，多值）
+	if len(f.Derived) > 0 {
+		set := map[string]bool{}
+		for _, v := range f.Derived {
+			set[v] = true
+		}
 		filtered := []Finding{}
 		for _, x := range out {
-			if x.DerivedStatus == f.Derived {
+			if set[x.DerivedStatus] {
 				filtered = append(filtered, x)
 			}
 		}

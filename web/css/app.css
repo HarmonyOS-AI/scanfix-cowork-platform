@@ -100,8 +100,33 @@ textarea{resize:vertical;min-height:64px}
 .hint.blue{background:var(--pri-bg);border-color:#bfdbfe;color:#1e40af}
 .hint.red{background:var(--bad-bg);border-color:#fecaca;color:#991b1b}
 a{color:var(--pri);text-decoration:none}
-.filter-bar{display:flex;gap:10px;margin-bottom:14px;flex-wrap:wrap;align-items:center}
+.filter-bar{display:flex;gap:10px;margin-bottom:14px;flex-wrap:wrap;align-items:flex-end}
 .filter-bar select,.filter-bar input[type=text]{width:auto}
+/* 筛选项小标签（控件上方，对齐姊妹工程 filterbar） */
+.filter-bar .f{display:flex;flex-direction:column;gap:4px}
+.filter-bar .f>label{font-size:12px;color:var(--sub);white-space:nowrap}
+.filter-bar .f-actions{display:flex;gap:8px;align-items:flex-end;padding-bottom:1px}
+/* 多选下拉 */
+.ms{position:relative}
+.ms-toggle{padding:7px 12px;border:1px solid var(--line);border-radius:6px;background:#fff;font-size:13px;cursor:pointer;white-space:nowrap}
+.ms-toggle:hover{border-color:var(--pri)}
+.ms-pop{position:absolute;top:calc(100% + 4px);left:0;z-index:40;background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 24px rgba(15,23,42,.12);padding:6px;min-width:150px;max-height:260px;overflow:auto}
+.ms-pop label{display:flex;gap:6px;align-items:center;padding:4px 6px;font-size:13px;white-space:nowrap;cursor:pointer}
+/* 表头点击排序 */
+th[data-sort]{cursor:pointer;user-select:none;white-space:nowrap}
+th[data-sort]:hover{color:var(--pri)}
+/* 分页器 */
+.pager{display:flex;gap:10px;align-items:center;padding:10px 12px}
+.pager select{width:auto}
+/* 责任人堆叠 */
+.own-row{white-space:nowrap;font-size:12px;line-height:1.7}
+.own-l{color:var(--sub);margin-right:4px;font-size:11px}
+/* 两行截断长文本（完整内容放 title 悬浮） */
+.clamp2{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+/* 列配置页 */
+.cfg-list{margin-bottom:20px}
+.cfg-row{display:flex;gap:8px;align-items:center;padding:6px 0;border-bottom:1px solid var(--line);font-size:13px}
+.muted{color:var(--sub)}
 .subttl{font-size:13px;font-weight:600;color:var(--sub);margin:14px 0 8px;display:flex;gap:8px;align-items:center}
 .progress{height:6px;background:var(--gray-bg);border-radius:4px;overflow:hidden;min-width:70px}
 .progress i{display:block;height:100%;background:var(--ok)}

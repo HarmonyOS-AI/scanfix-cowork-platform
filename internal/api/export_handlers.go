@@ -32,9 +32,9 @@ var blackboxHeaders = []string{
 	"是否已提交PR", "PR链接", "PR是否已合入",
 }
 
-// exportWhitebox GET /api/export/whitebox.xlsx
+// exportWhitebox GET /api/export/whitebox.xlsx（筛选参数与问题总表一致：跟随当前筛选全量导出）
 func (s *Server) exportWhitebox(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.st.ExportWhiteboxRows(r.Context(), exportFilter(r))
+	rows, err := s.st.ExportWhiteboxRows(r.Context(), parseFindingFilter(r))
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return

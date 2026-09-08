@@ -383,7 +383,7 @@ paths:
         '202': { description: 已开始 }
   /api/export/whitebox.xlsx:
     get:
-      summary: 导出白盒问题 Excel（20 列契约；?batch_id=|library_id= 限定范围）
+      summary: 导出白盒问题 Excel（20 列契约；筛选参数与 /api/findings 完全一致（跟随当前筛选全量导出，分页参数忽略））
       responses:
         '200': { description: xlsx 文件 }
   /api/export/blackbox.xlsx:
@@ -407,7 +407,7 @@ paths:
         '200': { description: '{removed}' }
   /api/findings:
     get:
-      summary: 全局问题总表（跨库检索；?library_id/lib_type/framework/derived_status/severity/verdict/q/confirmed_by/from/to/page/page_size，lib_type 为库类型 rn/flutter/sdk，from/to 为 updated_at 的 Unix 秒）
+      summary: 全局问题总表（跨库检索；?library_id/lib_type/family/derived_status/severity/verdict/owner/q/confirmed_by/from/to/sort/desc/page/page_size；derived_status/severity/verdict 支持逗号分隔多值（IN，verdict 为任一列命中，待确认含 NULL）；lib_type=库类型 rn/flutter/sdk；family=none/any/cross 问题族归属；owner=库负责人模糊；sort 白名单 updated_at/finding_key/title/library/framework/severity/dev_verdict/test_verdict；from/to 为 updated_at 的 Unix 秒）
       responses:
         '200': { description: '{total, items}' }
   /api/stats/members:

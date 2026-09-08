@@ -79,9 +79,10 @@ func prColumns(url, status string, ok bool) (submitted, link, merged string) {
 }
 
 // ExportWhiteboxRows 白盒问题导出行（20 列，表头见 api 层 WHITEBOX_HEADERS）。
+// 筛选与问题总表同口径（findingCond，含多值枚举/负责人/时间段；排序固定按库+批次+编号）。
 // TODO(二期后): 是否已提交issue/issue链接/issue是否已关闭 三列平台无对应数据，固定 否/空/否。
-func (s *Store) ExportWhiteboxRows(ctx context.Context, filter ExportFilter) ([][]string, error) {
-	scope, args := filter.scopeSQL()
+func (s *Store) ExportWhiteboxRows(ctx context.Context, filter FindingFilter) ([][]string, error) {
+	cond, args := findingCond(filter)
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT f.id, f.finding_key, l.name, l.private_repo_url,
 		       COALESCE(f.problem_type,''), COALESCE(f.checklist_category,''),
@@ -91,9 +92,10 @@ func (s *Store) ExportWhiteboxRows(ctx context.Context, filter ExportFilter) ([]
 		       COALESCE(l.dev_owner,''), COALESCE(l.test_owner,''),
 		       COALESCE(json_extract(f.raw,'$.fix_plan.primary_fix.change'),'')
 		FROM whitebox_findings f
-		JOIN scan_batches b ON b.id=f.batch_id AND b.deleted_at IS NULL
-		JOIN libraries l ON l.id=b.library_id AND l.deleted_at IS NULL
-		WHERE f.deleted_at IS NULL`+scope+`
+		JOIN scan_batches b ON b.id=f.batch_id
+		JOIN libraries l ON l.id=b.library_id
+		LEFT JOIN issue_families fam ON fam.id=f.family_id
+		WHERE `+cond+`
 		ORDER BY l.name, b.created_at, f.finding_key`, args...)
 	if err != nil {
 		return nil, err

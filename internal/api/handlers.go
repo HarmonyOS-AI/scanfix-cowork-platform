@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"strings"
 
 	"scanfix/internal/auth"
 	"scanfix/internal/store"
@@ -234,17 +235,30 @@ func (s *Server) deleteBatch(w http.ResponseWriter, r *http.Request) {
 
 // ---------- 白盒问题：双角色确认 ----------
 
+// parseFindingFilter 解析问题总表筛选参数（列表与导出共用；枚举类逗号分隔多值）。
+func parseFindingFilter(r *http.Request) store.FindingFilter {
+	q := r.URL.Query()
+	csv := func(k string) []string {
+		v := q.Get(k)
+		if v == "" {
+			return nil
+		}
+		return strings.Split(v, ",")
+	}
+	return store.FindingFilter{
+		LibraryID: q.Get("library_id"), BatchID: q.Get("batch_id"),
+		LibType: q.Get("lib_type"), Family: q.Get("family"), Framework: q.Get("framework"),
+		Derived: csv("derived_status"), Severity: csv("severity"), Verdict: csv("verdict"),
+		Owner: q.Get("owner"), Keyword: q.Get("q"), ConfirmedBy: q.Get("confirmed_by"),
+		From: int64(intQuery(r, "from", 0)), To: int64(intQuery(r, "to", 0)),
+		Sort: q.Get("sort"), Desc: q.Get("desc") != "0",
+		Page: intQuery(r, "page", 1), PageSize: intQuery(r, "page_size", 50),
+	}
+}
+
 // listAllFindings GET /api/findings（全局问题总表：跨库检索+筛选+分页）。
 func (s *Server) listAllFindings(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
-	out, err := s.st.ListAllFindings(r.Context(), store.FindingFilter{
-		LibraryID: q.Get("library_id"), LibType: q.Get("lib_type"), Framework: q.Get("framework"),
-		Derived: q.Get("derived_status"), Severity: q.Get("severity"),
-		Verdict: q.Get("verdict"), Keyword: q.Get("q"),
-		ConfirmedBy: q.Get("confirmed_by"),
-		From:        int64(intQuery(r, "from", 0)), To: int64(intQuery(r, "to", 0)),
-		Page: intQuery(r, "page", 1), PageSize: intQuery(r, "page_size", 50),
-	})
+	out, err := s.st.ListAllFindings(r.Context(), parseFindingFilter(r))
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return

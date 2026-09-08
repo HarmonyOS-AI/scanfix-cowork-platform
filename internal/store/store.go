@@ -437,7 +437,12 @@ type Finding struct {
 	NeedsReview       bool   `json:"needs_review"`
 	FamilyID          string `json:"family_id"`
 	FamilyTitle       string `json:"family_title"`
-	LibraryName       string `json:"library_name"`   // 全局总表展示用（ListAllFindings 填）
+	LibraryName       string `json:"library_name"`      // 全局总表展示用（ListAllFindings 填）
+	FrameworkVersion  string `json:"framework_version"` // 批次框架版本（ListAllFindings 填）
+	BranchName        string `json:"branch_name"`       // 批次分支名（ListAllFindings 填）
+	DevOwner          string `json:"dev_owner"`         // 库开发负责人（ListAllFindings 填）
+	TestOwner         string `json:"test_owner"`        // 库测试负责人（ListAllFindings 填）
+	UpdatedAt         int64  `json:"updated_at"`        // 最近更新时间（ListAllFindings 填）
 	DerivedStatus     string `json:"derived_status"` // 综合状态（设计 6.2，查询期派生）
 	DevVerdict        string `json:"dev_verdict"`
 	DevProblemType    string `json:"dev_problem_type"`
