@@ -552,8 +552,8 @@ function wbTabHTML() {
   const f = PG.wbFilter;
   const statuses = [...new Set(PG.findings.map((x) => x.derived_status || '待确认'))];
   const ptypes = [...new Set(PG.findings.map((x) => x.problem_type).filter(Boolean))];
-  const rows = filteredFindings().map((x) => `<tr>
-    <td class="mono link" style="white-space:nowrap" onclick="go('#/issue/${x.id}')">${esc(x.finding_key)}</td>
+  const rows = filteredFindings().map((x) => `<tr class="link" style="cursor:pointer" onclick="go('#/issue/${x.id}')">
+    <td class="mono" style="white-space:nowrap">${esc(x.finding_key)}</td>
     <td><b>${esc(x.title)}</b>${x.needs_review ? ' ' + tag('t-warn', '需复核') : ''}
       ${x.checklist_category ? `<div style="font-size:12px;color:var(--sub)">${esc(x.checklist_category)}</div>` : ''}
       ${x.family_title ? `<div style="font-size:12px;color:var(--purple)">${esc(x.family_title)}</div>` : ''}</td>
@@ -1541,8 +1541,8 @@ async function pageAllFindings() {
     const [d, libs, meta] = await Promise.all([
       api(`/api/findings?${qs}`), api('/api/libraries'), api('/api/meta/filters'),
     ]);
-    const rows = (d.items || []).map((x) => `<tr>
-      <td class="mono link" style="white-space:nowrap" onclick="go('#/issue/${x.id}')">${esc(x.finding_key)}</td>
+    const rows = (d.items || []).map((x) => `<tr class="link" style="cursor:pointer" onclick="go('#/issue/${x.id}')">
+      <td class="mono" style="white-space:nowrap">${esc(x.finding_key)}</td>
       <td><b>${esc(x.title)}</b>${x.needs_review ? tag('t-warn', '需复核') : ''}${x.family_title ? `<div style="font-size:12px;color:var(--purple)">${esc(x.family_title)}</div>` : ''}</td>
       <td class="mono" style="font-size:12px">${esc(x.library_name || '')}</td>
       <td>${problemTypeTag(x.problem_type)}</td>
