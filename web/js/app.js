@@ -362,17 +362,17 @@ async function pageDash() {
             <option value="">类型：全部</option>
             ${['rn', 'flutter', 'sdk'].map((t) => `<option value="${t}" ${PG.dashFilter?.type === t ? 'selected' : ''}>${t.toUpperCase()}</option>`).join('')}
           </select>
-          <input type="text" id="dashOwner" placeholder="负责人（开发/测试，模糊）" style="width:170px" value="${esc(PG.dashFilter?.owner || '')}"
-            oninput="PG.dashFilter.owner=this.value;pageDash();const n=document.getElementById('dashOwner');if(n){n.focus();n.setSelectionRange(n.value.length,n.value.length)}">
+          <input type="text" id="dashOwner" placeholder="负责人（开发/测试，回车搜索）" style="width:170px" value="${esc(PG.dashFilter?.owner || '')}"
+            onkeydown="if(event.key==='Enter'){PG.dashFilter.owner=this.value;pageDash()}">
           <select style="width:auto" onchange="PG.dashFilter.todo=this.value;pageDash()">
             <option value="">待办：全部</option>
             <option value="findings" ${PG.dashFilter?.todo === 'findings' ? 'selected' : ''}>有待确认问题</option>
             <option value="groups" ${PG.dashFilter?.todo === 'groups' ? 'selected' : ''}>有待确认修复组</option>
           </select>
-          <input type="text" placeholder="批次分支" style="width:120px" value="${esc(PG.dashFilter?.branch || '')}"
-            oninput="PG.dashFilter.branch=this.value;pageDash();const n=this;n.focus();n.setSelectionRange(n.value.length,n.value.length)">
-          <input type="text" placeholder="搜索库名/地址/负责人" style="width:200px" value="${esc(PG.dashFilter?.q || '')}"
-            oninput="PG.dashFilter.q=this.value;pageDash();const n=this;n.focus();n.setSelectionRange(n.value.length,n.value.length)">
+          <input type="text" placeholder="批次分支（回车搜索）" style="width:130px" value="${esc(PG.dashFilter?.branch || '')}"
+            onkeydown="if(event.key==='Enter'){PG.dashFilter.branch=this.value;pageDash()}">
+          <input type="text" placeholder="搜索库名/地址/负责人（回车）" style="width:200px" value="${esc(PG.dashFilter?.q || '')}"
+            onkeydown="if(event.key==='Enter'){PG.dashFilter.q=this.value;pageDash()}">
           <button class="btn btn-sm" onclick="PG.dashFilter={type:'',owner:'',todo:'',q:'',branch:''};pageDash()">清空</button>
           ${isAdmin() ? '<button class="btn btn-sm" onclick="openBulkAssign()">统一委派</button>' : ''}
           <div class="spacer"></div>
@@ -571,8 +571,8 @@ function wbTabHTML() {
       <select onchange="PG.wbFilter.status=this.value;switchBatchTab('wb')">${sel(f.status, statuses, '综合状态：全部')}</select>
       <select onchange="PG.wbFilter.ptype=this.value;switchBatchTab('wb')">${sel(f.ptype, ptypes, '问题类型：全部')}</select>
       <select onchange="PG.wbFilter.sev=this.value;switchBatchTab('wb')">${sel(f.sev, ['L0', 'L1', 'L2'], '等级：全部')}</select>
-      <input type="text" id="wbSearch" placeholder="搜索标题 / 文件 / 编号" style="width:220px" value="${esc(f.q)}"
-        oninput="PG.wbFilter.q=this.value;switchBatchTab('wb');const n=document.getElementById('wbSearch');n.focus();n.setSelectionRange(n.value.length,n.value.length)">
+      <input type="text" id="wbSearch" placeholder="搜索标题 / 文件 / 编号（回车）" style="width:220px" value="${esc(f.q)}"
+        onkeydown="if(event.key==='Enter'){PG.wbFilter.q=this.value;switchBatchTab('wb')}">
       <button class="btn btn-sm" onclick="PG.wbFilter={status:'',ptype:'',sev:'',q:''};switchBatchTab('wb')">清空</button>
     </div>
     <div class="card"><div class="card-b" style="padding:0">
@@ -671,8 +671,8 @@ function demoTabHTML() {
       <select onchange="PG.demoFilter.compile=this.value;switchBatchTab('demo')">${sel(f.compile, compiles, '编译：全部')}</select>
       <select onchange="PG.demoFilter.dev=this.value;switchBatchTab('demo')">${sel(f.dev, ['通过', '不通过', '待测试'], '开发结果：全部')}</select>
       <select onchange="PG.demoFilter.test=this.value;switchBatchTab('demo')">${sel(f.test, ['通过', '不通过', '待测试'], '测试结果：全部')}</select>
-      <input type="text" id="demoSearch" placeholder="搜索用例 / 标题 / 关联问题" style="width:220px" value="${esc(f.q)}"
-        oninput="PG.demoFilter.q=this.value;switchBatchTab('demo');const n=document.getElementById('demoSearch');n.focus();n.setSelectionRange(n.value.length,n.value.length)">
+      <input type="text" id="demoSearch" placeholder="搜索用例 / 标题 / 关联问题（回车）" style="width:220px" value="${esc(f.q)}"
+        onkeydown="if(event.key==='Enter'){PG.demoFilter.q=this.value;switchBatchTab('demo')}">
       <button class="btn btn-sm" onclick="PG.demoFilter={compile:'',dev:'',test:'',q:''};switchBatchTab('demo')">清空</button>
       <span class="mono">${list.length} / ${PG.demos.length} 条</span>
     </div>
@@ -729,8 +729,8 @@ function bbTabHTML() {
       <select onchange="PG.bbFilter.level=this.value;switchBatchTab('bb')">${sel(f.level, levels, '等级：全部')}</select>
       <select onchange="PG.bbFilter.dev=this.value;switchBatchTab('bb')">${sel(f.dev, ['通过', '不通过', '待测试'], '开发结果：全部')}</select>
       <select onchange="PG.bbFilter.test=this.value;switchBatchTab('bb')">${sel(f.test, ['通过', '不通过', '待测试'], '测试结果：全部')}</select>
-      <input type="text" id="bbSearch" placeholder="搜索用例 / 标题" style="width:200px" value="${esc(f.q)}"
-        oninput="PG.bbFilter.q=this.value;switchBatchTab('bb');const n=document.getElementById('bbSearch');n.focus();n.setSelectionRange(n.value.length,n.value.length)">
+      <input type="text" id="bbSearch" placeholder="搜索用例 / 标题（回车）" style="width:200px" value="${esc(f.q)}"
+        onkeydown="if(event.key==='Enter'){PG.bbFilter.q=this.value;switchBatchTab('bb')}">
       <button class="btn btn-sm" onclick="PG.bbFilter={module:'',level:'',dev:'',test:'',q:''};switchBatchTab('bb')">清空</button>
       <span class="mono">${list.length} / ${PG.bbs.length} 条</span>
     </div>
@@ -777,8 +777,8 @@ function gbTabHTML() {
       <select onchange="PG.gbFilter.cls=this.value;switchBatchTab('gb')">${sel(f.cls, classes, '类：全部')}</select>
       <select onchange="PG.gbFilter.dev=this.value;switchBatchTab('gb')">${sel(f.dev, ['通过', '不通过', '待测试'], '开发结果：全部')}</select>
       <select onchange="PG.gbFilter.test=this.value;switchBatchTab('gb')">${sel(f.test, ['通过', '不通过', '待测试'], '测试结果：全部')}</select>
-      <input type="text" id="gbSearch" placeholder="搜索用例 / 场景" style="width:200px" value="${esc(f.q)}"
-        oninput="PG.gbFilter.q=this.value;switchBatchTab('gb');const n=document.getElementById('gbSearch');n.focus();n.setSelectionRange(n.value.length,n.value.length)">
+      <input type="text" id="gbSearch" placeholder="搜索用例 / 场景（回车）" style="width:200px" value="${esc(f.q)}"
+        onkeydown="if(event.key==='Enter'){PG.gbFilter.q=this.value;switchBatchTab('gb')}">
       <button class="btn btn-sm" onclick="PG.gbFilter={cls:'',dev:'',test:'',q:''};switchBatchTab('gb')">清空</button>
       <span class="mono">${list.length} / ${PG.gbs.length} 条</span>
     </div>
@@ -1245,12 +1245,12 @@ async function pageFixGroups() {
           <option value="">AI 预审：全部</option>
           ${[['done', '已预审'], ['pending', '预审中'], ['failed', '预审失败'], ['none', '未预审']].map(([v, t]) => `<option value="${v}" ${v === (PG.fgAiFilter || '') ? 'selected' : ''}>${t}</option>`).join('')}
         </select>
-        <input type="text" placeholder="搜索标题" style="width:180px" value="${esc(PG.fgQ || '')}"
-          oninput="PG.fgQ=this.value;pageFixGroups();const n=this;n.focus();n.setSelectionRange(n.value.length,n.value.length)">
-        <input type="text" placeholder="作者" style="width:110px" value="${esc(PG.fgAuthor || '')}"
-          oninput="PG.fgAuthor=this.value;pageFixGroups();const n=this;n.focus();n.setSelectionRange(n.value.length,n.value.length)">
-        <input type="text" placeholder="批次分支" style="width:130px" value="${esc(PG.fgBatch || '')}"
-          oninput="PG.fgBatch=this.value;pageFixGroups();const n=this;n.focus();n.setSelectionRange(n.value.length,n.value.length)">
+        <input type="text" placeholder="搜索标题（回车）" style="width:180px" value="${esc(PG.fgQ || '')}"
+          onkeydown="if(event.key==='Enter'){PG.fgQ=this.value;pageFixGroups()}">
+        <input type="text" placeholder="作者（回车）" style="width:110px" value="${esc(PG.fgAuthor || '')}"
+          onkeydown="if(event.key==='Enter'){PG.fgAuthor=this.value;pageFixGroups()}">
+        <input type="text" placeholder="批次分支（回车）" style="width:130px" value="${esc(PG.fgBatch || '')}"
+          onkeydown="if(event.key==='Enter'){PG.fgBatch=this.value;pageFixGroups()}">
         <button class="btn btn-sm" onclick="PG.fgStatusFilter='';PG.fgAiFilter='';PG.fgLibFilter='';PG.fgType='';PG.fgQ='';PG.fgAuthor='';PG.fgBatch='';pageFixGroups()">清空</button>
       </div>
       <div class="card">
@@ -1652,8 +1652,8 @@ async function pageFamilies() {
       <div class="filter-bar">
         ${pickHTML('famLib', libs.map((l) => ({ id: l.id, name: l.name })), PG.famLib, '库：全部', (id) => { PG.famLib = id; pageFamilies(); })}
         <select style="width:auto" onchange="PG.famType=this.value;pageFamilies()">${libTypeOpts(PG.famType)}</select>
-        <input type="text" placeholder="搜索族标题 / 编号" style="width:200px" value="${esc(PG.famQ || '')}"
-          oninput="PG.famQ=this.value;pageFamilies();const n=this;n.focus();n.setSelectionRange(n.value.length,n.value.length)">
+        <input type="text" placeholder="搜索族标题 / 编号（回车）" style="width:200px" value="${esc(PG.famQ || '')}"
+          onkeydown="if(event.key==='Enter'){PG.famQ=this.value;pageFamilies()}">
         <button class="btn btn-sm" onclick="PG.famLib='';PG.famType='';PG.famQ='';pageFamilies()">清空</button>
         <span class="mono">${fams.length} 个族</span>
         <div class="spacer"></div>
@@ -1828,8 +1828,8 @@ async function pageTestSuites() {
           <option value="">验证结果：全部</option>
           ${['通过', '不通过', '待测试'].map((o) => `<option ${o === (PG.tsFilter?.result || '') ? 'selected' : ''}>${o}</option>`).join('')}
         </select>
-        <input type="text" id="tsSearch" placeholder="搜索用例 / 标题" style="width:200px" value="${esc(PG.tsFilter?.q || '')}"
-          oninput="PG.tsFilter.q=this.value;pageTestSuites();const n=document.getElementById('tsSearch');if(n){n.focus();n.setSelectionRange(n.value.length,n.value.length)}">
+        <input type="text" id="tsSearch" placeholder="搜索用例 / 标题（回车）" style="width:200px" value="${esc(PG.tsFilter?.q || '')}"
+          onkeydown="if(event.key==='Enter'){PG.tsFilter.q=this.value;pageTestSuites()}">
         <button class="btn btn-sm" onclick="PG.tsType='';PG.tsFilter={result:'',q:''};pageTestSuites()">清空</button>
         <div class="spacer"></div>
         <button class="btn btn-sm" onclick="location='/api/test-suites/template'">下载模板</button>
@@ -1877,10 +1877,10 @@ async function pagePRs() {
           <option value="">原库测试：全部</option>
           ${['待定', '通过', '不通过', '无结果'].map((x) => `<option ${x === PG.prResult ? 'selected' : ''}>${x}</option>`).join('')}
         </select>
-        <input type="text" placeholder="目标分支" style="width:130px" value="${esc(PG.prBranch || '')}"
-          oninput="PG.prBranch=this.value;pagePRs();const n=this;n.focus();n.setSelectionRange(n.value.length,n.value.length)">
-        <input type="text" placeholder="搜索标题 / 链接 / 作者" style="width:200px" value="${esc(PG.prQ || '')}"
-          oninput="PG.prQ=this.value;pagePRs();const n=this;n.focus();n.setSelectionRange(n.value.length,n.value.length)">
+        <input type="text" placeholder="目标分支（回车）" style="width:130px" value="${esc(PG.prBranch || '')}"
+          onkeydown="if(event.key==='Enter'){PG.prBranch=this.value;pagePRs()}">
+        <input type="text" placeholder="搜索标题 / 链接 / 作者（回车）" style="width:200px" value="${esc(PG.prQ || '')}"
+          onkeydown="if(event.key==='Enter'){PG.prQ=this.value;pagePRs()}">
         <button class="btn btn-sm" onclick="PG.prLib='';PG.prType='';PG.prStatus='';PG.prResult='';PG.prBranch='';PG.prQ='';pagePRs()">清空</button>
       </div>
       <div class="card">
@@ -2122,8 +2122,8 @@ async function pageAdmin() {
       <div class="card">
         <div class="card-h"><b>库管理</b>
           <select style="width:auto" onchange="PG.admLibFilter.type=this.value;pageAdmin()">${libTypeOpts(alf.type)}</select>
-          <input type="text" id="admLibQ" placeholder="搜索库名/地址/负责人" style="width:180px" value="${esc(alf.q)}"
-            oninput="PG.admLibFilter.q=this.value;pageAdmin();const n=document.getElementById('admLibQ');if(n){n.focus();n.setSelectionRange(n.value.length,n.value.length)}">
+          <input type="text" id="admLibQ" placeholder="搜索库名/地址/负责人（回车）" style="width:180px" value="${esc(alf.q)}"
+            onkeydown="if(event.key==='Enter'){PG.admLibFilter.q=this.value;pageAdmin()}">
           <button class="btn btn-sm" onclick="PG.admLibFilter={type:'',q:''};pageAdmin()">清空</button>
           <div class="spacer"></div>
           <button class="btn btn-sm" onclick="openAddLib()">+ 注册库</button></div>
