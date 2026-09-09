@@ -154,11 +154,15 @@ func (s *Server) retryPrecheck(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "库不存在")
 		return
 	}
-	if len(g.Commits) == 0 {
+	if len(g.Commits) == 0 && g.Source != "pr" {
 		writeErr(w, 400, "空组（无 commit）不可预审")
 		return
 	}
-	s.pc.EnqueueNow(*lib, g.Commits[0].BatchID, g.ID)
+	batchID := ""
+	if len(g.Commits) > 0 {
+		batchID = g.Commits[0].BatchID
+	}
+	s.pc.EnqueueNow(*lib, batchID, g.ID)
 	s.st.Audit(r.Context(), id.Username, "precheck", "fix_group", g.ID, nil)
 	writeJSON(w, 202, map[string]string{"status": "started"})
 }

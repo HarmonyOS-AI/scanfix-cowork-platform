@@ -143,13 +143,13 @@ func (s *Store) ResetStalePrechecks(ctx context.Context) (int64, error) {
 	return res.RowsAffected()
 }
 
-// ListPrecheckRetryable 可重试预审的组（failed 或从未预审的非空组）。
+// ListPrecheckRetryable 可重试预审的组（failed 或从未预审的非空组；PR 组无 commit 行，按 source='pr' 放行）。
 func (s *Store) ListPrecheckRetryable(ctx context.Context) ([]FixGroup, error) {
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT g.id FROM fix_groups g
 		WHERE g.deleted_at IS NULL
 		  AND (g.ai_precheck_status='failed' OR g.ai_precheck_status IS NULL OR g.ai_precheck_status='')
-		  AND EXISTS(SELECT 1 FROM fix_commits c WHERE c.fix_group_id=g.id AND c.deleted_at IS NULL)
+		  AND (g.source='pr' OR EXISTS(SELECT 1 FROM fix_commits c WHERE c.fix_group_id=g.id AND c.deleted_at IS NULL))
 		ORDER BY g.created_at`)
 	if err != nil {
 		return nil, err

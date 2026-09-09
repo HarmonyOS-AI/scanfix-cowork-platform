@@ -156,7 +156,7 @@ CREATE UNIQUE INDEX uq_fix_groups_pr ON fix_groups(library_id, pr_url)
 | 里程碑 | 内容 | 验收 |
 |---|---|---|
 | M1 数据与建组（✅ 2026-09-09 完成） | 迁移 0005 + prsync 建组/并组/去重 + 状态联动 + `commit_scan` 开关 | 真实数据实测：白名单 PR 自动生成 32 个 PR 组，merged 组自动「修复完成」，sha 去重/标题并组生效 |
-| M2 预审升级 | 族上下文 prompt + 新输出契约 + 建议落预选 | 预审输出含 family_id，人工确认页可一键采纳 |
+| M2 预审升级（✅ 2026-09-09 完成） | 族上下文 prompt + 新输出契约 + 建议落预选 | 真实预审跑通：PR#37（MMKV）输出 7 条 links（含 crash/malfunction 跨线同缺陷双关联）+ fix_status_hint，family_id 正确留空（无匹配族） |
 | M3 前端 | 来源列/筛选、PR 组详情（commit 清单代理）、族卡片关联组行 | Playwright 走查 |
 | M4 灰度 | 生产开 `commit_scan=false` + 单库试点一周 | 无上游噪声组新增；存量组确认流程不受影响 |
 
@@ -171,3 +171,4 @@ CREATE UNIQUE INDEX uq_fix_groups_pr ON fix_groups(library_id, pr_url)
 
 - 白名单作者的 docs/release 类 PR（如 README 更新）也会成组，属预期内噪声，人工确认时删除组即可；后续可在建组前加标题前缀黑名单（复用 `exclude_prefixes` 口径）再收敛。
 - 迁移教训：新增「列 + 引用该列的索引」时，索引只能放迁移里建（老库启动时 schema.sql 先于迁移执行，列不存在会炸）；schema.sql 只建表列。
+- M2 实测（2026-09-09）：GitCode files API 的 `patch` 字段**两种形态**（直接字符串 / `{"diff": "..."}` 对象，二进制文件 diff 为提示文案），解析用 `json.RawMessage` + 双形态提取（`PRFile.PatchText()`）；预审接口（单组重试/批量重试）已兼容无 commit 的 PR 组（`source='pr'` 放行、`batchID` 传空）。

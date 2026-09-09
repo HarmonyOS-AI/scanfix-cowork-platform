@@ -102,10 +102,14 @@ func (s *Server) precheckRetryFailed(w http.ResponseWriter, r *http.Request) {
 	n := 0
 	for _, g := range groups {
 		lib, err := s.st.GetLibrary(r.Context(), g.LibraryID)
-		if err != nil || lib == nil || len(g.Commits) == 0 {
+		if err != nil || lib == nil || (len(g.Commits) == 0 && g.Source != "pr") {
 			continue
 		}
-		s.pc.EnqueueNow(*lib, g.Commits[0].BatchID, g.ID)
+		batchID := ""
+		if len(g.Commits) > 0 {
+			batchID = g.Commits[0].BatchID
+		}
+		s.pc.EnqueueNow(*lib, batchID, g.ID)
 		n++
 	}
 	s.st.Audit(r.Context(), auth.FromContext(r.Context()).Username, "precheck_retry_all", "fix_group", "",
