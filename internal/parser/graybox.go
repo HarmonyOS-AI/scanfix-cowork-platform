@@ -1,16 +1,78 @@
-// 灰盒用例解析：.ohos-scan/graybox-report.md 中的用例表格
-// （表头 `| 用例 | 标题 | 归属公开成员 | 风险路径（源码依据） |`，行 `| GB-C01-001 | … |`）。
-// 无表格的库留空返回（不解析 ohos_graybox TS，格式各异太脆弱）。
+// 灰盒用例解析：JSON 优先（.ohos-scan/graybox-cases.json，flutter/sdk 新库产物），
+// md 表格兜底（.ohos-scan/graybox-report.md，RN 老库产物；
+// 表头 `| 用例 | 标题 | 归属公开成员 | 风险路径（源码依据） |`，行 `| GB-C01-001 | … |`）。
+// 两者都无时返回空切片（不解析 ohos_graybox TS，格式各异太脆弱）。
 package parser
 
 import (
+	"encoding/json"
 	"strings"
 
 	"scanfix/internal/store"
 )
 
-// ParseGraybox 解析灰盒用例。报告缺失或无 GB 表格行时返回空切片。
+// grayboxCasesJSON graybox-cases.json 结构（实测 flutter/sdk 库：kind=graybox-case-summary）。
+type grayboxCasesJSON struct {
+	Classes []struct {
+		ClassID   string `json:"class_id"`
+		ClassName string `json:"class_name"`
+		Cases     []struct {
+			CaseID         string `json:"case_id"`
+			Title          string `json:"title"`
+			PublicAPI      string `json:"public_api"`
+			RiskCategory   string `json:"risk_category"`
+			Trigger        string `json:"trigger"`
+			ExpectedResult string `json:"expected_result"`
+			FailureResult  string `json:"failure_result"`
+		} `json:"cases"`
+	} `json:"classes"`
+}
+
+// ParseGraybox 解析灰盒用例（JSON 优先、md 兜底）。
 func ParseGraybox(r *reader) ([]store.GrayboxIngest, error) {
+	if raw, ok, err := r.show(".ohos-scan/graybox-cases.json"); err != nil {
+		return nil, err
+	} else if ok {
+		return parseGrayboxJSON(raw)
+	}
+	return parseGrayboxMD(r)
+}
+
+// parseGrayboxJSON 结构化产物：classes[]→cases[]，raw 存单条 JSON 快照（含 trigger/expected/failure 等全字段）。
+func parseGrayboxJSON(raw []byte) ([]store.GrayboxIngest, error) {
+	var d grayboxCasesJSON
+	if err := json.Unmarshal(raw, &d); err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	out := []store.GrayboxIngest{}
+	for _, cls := range d.Classes {
+		for _, c := range cls.Cases {
+			key := strings.TrimSpace(c.CaseID)
+			if key == "" || seen[key] {
+				continue
+			}
+			seen[key] = true
+			classCode := cls.ClassID
+			if classCode == "" {
+				if parts := strings.Split(key, "-"); len(parts) >= 2 {
+					classCode = parts[1]
+				}
+			}
+			snap, _ := json.Marshal(c)
+			out = append(out, store.GrayboxIngest{
+				CaseKey:   key,
+				ClassCode: classCode,
+				Title:     strings.TrimSpace(c.Title),
+				Raw:       string(snap),
+			})
+		}
+	}
+	return out, nil
+}
+
+// parseGrayboxMD md 表格行兜底（老库）。
+func parseGrayboxMD(r *reader) ([]store.GrayboxIngest, error) {
 	raw, ok, err := r.show(".ohos-scan/graybox-report.md")
 	if err != nil || !ok {
 		return nil, err
