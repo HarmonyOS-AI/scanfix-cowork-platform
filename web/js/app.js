@@ -103,7 +103,8 @@ function tableHTML(listKey, columns, rows, sortState, rowAttrs) {
   };
   const body = rows.map((r) => `<tr ${rowAttrs ? rowAttrs(r) : ''}>${cols.map((c) =>
     `<td class="${c.cls || ''}"${c.title ? ` title="${esc(c.title(r))}"` : ''}>${c.render(r)}</td>`).join('')}</tr>`).join('');
-  return `<table><tr>${cols.map(th).join('')}</tr>${body || `<tr><td colspan="${Math.max(1, cols.length)}" class="empty">暂无数据</td></tr>`}</table>`;
+  const tcls = (LISTCOLS[listKey] && LISTCOLS[listKey].tableCls) || '';
+  return `<table class="${tcls}"><tr>${cols.map(th).join('')}</tr>${body || `<tr><td colspan="${Math.max(1, cols.length)}" class="empty">暂无数据</td></tr>`}</table>`;
 }
 // bindSort：表头点击切换排序（同列切升降，换列默认升序；分页列表回第 1 页）
 function bindSort(box, sortState, reload) {
@@ -717,6 +718,7 @@ async function pageBatch(batchId) {
           ${b.sync_status === 'failed' && b.sync_error ? `<span class="mono" style="color:var(--bad)">${esc(b.sync_error)}</span>` : ''}
           <a class="btn btn-sm" href="/api/export/whitebox.xlsx?batch_id=${b.id}">导出白盒</a>
           <a class="btn btn-sm" href="/api/export/blackbox.xlsx?batch_id=${b.id}">导出黑盒</a>
+          ${isAdmin() ? `<button class="btn btn-sm" style="color:var(--bad)" onclick="delBatch('${b.id}','${esc(b.branch_name)}')">删除批次</button>` : ''}
         </div>
         <div class="kv" style="grid-template-columns:130px 1fr 130px 1fr">
           <div class="k">扫描仓（私仓）</div><div class="mono">${esc(lib.private_repo_url)}</div>
@@ -766,13 +768,13 @@ function filteredFindings() {
 }
 // WB_COLUMNS 批次白盒问题列定义
 const WB_COLUMNS = [
-  { key: 'finding_key', label: '编号', sortable: true, sortVal: (x) => x.finding_key, cls: 'mono', thStyle: 'white-space:nowrap', render: (x) => esc(x.finding_key) },
+  { key: 'finding_key', label: '编号', sortable: true, sortVal: (x) => x.finding_key, cls: 'mono', thStyle: 'white-space:nowrap;min-width:150px', render: (x) => esc(x.finding_key) },
   { key: 'title', label: '标题', sortable: true, sortVal: (x) => x.title, cls: 'desc-cell', title: (x) => x.title, render: (x) => `<div class="clamp2"><b>${esc(x.title)}</b></div>${x.needs_review ? ' ' + tag('t-warn', '需复核') : ''}
     ${x.checklist_category ? `<div style="font-size:12px;color:var(--sub)">${esc(x.checklist_category)}</div>` : ''}
     ${x.family_title ? `<div style="font-size:12px;color:var(--purple)">${esc(x.family_title)}</div>` : ''}` },
   { key: 'problem_type', label: '类型', sortable: true, sortVal: (x) => x.problem_type, render: (x) => problemTypeTag(x.problem_type) },
-  { key: 'severity', label: '等级', sortable: true, sortVal: (x) => x.dev_severity || '', render: (x) => severityTag(x.dev_severity) },
-  { key: 'file', label: '位置', cls: 'mono', title: (x) => (x.file || '') + (x.line ? ':' + x.line : ''), render: (x) => `${esc(x.file || '')}${x.line ? ':' + x.line : ''}` },
+  { key: 'severity', label: '等级', sortable: true, sortVal: (x) => x.dev_severity || '', render: (x) => x.dev_severity ? severityTag(x.dev_severity) : '' },
+  { key: 'file', label: '位置', defVisible: false, cls: 'mono', title: (x) => (x.file || '') + (x.line ? ':' + x.line : ''), render: (x) => `${esc(x.file || '')}${x.line ? ':' + x.line : ''}` },
   { key: 'dev_verdict', label: '开发确认', thStyle: 'white-space:nowrap', render: (x) => ccFindCell(x, 'dev') + confirmSub(x.dev_confirmed_by, x.dev_confirmed_at) },
   { key: 'test_verdict', label: '测试确认', thStyle: 'white-space:nowrap', render: (x) => ccFindCell(x, 'test') + confirmSub(x.test_confirmed_by, x.test_confirmed_at) },
   { key: 'derived_status', label: '综合状态', render: (x) => statusTag(x.derived_status) },
@@ -1787,11 +1789,11 @@ async function reopenGroup(id) {
 PG.afFilter = PG.afFilter || { library_id: '', lib_type: '', family: '', derived: [], severity: [], verdict: [], owner: '', q: '', confirmed_by: '', from: '', to: '', page: 1, page_size: 50, sort: 'updated_at', desc: true };
 // AF_COLUMNS 列定义（key 与后端排序白名单 findingSorts 对应才标 sortable）
 const AF_COLUMNS = [
-  { key: 'finding_key', label: '编号', sortable: true, cls: 'mono', thStyle: 'white-space:nowrap', render: (x) => `<b class="mono">${esc(x.finding_key)}</b>` },
+  { key: 'finding_key', label: '编号', sortable: true, cls: 'mono', thStyle: 'white-space:nowrap;min-width:150px', render: (x) => `<b class="mono">${esc(x.finding_key)}</b>` },
   { key: 'title', label: '标题', sortable: true, cls: 'desc-cell', title: (x) => x.title, render: (x) => `<div class="clamp2"><b>${esc(x.title)}</b></div>${x.needs_review ? tag('t-warn', '需复核') : ''}${x.family_title ? `<div style="font-size:12px;color:var(--purple)">${esc(x.family_title)}</div>` : ''}` },
-  { key: 'library', label: '库', sortable: true, cls: 'mono', render: (x) => `<span style="font-size:12px">${esc(x.library_name || '')}</span><div style="color:var(--sub);font-size:11px">${esc([x.framework_version, x.branch_name].filter(Boolean).join(' · '))}</div>` },
+  { key: 'library', label: '库 / 分支', sortable: true, render: (x) => `<span style="font-size:12px;font-weight:600">${esc(x.library_name || '')}</span><div style="font-size:11px">${x.framework_version ? `<span class="tag t-gray" style="font-size:10px">${esc(x.framework_version)}</span> ` : ''}<span class="mono" style="color:var(--sub)">${esc(x.branch_name || '')}</span></div>` },
   { key: 'problem_type', label: '类型', render: (x) => problemTypeTag(x.problem_type) },
-  { key: 'severity', label: '等级', sortable: true, render: (x) => severityTag(x.dev_severity) },
+  { key: 'severity', label: '等级', sortable: true, render: (x) => x.dev_severity ? severityTag(x.dev_severity) : '' },
   { key: 'owners', label: '负责人', render: (x) => ownerCell(x.dev_owner, x.test_owner) },
   { key: 'dev_verdict', label: '开发确认', sortable: true, render: (x) => verdictTag(x.dev_verdict) + confirmSub(x.dev_confirmed_by, x.dev_confirmed_at) },
   { key: 'test_verdict', label: '测试确认', sortable: true, render: (x) => verdictTag(x.test_verdict) + confirmSub(x.test_confirmed_by, x.test_confirmed_at) },
@@ -1880,13 +1882,13 @@ async function pageAllFindings() {
 // 族视图：跨版本共性优先（后端已按 is_cross_version DESC 排序），成员可跳问题详情。
 // FAM_MEMBER_COLUMNS 问题族成员列定义（卡片内成员表）
 const FAM_MEMBER_COLUMNS = [
-  { key: 'finding_key', label: '编号', cls: 'mono', thStyle: 'white-space:nowrap', render: (m) => esc(m.finding_key) },
+  { key: 'finding_key', label: '编号', cls: 'mono', thStyle: 'width:150px;white-space:nowrap', render: (m) => esc(m.finding_key) },
   { key: 'title', label: '标题', cls: 'desc-cell', title: (m) => m.title, render: (m) => `<div class="clamp2">${esc(m.title)}</div>` },
-  { key: 'batch_label', label: '批次', cls: 'mono', render: (m) => esc(m.batch_label) },
-  { key: 'derived_status', label: '综合状态', render: (m) => statusTag(m.derived_status) },
+  { key: 'batch_label', label: '批次', cls: 'mono', thStyle: 'width:150px', render: (m) => esc(m.batch_label) },
+  { key: 'derived_status', label: '综合状态', thStyle: 'width:110px', render: (m) => statusTag(m.derived_status) },
   { key: '_act', label: '', always: true, render: (m) => canDev() ? `<button class="btn btn-sm" onclick="event.stopPropagation();detachMember('${m._fid}','${m.id}','${esc(m.finding_key)}')">摘出</button>` : '' },
 ];
-LISTCOLS.families = { label: '问题族 · 成员', columns: FAM_MEMBER_COLUMNS.filter((c) => c.key !== '_act') };
+LISTCOLS.families = { label: '问题族 · 成员', columns: FAM_MEMBER_COLUMNS.filter((c) => c.key !== '_act'), tableCls: 'fixed-tbl' };
 async function pageFamilies() {
   const _s = PG._seq;
   setNav('families'); setCrumb('问题族');
@@ -2559,7 +2561,8 @@ async function delBatch(id, branch) {
   if (!confirm(`删除批次「${branch}」？将级联软删该批次的四类条目、测试集与修复 commit（不可恢复）。`)) return;
   try {
     await apiDel(`/api/batches/${id}`);
-    pageAdmin();
+    // 从批次详情页删除回工作台；admin 页删除原地刷新
+    if ((location.hash || '').startsWith('#/batch/')) go('#/dash'); else pageAdmin();
   } catch (err) { alert(err.message); }
 }
 async function resetBaseline(bid) {

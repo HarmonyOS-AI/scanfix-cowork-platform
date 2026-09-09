@@ -115,6 +115,11 @@ issue_families（问题族：cross_versions 由族内批次自动计算）+ upst
 
 **遗留待办**：commit_author_whitelist 等用户提供我方 git author 清单后配生产；feature-gap（暂缓）；待确认通知提醒；图片附件+灯箱（可移植 autofix attachments）、审计清理（姊妹工程盘点 P1/P2）；`build-linux.sh` 的 SERVER 默认值仍是老 IP（推送时须 `SERVER=203.0.113.10` 显式指定）。
 
+**前端约定（2026-09-09 定）**：
+- **字体栈**：正文字体统一 `"Segoe UI",-apple-system,"Helvetica Neue",Arial,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif`（Windows 落 Segoe UI/YaHei、mac 落 SF/PingFang，消除跨机差异）；等宽统一 `ui-monospace,Menlo,Consolas,monospace`（补 Consolas 覆盖 Windows）。中文渲染仍随平台原生字体，要完全统一需内嵌 webfont（思源黑体子集 MB 级，暂不做）。
+- **批次删除**：入口在 admin「同步状态」表每行（级联软删四类条目/测试集/修复 commit，`cascadeDeleteBatches`），批次详情页头部也有删除按钮（admin）。
+- **多卡片表格列宽对齐**（问题族成员表）：`table-layout:fixed`（列定义注册表 `LISTCOLS[x].tableCls='fixed-tbl'`）+ 各列 `thStyle` 显式宽度 + `table{width:100%}`，缺任一都会退回按内容自适应。
+
 ## 坑点（踩过的）
 
 - macOS BSD sed 不支持 `\b`（`\bstj\b` 静默失败）；批量改名/重编号后必须 grep 验证残留。
