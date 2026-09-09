@@ -822,7 +822,7 @@ function filteredFindings() {
 }
 // WB_COLUMNS 批次白盒问题列定义
 const WB_COLUMNS = [
-  { key: 'finding_key', label: '编号', sortable: true, sortVal: (x) => x.finding_key, cls: 'mono', thStyle: 'white-space:nowrap;min-width:150px', render: (x) => esc(x.finding_key) },
+  { key: 'finding_key', label: '编号', sortable: true, sortVal: (x) => x.finding_key, cls: 'mono', thStyle: 'white-space:nowrap;min-width:150px', render: (x) => `<span class="link mono" onclick="go('#/issue/${x.id}')">${esc(x.finding_key)}</span>` },
   { key: 'title', label: '标题', sortable: true, sortVal: (x) => x.title, cls: 'desc-cell', title: (x) => x.title, render: (x) => `<div class="clamp2"><b>${esc(x.title)}</b></div>${x.needs_review ? ' ' + tag('t-warn', '需复核') : ''}
     ${x.checklist_category ? `<div style="font-size:12px;color:var(--sub)">${esc(x.checklist_category)}</div>` : ''}
     ${x.family_title ? `<div style="font-size:12px;color:var(--purple)">${esc(x.family_title)}</div>` : ''}` },
@@ -852,7 +852,7 @@ function wbTabHTML() {
       <span class="mono">${list.length} / ${PG.findings.length} 条</span></div>
     </div>
     <div class="card"><div class="card-b" style="padding:0">
-    ${tableHTML('batch_wb', WB_COLUMNS, list, f, (x) => `class="link" style="cursor:pointer" onclick="go('#/issue/${x.id}')"`)}
+    ${tableHTML('batch_wb', WB_COLUMNS, list, f)}
     </div></div>`;
 }
 // 双角色确认单元格：已确认=彩色 tag；未确认=虚线按钮；有权限可点击弹确认，无权限纯文本
@@ -930,7 +930,7 @@ function filteredDemos() {
 }
 // DEMO_COLUMNS 白盒 Demo 列定义
 const DEMO_COLUMNS = [
-  { key: 'case_key', label: '用例', sortable: true, sortVal: (c) => c.case_key, cls: 'mono', render: (c) => `${esc(c.case_key)}${c.title ? `<div style="font-size:12px;color:var(--sub)">${esc(c.title)}</div>` : ''}` },
+  { key: 'case_key', label: '用例', sortable: true, sortVal: (c) => c.case_key, cls: 'mono', render: (c) => `<span class="link mono" onclick="go('#/case/demo/${c.id}')">${esc(c.case_key)}</span>${c.title ? `<div style="font-size:12px;color:var(--sub)">${esc(c.title)}</div>` : ''}` },
   { key: 'finding_key', label: '关联问题', cls: 'mono', render: (c) => esc(c.finding_key || '—') },
   { key: 'compile', label: '编译', sortable: true, sortVal: (c) => c.compile_status || '', render: (c) => compileTag(c.compile_status) },
   { key: 'hap', label: 'HAP', cls: 'mono', title: (c) => c.hap_path || '', render: (c) => esc(c.hap_path || '—') },
@@ -956,7 +956,7 @@ function demoTabHTML() {
       <span class="mono">${list.length} / ${PG.demos.length} 条</span></div>
     </div>
     <div class="card"><div class="card-b" style="padding:0">
-    ${tableHTML('batch_demo', DEMO_COLUMNS, list, f, (c) => `class="link" style="cursor:pointer" onclick="go('#/case/demo/${c.id}')"`)}
+    ${tableHTML('batch_demo', DEMO_COLUMNS, list, f)}
     </div></div>`;
 }
 
@@ -980,7 +980,7 @@ function filteredBbs() {
 }
 // BB_COLUMNS 黑盒用例列定义
 const BB_COLUMNS = [
-  { key: 'case_key', label: '用例', sortable: true, sortVal: (c) => c.case_key, cls: 'mono', render: (c) => esc(c.case_key) },
+  { key: 'case_key', label: '用例', sortable: true, sortVal: (c) => c.case_key, cls: 'mono', render: (c) => `<span class="link mono" onclick="go('#/case/blackbox/${c.id}')">${esc(c.case_key)}</span>` },
   { key: 'title', label: '标题', sortable: true, sortVal: (c) => c.title, cls: 'desc-cell', title: (c) => c.title, render: (c) => `<div class="clamp2">${esc(c.title)}</div>` },
   { key: 'level', label: '等级', sortable: true, sortVal: (c) => c.level || '', render: (c) => severityTag(c.level) },
   { key: 'compile', label: 'Demo 编译', render: (c) => compileTag(c.compile_status) },
@@ -1003,7 +1003,7 @@ function bbTabHTML() {
   const blocks = Object.entries(groups).map(([g, gs]) => `
     <div class="subttl">${esc(g)} <span class="tag t-gray">${gs.length} 用例</span></div>
     <div class="card"><div class="card-b" style="padding:0">
-    ${tableHTML('batch_bb', BB_COLUMNS, gs, null, (c) => `class="link" style="cursor:pointer" onclick="go('#/case/blackbox/${c.id}')"`)}
+    ${tableHTML('batch_bb', BB_COLUMNS, gs, null)}
     </div></div>`).join('');
   return `
     <div class="filter-bar">
@@ -1037,7 +1037,7 @@ function filteredGbs() {
 }
 // GB_COLUMNS 灰盒用例列定义
 const GB_COLUMNS = [
-  { key: 'case_key', label: '用例', sortable: true, sortVal: (c) => c.case_key, cls: 'mono', render: (c) => esc(c.case_key) },
+  { key: 'case_key', label: '用例', sortable: true, sortVal: (c) => c.case_key, cls: 'mono', render: (c) => `<span class="link mono" onclick="go('#/case/graybox/${c.id}')">${esc(c.case_key)}</span>` },
   { key: 'title', label: '场景', sortable: true, sortVal: (c) => c.title, cls: 'desc-cell', title: (c) => c.title, render: (c) => `<div class="clamp2">${esc(c.title)}</div>` },
   { key: 'dev', label: '开发结果', render: (c) => ccCaseCell(c, 'dev', 'graybox') + confirmSub(c.dev_by, c.dev_at) },
   { key: 'test', label: '测试结果', render: (c) => ccCaseCell(c, 'test', 'graybox') + confirmSub(c.test_by, c.test_at) },
@@ -1057,7 +1057,7 @@ function gbTabHTML() {
   const blocks = Object.entries(groups).map(([g, gs]) => `
     <div class="subttl">${esc(g)} <span class="tag t-gray">${gs.length} 用例</span></div>
     <div class="card"><div class="card-b" style="padding:0">
-    ${tableHTML('batch_gb', GB_COLUMNS, gs, null, (c) => `class="link" style="cursor:pointer" onclick="go('#/case/graybox/${c.id}')"`)}
+    ${tableHTML('batch_gb', GB_COLUMNS, gs, null)}
     </div></div>`).join('');
   return `
     <div class="hint blue">灰盒集成测试：用例编号 GB-C&lt;类&gt;-NNN，按类分组。点用例编号查看详情。</div>
@@ -1104,6 +1104,12 @@ async function pageIssue(id) {
       </div>
       <div class="card"><div class="card-b">
         <b style="font-size:15px">${esc(x.title)}</b>
+        <div style="margin-top:6px;font-size:13px;color:var(--sub);display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          归属：<span class="link" onclick="go('#/batch/${x.batch_id}')"><b>${esc(x.library_name || '')}</b></span>
+          ${x.project_type ? tag('t-pri', x.project_type.toUpperCase()) : ''}
+          ${tag('t-gray', { crash: '白盒·崩溃线', malfunction: '白盒·功能异常线', case_found: '用例转出' }[x.problem_type] || '白盒')}
+          <span class="mono">${esc([x.framework_version, x.branch_name].filter(Boolean).join(' · '))}</span>
+        </div>
         ${x.file ? `<div class="mono" style="margin-top:4px">${esc(x.file)}${x.line ? ':' + x.line : ''}${x.symbol ? ' · ' + esc(x.symbol) : ''}</div>` : ''}
         ${x.problem_type === 'case_found' ? `<div style="margin-top:6px;font-size:13px;color:var(--sub)">来源：${x.source_case_key
           ? `<span class="link" onclick="go('#/case/${x.source_case_type}/${x.source_case_id}')">用例 ${esc(x.source_case_key)}</span>` : '用例'}
@@ -1503,7 +1509,7 @@ PG.fgFilter = PG.fgFilter || { library_id: '', lib_type: '', status: [], ai: [],
 const FG_AI_OPTS = [['done', '已预审'], ['pending', '预审中'], ['failed', '预审失败'], ['none', '未预审']];
 // FG_COLUMNS 修复组列定义
 const FG_COLUMNS = [
-  { key: 'title', label: '修复组', sortable: true, sortVal: (g) => g.title, cls: 'desc-cell', title: (g) => g.title, render: (g) => `<div class="clamp2"><b>${esc(g.title)}</b></div><div class="mono" style="font-size:11px">${esc(g.id.slice(0, 8))}</div>` },
+  { key: 'title', label: '修复组', sortable: true, sortVal: (g) => g.title, cls: 'desc-cell', title: (g) => g.title, render: (g) => `<div class="clamp2"><span class="link" onclick="go('#/fixgroup/${g.id}')"><b>${esc(g.title)}</b></span></div><div class="mono" style="font-size:11px">${esc(g.id.slice(0, 8))}</div>` },
   { key: 'library', label: '库', sortable: true, sortVal: (g) => g.library_name, render: (g) => esc(g.library_name) },
   { key: 'source', label: '来源', sortable: true, sortVal: (g) => g.source || 'commit', render: (g) => g.source === 'pr'
     ? (safeUrl(g.pr_url) ? `<a href="${esc(g.pr_url)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">${tag('t-purple', 'PR #' + g.pr_number)}</a>` : tag('t-purple', 'PR'))
@@ -1561,7 +1567,7 @@ async function pageFixGroups() {
       <div class="card">
         <div class="card-h"><b>修复组 <span class="mono" style="font-weight:400">${list.length} / ${groups.length} 组</span></b></div>
         <div class="card-b" style="padding:0" id="fgTableBox">
-        ${tableHTML('fixgroups', FG_COLUMNS, sorted, ff, (g) => `class="link" style="cursor:pointer" onclick="go('#/fixgroup/${g.id}')"`)}
+        ${tableHTML('fixgroups', FG_COLUMNS, sorted, ff)}
         </div>
       </div>`);
     if (_s !== PG._seq) return;
@@ -1872,7 +1878,7 @@ async function reopenGroup(id) {
 PG.afFilter = PG.afFilter || { library_id: '', lib_type: '', family: '', derived: [], severity: [], verdict: [], owner: '', q: '', confirmed_by: '', from: '', to: '', page: 1, page_size: 50, sort: 'updated_at', desc: true };
 // AF_COLUMNS 列定义（key 与后端排序白名单 findingSorts 对应才标 sortable）
 const AF_COLUMNS = [
-  { key: 'finding_key', label: '编号', sortable: true, cls: 'mono', thStyle: 'white-space:nowrap;min-width:150px', render: (x) => `<b class="mono">${esc(x.finding_key)}</b>` },
+  { key: 'finding_key', label: '编号', sortable: true, cls: 'mono', thStyle: 'white-space:nowrap;min-width:150px', render: (x) => `<span class="link mono" onclick="go('#/issue/${x.id}')"><b>${esc(x.finding_key)}</b></span>` },
   { key: 'title', label: '标题', sortable: true, cls: 'desc-cell', title: (x) => x.title, render: (x) => `<div class="clamp2"><b>${esc(x.title)}</b></div>${x.needs_review ? tag('t-warn', '需复核') : ''}${x.family_title ? `<div style="font-size:12px;color:var(--purple)">${esc(x.family_title)}</div>` : ''}` },
   { key: 'library', label: '库 / 分支', sortable: true, render: (x) => `<span style="font-size:12px;font-weight:600">${esc(x.library_name || '')}</span><div style="font-size:11px">${x.framework_version ? `<span class="tag t-gray" style="font-size:10px">${esc(x.framework_version)}</span> ` : ''}<span class="mono" style="color:var(--sub)">${esc(x.branch_name || '')}</span></div>` },
   { key: 'problem_type', label: '类型', render: (x) => problemTypeTag(x.problem_type) },
@@ -1930,7 +1936,7 @@ async function pageAllFindings() {
         </div>
       </div>
       <div class="card"><div class="card-b" style="padding:0" id="afTableBox">
-        ${tableHTML('allfindings', AF_COLUMNS, d.items || [], f, (x) => `class="link" style="cursor:pointer" onclick="go('#/issue/${x.id}')"`)}
+        ${tableHTML('allfindings', AF_COLUMNS, d.items || [], f)}
         ${pagerHTML(f, d.total)}
       </div></div>`);
     if (_s !== PG._seq) return;
@@ -1965,7 +1971,7 @@ async function pageAllFindings() {
 // 族视图：跨版本共性优先（后端已按 is_cross_version DESC 排序），成员可跳问题详情。
 // FAM_MEMBER_COLUMNS 问题族成员列定义（卡片内成员表）
 const FAM_MEMBER_COLUMNS = [
-  { key: 'finding_key', label: '编号', cls: 'mono', thStyle: 'width:150px;white-space:nowrap', render: (m) => esc(m.finding_key) },
+  { key: 'finding_key', label: '编号', cls: 'mono', thStyle: 'width:150px;white-space:nowrap', render: (m) => `<span class="link mono" onclick="go('#/issue/${m.id}')">${esc(m.finding_key)}</span>` },
   { key: 'title', label: '标题', cls: 'desc-cell', title: (m) => m.title, render: (m) => `<div class="clamp2">${esc(m.title)}</div>` },
   { key: 'batch_label', label: '批次', cls: 'mono', thStyle: 'width:150px', render: (m) => esc(m.batch_label) },
   { key: 'derived_status', label: '综合状态', thStyle: 'width:110px', render: (m) => statusTag(m.derived_status) },
@@ -2013,7 +2019,7 @@ async function pageFamilies() {
           <button class="btn btn-sm" onclick="delFamily('${f.id}','${esc(f.title)}')">删族</button>` : ''}
         </div>
         <div class="card-b" style="padding:0">
-        ${tableHTML('families', FAM_MEMBER_COLUMNS, (f.members || []).map((m) => ({ ...m, _fid: f.id })), null, (m) => `class="link" style="cursor:pointer" onclick="go('#/issue/${m.id}')"`)}
+        ${tableHTML('families', FAM_MEMBER_COLUMNS, (f.members || []).map((m) => ({ ...m, _fid: f.id })), null)}
         </div>
       </div>`).join('');
     renderIntoS(_s, `

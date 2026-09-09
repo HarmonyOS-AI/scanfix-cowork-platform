@@ -120,6 +120,8 @@ issue_families（问题族：cross_versions 由族内批次自动计算）+ upst
 **前端约定（2026-09-09 定）**：
 - **字体栈**：正文字体统一 `"Segoe UI",-apple-system,"Helvetica Neue",Arial,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif`（Windows 落 Segoe UI/YaHei、mac 落 SF/PingFang，消除跨机差异）；等宽统一 `ui-monospace,Menlo,Consolas,monospace`（补 Consolas 覆盖 Windows）。中文渲染仍随平台原生字体，要完全统一需内嵌 webfont（思源黑体子集 MB 级，暂不做）。
 - **批次删除**：入口在 admin「同步状态」表每行（级联软删四类条目/测试集/修复 commit，`cascadeDeleteBatches`），批次详情页头部也有删除按钮（admin）。
+- **链接约定**：蓝色 `.link` = 详情页入口（编号/标题列）；表格行本身不可点（2026-09-09 从整行可点退回，误触+文本选择问题）。左侧导航 `.side` sticky 吸顶（top:0, 100vh, 自滚）。
+- **问题详情归属行**：库名（跳批次）+ 库类型 tag + 来源线 tag（白盒·崩溃线/白盒·功能异常线/用例转出）+ 版本·分支；后端 `GetIssue` JOIN libraries/scan_batches 带出（复用内嵌 Finding 的 library_name/branch_name/framework_version 字段）。
 - **多卡片表格列宽对齐**（问题族成员表）：`table-layout:fixed`（列定义注册表 `LISTCOLS[x].tableCls='fixed-tbl'`）+ 各列 `thStyle` 显式宽度 + `table{width:100%}`，缺任一都会退回按内容自适应。
 
 ## 坑点（踩过的）

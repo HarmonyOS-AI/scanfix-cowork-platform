@@ -10,7 +10,7 @@ body{font:14px/1.6 "Segoe UI",-apple-system,"Helvetica Neue",Arial,"PingFang SC"
 /* 表单控件统一继承正文字体（浏览器对 button/select/input 默认用 UA 字体，会显得不一致） */
 button,select,input,textarea{font-family:inherit}
 .layout{display:flex;min-height:100vh}
-.side{width:200px;background:#111827;color:#e5e7eb;padding:16px 0;flex-shrink:0}
+.side{width:200px;background:#111827;color:#e5e7eb;padding:16px 0;flex-shrink:0;position:sticky;top:0;align-self:flex-start;height:100vh;overflow-y:auto}
 .logo{font-size:18px;font-weight:700;padding:0 20px 16px;color:#fff;letter-spacing:.5px}
 .logo span{color:#60a5fa}
 .nav-item{padding:10px 20px;cursor:pointer;color:#9ca3af;border-left:3px solid transparent;font-size:14px}
