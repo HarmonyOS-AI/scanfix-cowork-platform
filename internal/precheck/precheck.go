@@ -83,6 +83,9 @@ func New(st *store.Store, gm *gitfetch.Manager, token string, backends []config.
 	}
 }
 
+// GitToken 返回 GitCode token（API 层代理拉 PR commits 用）。
+func (p *Prechecker) GitToken() string { return p.token }
+
 // Enqueue 登记一个新修复组待预审（同库 debounce 窗口内合并）。
 func (p *Prechecker) Enqueue(lib store.Library, batchID, groupID string) {
 	if err := p.st.SetGroupPrecheckPending(context.Background(), groupID); err != nil {

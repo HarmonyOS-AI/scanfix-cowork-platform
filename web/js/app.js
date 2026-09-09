@@ -1445,15 +1445,20 @@ async function submitToIssue() {
 }
 
 // ==================== 6. 修复组列表 #/fixgroups ====================
-PG.fgFilter = PG.fgFilter || { library_id: '', lib_type: '', status: [], ai: [], q: '', author: '', batch: '', sort: 'created_at', desc: true };
+PG.fgFilter = PG.fgFilter || { library_id: '', lib_type: '', status: [], ai: [], source: [], q: '', author: '', batch: '', sort: 'created_at', desc: true };
 const FG_AI_OPTS = [['done', '已预审'], ['pending', '预审中'], ['failed', '预审失败'], ['none', '未预审']];
 // FG_COLUMNS 修复组列定义
 const FG_COLUMNS = [
   { key: 'title', label: '修复组', sortable: true, sortVal: (g) => g.title, cls: 'desc-cell', title: (g) => g.title, render: (g) => `<div class="clamp2"><b>${esc(g.title)}</b></div><div class="mono" style="font-size:11px">${esc(g.id.slice(0, 8))}</div>` },
   { key: 'library', label: '库', sortable: true, sortVal: (g) => g.library_name, render: (g) => esc(g.library_name) },
-  { key: 'batches', label: '覆盖批次', render: (g) => (g.batch_labels || []).map((b) => tag('t-gray', b)).join(' ') || '<span class="mono">—</span>' },
+  { key: 'source', label: '来源', sortable: true, sortVal: (g) => g.source || 'commit', render: (g) => g.source === 'pr'
+    ? (safeUrl(g.pr_url) ? `<a href="${esc(g.pr_url)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">${tag('t-purple', 'PR #' + g.pr_number)}</a>` : tag('t-purple', 'PR'))
+    : tag('t-gray', '扫描') },
+  { key: 'batches', label: '覆盖分支/批次', render: (g) => g.source === 'pr'
+    ? (g.pr_base_branch ? tag('t-gray', g.pr_base_branch) : '<span class="mono">—</span>')
+    : ((g.batch_labels || []).map((b) => tag('t-gray', b)).join(' ') || '<span class="mono">—</span>') },
   { key: 'authors', label: '作者', sortable: true, sortVal: (g) => (g.authors || []).join(','), render: (g) => (g.authors || []).map((a) => `<div class="own-row">${esc(a)}</div>`).join('') || '<span class="mono">—</span>' },
-  { key: 'commit_count', label: 'commit', sortable: true, sortVal: (g) => g.commit_count, cls: 'mono', render: (g) => String(g.commit_count) },
+  { key: 'commit_count', label: 'commit', sortable: true, sortVal: (g) => g.source === 'pr' ? g.pr_commit_count : g.commit_count, cls: 'mono', render: (g) => String(g.source === 'pr' ? g.pr_commit_count : g.commit_count) },
   { key: 'ai', label: 'AI 预审', sortable: true, sortVal: (g) => g.ai_precheck_status || '', render: (g) => aiPrecheckTag(g.ai_precheck_status) },
   { key: 'status', label: '修复状态', sortable: true, sortVal: (g) => g.status, render: (g) => statusTag(g.status) + confirmSub(g.dev_confirmed_by, g.dev_confirmed_at) },
   { key: 'created_at', label: '聚合时间', sortable: true, sortVal: (g) => g.created_at, cls: 'mono muted', render: (g) => fmtTimeBr(g.created_at) },
@@ -1470,8 +1475,10 @@ async function pageFixGroups() {
     PG.fixGroups = groups;
     const ff = PG.fgFilter;
     const lt = libTypeMap(libs);
+    if (!Array.isArray(ff.source)) ff.source = [];
     const list = groups.filter((g) =>
       (!ff.status.length || ff.status.includes(g.status)) &&
+      (!ff.source.length || ff.source.includes(g.source || 'commit')) &&
       (!ff.ai.length || ff.ai.some((v) => v === 'none' ? !g.ai_precheck_status : g.ai_precheck_status === v)) &&
       (!ff.library_id || g.library_id === ff.library_id) &&
       (!ff.lib_type || lt[g.library_id] === ff.lib_type) &&
@@ -1488,6 +1495,7 @@ async function pageFixGroups() {
         ${fItem('库类型', `<select id="fg_type" style="width:auto">${libTypeOpts(ff.lib_type || '')}</select>`)}
         ${fItem('修复状态', msHTML('fg_status', ['待确认', '修复中', '修复完成'], ff.status))}
         ${fItem('AI 预审', msHTML('fg_ai', FG_AI_OPTS, ff.ai))}
+        ${fItem('来源', msHTML('fg_source', [['pr', 'PR 驱动'], ['commit', '扫描']], ff.source))}
         ${fItem('作者', `<input type="text" id="fg_author" style="width:110px" value="${esc(ff.author || '')}">`)}
         ${fItem('批次分支', `<input type="text" id="fg_batch" style="width:120px" value="${esc(ff.batch || '')}">`)}
         ${fItem('关键字', `<input type="text" id="fg_q" placeholder="组标题" style="width:150px" value="${esc(ff.q || '')}">`)}
@@ -1508,7 +1516,7 @@ async function pageFixGroups() {
     const apply = () => {
       ff.library_id = document.getElementById('fg_lib').value;
       ff.lib_type = document.getElementById('fg_type').value;
-      ff.status = msValue(null, 'fg_status'); ff.ai = msValue(null, 'fg_ai');
+      ff.status = msValue(null, 'fg_status'); ff.ai = msValue(null, 'fg_ai'); ff.source = msValue(null, 'fg_source');
       ff.author = document.getElementById('fg_author').value.trim();
       ff.batch = document.getElementById('fg_batch').value.trim();
       ff.q = document.getElementById('fg_q').value.trim();
@@ -1516,7 +1524,7 @@ async function pageFixGroups() {
     };
     document.getElementById('fgApply').onclick = apply;
     document.getElementById('fgClear').onclick = () => {
-      PG.fgFilter = { library_id: '', lib_type: '', status: [], ai: [], q: '', author: '', batch: '', sort: ff.sort, desc: ff.desc };
+      PG.fgFilter = { library_id: '', lib_type: '', status: [], ai: [], source: [], q: '', author: '', batch: '', sort: ff.sort, desc: ff.desc };
       pageFixGroups();
     };
     ['fg_author', 'fg_batch', 'fg_q'].forEach((id) => {
@@ -1552,6 +1560,11 @@ async function pageFixGroup(id) {
       (PG.fgLinks[l.target_type] = PG.fgLinks[l.target_type] || []).push(l);
     });
     PG.fgStatus = g.status === '修复完成' ? '修复完成' : '修复中';
+    // PR 组：commit 清单独走代理端点（fix_commits 无行）
+    PG.fgPrCommits = null;
+    if (g.source === 'pr') {
+      PG.fgPrCommits = await api(`/api/fix-groups/${g.id}/pr-commits`).catch(() => []);
+    }
     // AI 理由：target_key → reason（chips tooltip 展示）
     PG.fgAiReasons = {};
     try {
@@ -1560,7 +1573,8 @@ async function pageFixGroup(id) {
       PG.fgAiUnmatched = rr.unmatched || [];
     } catch { PG.fgAiUnmatched = []; }
     setCrumb(`修复组 · ${esc(g.title)}`);
-    const editable = canDev() && (g.commits || []).length > 0;
+    const isPRGroup = g.source === 'pr';
+    const editable = canDev() && ((g.commits || []).length > 0 || isPRGroup);
     const commitCards = (g.commits || []).map((c) => {
       const ov = PG.fgOverrides[c.id] || [];
       return `
@@ -1578,26 +1592,41 @@ async function pageFixGroup(id) {
       <div style="display:flex;gap:12px;align-items:center;margin-bottom:14px;flex-wrap:wrap">
         <button class="btn btn-sm" onclick="go('#/fixgroups')">← 返回</button>
         <b style="font-size:17px">${esc(g.title)}</b>
-        ${statusTag(g.status)}${aiPrecheckTag(g.ai_precheck_status)}
+        ${isPRGroup ? tag('t-purple', 'PR 驱动') : tag('t-gray', '扫描聚合')}${statusTag(g.status)}${aiPrecheckTag(g.ai_precheck_status)}
+        ${isPRGroup && safeUrl(g.pr_url) ? `<a class="btn btn-sm" href="${esc(g.pr_url)}" target="_blank" rel="noopener noreferrer">PR #${g.pr_number} ↗</a>` : ''}
         <div class="spacer"></div>
         ${g.status === '修复完成' && canDev() ? `<button class="btn btn-sm" onclick="reopenGroup('${g.id}')">重开</button>` : ''}
         ${canDev() ? `<button class="btn btn-sm" onclick="delFixGroup('${g.id}')">删组</button>` : ''}
       </div>
-      ${g.ai_precheck_status === 'failed' ? `<div class="hint" style="display:flex;align-items:center">⚠ opencode 预审失败：登录态可能过期，AI 预审已降级为手动全选确认。
+      ${g.ai_precheck_status === 'failed' ? `<div class="hint" style="display:flex;align-items:center">⚠ AI 预审失败：后端登录态可能过期，已降级为手动全选确认。
         <div class="spacer"></div>${editable ? `<button class="btn btn-sm" onclick="retryPrecheck('${g.id}')">重试预审</button>` : ''}</div>` : ''}
       ${!g.ai_precheck_status && !g.dev_confirmed_by ? `<div class="hint blue" style="display:flex;align-items:center">本组尚未进行 AI 预审（新组会在同库合并窗口后自动预审）。
         <div class="spacer"></div>${editable ? `<button class="btn btn-sm" onclick="retryPrecheck('${g.id}')">立即预审</button>` : ''}</div>` : ''}
       ${(PG.fgAiUnmatched || []).length ? `<div class="hint" style="font-size:12px">AI 预审返回了平台未匹配的 key：${PG.fgAiUnmatched.map(esc).join('、')}（已忽略）</div>` : ''}
       ${g.ai_precheck_status === 'pending' ? `<div class="hint blue" style="display:flex;align-items:center">AI 预审进行中（长时间未完成可能是服务重启中断，可重试）。
         <div class="spacer"></div>${editable ? `<button class="btn btn-sm" onclick="retryPrecheck('${g.id}')">重试预审</button>` : ''}</div>` : ''}
-      <div class="card">
-        <div class="card-h"><b>组内 commit（跨分支自动聚合）</b><span class="mono">${g.library_name}</span></div>
+      ${isPRGroup ? `<div class="card">
+        <div class="card-h"><b>来源 PR</b><span class="mono">${g.library_name}</span></div>
         <div class="card-b">
-          ${commitCards || '<div class="empty">组内暂无 commit（空组不可确认、不可预审；可由同步重聚或人工并入清理）</div>'}
+          <div class="kv">
+            <div class="k">PR</div><div>${safeUrl(g.pr_url) ? `<a href="${esc(g.pr_url)}" target="_blank" rel="noopener noreferrer">${esc(g.pr_url.replace(/^https?:\/\//, ''))}</a>` : esc(g.pr_url)}</div>
+            <div class="k">目标分支</div><div class="mono">${esc(g.pr_base_branch || '—')}</div>
+            <div class="k">commit 数</div><div class="mono">${g.pr_commit_count}</div>
+          </div>
+        </div></div>` : ''}
+      <div class="card">
+        <div class="card-h"><b>${isPRGroup ? 'PR commit 清单' : '组内 commit（跨分支自动聚合）'}</b><span class="mono">${g.library_name}</span></div>
+        <div class="card-b">
+          ${isPRGroup
+            ? (PG.fgPrCommits === null ? '' : (PG.fgPrCommits.length ? PG.fgPrCommits.map((c) => `
+              <div class="commit"><div class="msg">${esc(c.message)}</div>
+              <div class="meta"><a class="mono" href="${esc(c.html_url)}" target="_blank" rel="noopener noreferrer">${esc((c.sha || '').slice(0, 8))}</a><span>${esc(c.author)} · ${esc((c.date || '').slice(0, 16).replace('T', ' '))}</span></div></div>`).join('') : '<div class="empty">PR commits 拉取失败或为空（点上方 PR 链接查看）</div>'))
+            : (commitCards || '<div class="empty">组内暂无 commit（空组不可确认、不可预审；可由同步重聚或人工并入清理）</div>')}
           ${PG.fgPrs.length ? `<div class="subttl">关联 PR</div>` + PG.fgPrs.map((p) => `
             <div class="commit"><div class="msg">${safeUrl(p.pr_url) ? `<a href="${esc(p.pr_url)}" target="_blank" rel="noopener noreferrer">${esc(p.pr_title || p.pr_url)}</a>` : esc(p.pr_title || p.pr_url)}</div>
             <div class="meta"><span>目标分支 <b>${esc(p.target_branch || '—')}</b></span>${prStatusTag(p.status)}<span>原库测试 ${upstreamResultTag(p.upstream_test_result)}</span></div></div>`).join('') : ''}
-          <div style="font-size:12px;color:var(--sub)">聚合依据：同作者 · 72h 窗口 · 标题/文件相似。个别分支差异可通过单 commit 覆盖关联。</div>
+          ${isPRGroup ? '<div style="font-size:12px;color:var(--sub)">本组由目标仓 PR 驱动生成；同标题跨分支 PR 自动并组。关联确认为组级。</div>'
+            : '<div style="font-size:12px;color:var(--sub)">聚合依据：同作者 · 72h 窗口 · 标题/文件相似。个别分支差异可通过单 commit 覆盖关联。</div>'}
         </div>
       </div>
       <div class="card">
@@ -1923,6 +1952,7 @@ async function pageFamilies() {
           ${f.is_cross_version ? tag('t-purple', '跨版本共性 ' + (f.cross_versions || []).join('/')) : tag('t-gray', '单版本')}
           <span class="mono">${f.finding_count} 条</span>
           ${f.note ? `<span class="mono" style="font-weight:400">${esc(f.note)}</span>` : ''}
+          ${(f.linked_groups || []).length ? `<span style="font-size:12px">修复组：${f.linked_groups.map((g2) => `<span class="link" onclick="go('#/fixgroup/${g2.id}')">${esc(g2.title)}</span>${g2.source === 'pr' ? tag('t-purple', 'PR') : ''} ${statusTag(g2.status)}`).join(' ') || ''}</span>` : ''}
           <div class="spacer"></div>
           ${canDev() ? `<button class="btn btn-sm" onclick="openAddMember('${f.id}','${f.library_id}')">添加成员</button>
           <button class="btn btn-sm" onclick="editFamily('${f.id}','${esc(f.title)}','${esc(f.note || '')}')">改名</button>

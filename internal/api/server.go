@@ -90,6 +90,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/fix-groups/{id}/links", s.auth(s.addGroupLink, false))
 	mux.HandleFunc("DELETE /api/fix-groups/{id}/links", s.auth(s.removeGroupLink, false))
 	mux.HandleFunc("POST /api/fix-groups/{id}/precheck", s.auth(s.retryPrecheck, false))
+	mux.HandleFunc("GET /api/fix-groups/{id}/pr-commits", s.auth(s.groupPRCommits, false))
 	mux.HandleFunc("GET /api/libraries/{id}/link-candidates", s.auth(s.linkCandidates, false))
 
 	// 验证测试集

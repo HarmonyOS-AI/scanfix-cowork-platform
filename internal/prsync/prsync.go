@@ -196,6 +196,43 @@ func PRNumberFromURL(prURL string) int {
 	return n
 }
 
+// PRCommitItem PR commit 明细（组详情页展示）。
+type PRCommitItem struct {
+	SHA     string `json:"sha"`
+	Message string `json:"message"`
+	Author  string `json:"author"`
+	Date    string `json:"date"`
+	HTMLURL string `json:"html_url"`
+}
+
+// PRCommitDetails 拉 PR commit 明细（sha/首行 message/作者/日期/链接）。
+func (c *Client) PRCommitDetails(ctx context.Context, owner, repo string, number int) ([]PRCommitItem, error) {
+	u := fmt.Sprintf("https://api.gitcode.com/api/v5/repos/%s/%s/pulls/%d/commits", owner, repo, number)
+	var raw []struct {
+		SHA     string `json:"sha"`
+		HTMLURL string `json:"html_url"`
+		Commit  struct {
+			Message string `json:"message"`
+			Author  struct {
+				Name string `json:"name"`
+				Date string `json:"date"`
+			} `json:"author"`
+		} `json:"commit"`
+	}
+	if err := c.getJSON(ctx, u, &raw); err != nil {
+		return nil, err
+	}
+	out := make([]PRCommitItem, 0, len(raw))
+	for _, r := range raw {
+		msg := r.Commit.Message
+		if i := strings.IndexByte(msg, '\n'); i > 0 {
+			msg = msg[:i]
+		}
+		out = append(out, PRCommitItem{SHA: r.SHA, Message: msg, Author: r.Commit.Author.Name, Date: r.Commit.Author.Date, HTMLURL: r.HTMLURL})
+	}
+	return out, nil
+}
+
 // mapStatus GitCode state → 平台 PR 状态。
 // GitCode 只有 open/closed/merged，closed 是「已关闭」（多为重发替代，非被拒）；
 // 「被拒」是人工语义（回退修复中的触发条件），自动拉取不产生。

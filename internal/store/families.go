@@ -31,8 +31,17 @@ type IssueFamily struct {
 	FindingCount   int            `json:"finding_count"`
 	FindingKeys    []string       `json:"finding_keys"`
 	Members        []FamilyMember `json:"members,omitempty"`
+	LinkedGroups   []FamilyGroup  `json:"linked_groups,omitempty"` // 经成员问题的组级 links 反查（PR/扫描组）
 	CreatedBy      string         `json:"created_by"`
 	CreatedAt      int64          `json:"created_at"`
+}
+
+// FamilyGroup 族关联的修复组（列表页「关联修复组」行用）。
+type FamilyGroup struct {
+	ID     string `json:"id"`
+	Title  string `json:"title"`
+	Status string `json:"status"`
+	Source string `json:"source"` // commit|pr
 }
 
 // ListFamilies 库内问题族列表（按覆盖版本数降序，共性问题优先——设计 11 修复原则对齐）。
@@ -136,6 +145,36 @@ func (s *Store) ListFamilies(ctx context.Context, libraryID string) ([]IssueFami
 					out[mr.famIdx].Members[j].DerivedStatus = st
 				}
 			}
+		}
+	}
+	// 反查各族关联修复组（成员问题的组级 links → DISTINCT 组）
+	if len(out) > 0 {
+		famIDs := make([]string, len(out))
+		for i := range out {
+			famIDs[i] = out[i].ID
+		}
+		grows, err := s.DB.QueryContext(ctx, `
+			SELECT DISTINCT f.family_id, g.id, g.title, COALESCE(g.status,''), COALESCE(g.source,'commit')
+			FROM fix_links l
+			JOIN whitebox_findings f ON f.id=l.target_id AND l.target_type='whitebox_finding' AND f.deleted_at IS NULL
+			JOIN fix_groups g ON g.id=l.owner_id AND l.owner_type='group' AND g.deleted_at IS NULL
+			WHERE f.family_id IN (SELECT value FROM json_each(?))`, toJSON(famIDs))
+		if err != nil {
+			return nil, err
+		}
+		byFam := map[string][]FamilyGroup{}
+		for grows.Next() {
+			var fid string
+			var fg FamilyGroup
+			if err := grows.Scan(&fid, &fg.ID, &fg.Title, &fg.Status, &fg.Source); err != nil {
+				grows.Close()
+				return nil, err
+			}
+			byFam[fid] = append(byFam[fid], fg)
+		}
+		grows.Close()
+		for i := range out {
+			out[i].LinkedGroups = byFam[out[i].ID]
 		}
 	}
 	return out, nil

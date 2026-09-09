@@ -3,8 +3,11 @@ package api
 
 import (
 	"net/http"
+	"sync"
+	"time"
 
 	"scanfix/internal/auth"
+	"scanfix/internal/prsync"
 	"scanfix/internal/store"
 )
 
@@ -255,4 +258,64 @@ func (s *Server) removeGroupLink(w http.ResponseWriter, r *http.Request) {
 	}
 	s.st.Audit(r.Context(), id.Username, "remove_link", "fix_group", r.PathValue("id"), in)
 	writeJSON(w, 200, map[string]bool{"removed": ok})
+}
+
+// ---------- PR 组 commit 清单代理（spec 4.3：GitCode 拉取 + 5min 内存缓存） ----------
+
+type prCommitsCacheEntry struct {
+	items []prsync.PRCommitItem
+	at    time.Time
+}
+
+var (
+	prcCacheMu sync.Mutex
+	prcCache   = map[string]prCommitsCacheEntry{}
+)
+
+// groupPRCommits GET /api/fix-groups/{id}/pr-commits：PR 组 commit 清单（代理 GitCode，5min 缓存）。
+func (s *Server) groupPRCommits(w http.ResponseWriter, r *http.Request) {
+	g, err := s.st.GetFixGroup(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if g == nil {
+		writeErr(w, 404, "修复组不存在")
+		return
+	}
+	if g.Source != "pr" || g.PRURL == "" {
+		writeJSON(w, 200, []any{})
+		return
+	}
+	prcCacheMu.Lock()
+	if e, ok := prcCache[g.PRURL]; ok && time.Since(e.at) < 5*time.Minute {
+		items := e.items
+		prcCacheMu.Unlock()
+		writeJSON(w, 200, items)
+		return
+	}
+	prcCacheMu.Unlock()
+	lib, err := s.st.GetLibrary(r.Context(), g.LibraryID)
+	if err != nil || lib == nil {
+		writeErr(w, 500, "库不存在")
+		return
+	}
+	owner, repo, err := prsync.RepoCoords(lib.UpstreamRepoURL)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	num := g.PRNumber
+	if num == 0 {
+		num = prsync.PRNumberFromURL(g.PRURL)
+	}
+	items, err := prsync.New(s.pc.GitToken()).PRCommitDetails(r.Context(), owner, repo, num)
+	if err != nil {
+		writeErr(w, 502, "拉取 PR commits 失败: "+err.Error())
+		return
+	}
+	prcCacheMu.Lock()
+	prcCache[g.PRURL] = prCommitsCacheEntry{items: items, at: time.Now()}
+	prcCacheMu.Unlock()
+	writeJSON(w, 200, items)
 }
