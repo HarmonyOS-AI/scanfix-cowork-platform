@@ -178,6 +178,59 @@ function ownerCell(dev, test) {
   if (test) parts.push(`<div class="own-row"><span class="own-l">测试</span>${esc(test)}</div>`);
   return parts.join('') || '<span class="mono">未指派</span>';
 }
+// openEditAlias 新增/编辑映射弹窗（admin；平台用户名候选 = 库负责人 + 已有映射 + 当前用户）
+function openEditAlias(id) {
+  const a = (PG.aliases || []).find((x) => x.id === id) || {};
+  const cand = [...new Set([
+    me.username,
+    ...(PG.libs || []).flatMap((l) => [l.dev_owner, l.test_owner]).filter(Boolean),
+    ...(PG.aliases || []).map((x) => x.platform_username),
+  ])];
+  openModal(`
+    <div class="modal-h"><b>${id ? '编辑' : '新增'}账户映射</b><div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
+    <div class="modal-b">
+      <div class="f-row"><label><b>*</b> 平台用户名（中文名）</label>
+        <input type="text" id="al_user" list="aliasUsers" value="${esc(a.platform_username || '')}">
+        <datalist id="aliasUsers">${cand.map((u) => `<option value="${esc(u)}">`).join('')}</datalist></div>
+      <div class="f-row"><label>GitCode 登录名（PR 作者口径，如 SailF）</label><input type="text" id="al_login" value="${esc(a.gitcode_login || '')}"></div>
+      <div class="f-row"><label>git author（name 或 email，可选）</label><input type="text" id="al_git" value="${esc(a.git_author || '')}"></div>
+      <div class="f-row"><label>备注</label><input type="text" id="al_note" value="${esc(a.note || '')}"></div>
+    </div>
+    <div class="modal-f"><button class="btn" onclick="closeModal()">取消</button>
+      <button class="btn btn-pri" onclick="submitAlias('${id}')">保存</button></div>`);
+}
+async function submitAlias(id) {
+  const v = (x) => document.getElementById(x).value.trim();
+  const body = { platform_username: v('al_user'), gitcode_login: v('al_login'), git_author: v('al_git'), note: v('al_note') };
+  try {
+    if (id) await apiPut(`/api/user-aliases/${id}`, body);
+    else await apiPost('/api/user-aliases', body);
+    closeModal(); await loadAliases(); pageAdmin();
+  } catch (err) { alert(err.message); }
+}
+async function delAlias(id, name) {
+  if (!confirm(`删除「${name}」的映射？（仅影响展示与统计口径，历史数据不动）`)) return;
+  try { await apiDel(`/api/user-aliases/${id}`); await loadAliases(); pageAdmin(); } catch (err) { alert(err.message); }
+}
+
+// ---------- 人员别名（GitCode login / git author → 平台用户名；todo/20260909.md） ----------
+// loadAliases：登录后/映射变更后刷新缓存
+async function loadAliases() {
+  try { PG.aliases = await api('/api/user-aliases'); } catch { PG.aliases = []; }
+  PG.aliasByLogin = {}; PG.aliasByGit = {};
+  (PG.aliases || []).forEach((a) => {
+    if (a.gitcode_login) PG.aliasByLogin[a.gitcode_login.toLowerCase()] = a.platform_username;
+    if (a.git_author) PG.aliasByGit[a.git_author.toLowerCase()] = a.platform_username;
+  });
+}
+// aliasName：login/git author → 「平台名（原名）」；未映射原样返回
+function aliasName(name) {
+  if (!name) return '—';
+  const k = name.toLowerCase();
+  const hit = (PG.aliasByLogin && PG.aliasByLogin[k]) || (PG.aliasByGit && PG.aliasByGit[k]);
+  return hit ? `${hit}（${name}）` : name;
+}
+
 // confirmSub：确认格下方小字（确认人 · 时间）
 function confirmSub(by, at) {
   return by ? `<div class="mono" style="font-size:11px;color:var(--sub)">${esc(by)}${at ? ' · ' + fmtTime(at) : ''}</div>` : '';
@@ -402,6 +455,7 @@ async function login(e) {
       username: document.getElementById('username').value,
       password: document.getElementById('password').value,
     });
+    await loadAliases();
     showMain();
   } catch (err) {
     document.getElementById('loginErr').textContent = err.message;
@@ -1457,7 +1511,7 @@ const FG_COLUMNS = [
   { key: 'batches', label: '覆盖分支/批次', render: (g) => g.source === 'pr'
     ? (g.pr_base_branch ? tag('t-gray', g.pr_base_branch) : '<span class="mono">—</span>')
     : ((g.batch_labels || []).map((b) => tag('t-gray', b)).join(' ') || '<span class="mono">—</span>') },
-  { key: 'authors', label: '作者', sortable: true, sortVal: (g) => (g.authors || []).join(','), render: (g) => (g.authors || []).map((a) => `<div class="own-row">${esc(a)}</div>`).join('') || '<span class="mono">—</span>' },
+  { key: 'authors', label: '作者', sortable: true, sortVal: (g) => (g.authors || []).join(','), render: (g) => (g.authors || []).map((a) => `<div class="own-row">${esc(aliasName(a))}</div>`).join('') || '<span class="mono">—</span>' },
   { key: 'commit_count', label: 'commit', sortable: true, sortVal: (g) => g.source === 'pr' ? g.pr_commit_count : g.commit_count, cls: 'mono', render: (g) => String(g.source === 'pr' ? g.pr_commit_count : g.commit_count) },
   { key: 'ai', label: 'AI 预审', sortable: true, sortVal: (g) => g.ai_precheck_status || '', render: (g) => aiPrecheckTag(g.ai_precheck_status) },
   { key: 'status', label: '修复状态', sortable: true, sortVal: (g) => g.status, render: (g) => statusTag(g.status) + confirmSub(g.dev_confirmed_by, g.dev_confirmed_at) },
@@ -2175,7 +2229,7 @@ PG.prFilter = PG.prFilter || { library_id: '', lib_type: '', status: [], result:
 // PR_COLUMNS 目标库 PR 列定义
 const PR_COLUMNS = [
   { key: 'title', label: 'PR', sortable: true, sortVal: (p) => p.pr_title || p.pr_url, cls: 'desc-cell', title: (p) => p.pr_title || p.pr_url, render: (p) => `<div class="clamp2"><b>${esc(p.pr_title || p.pr_url)}</b></div><div class="mono" style="font-size:11px">${safeUrl(p.pr_url) ? `<a href="${esc(p.pr_url)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">${esc(p.pr_url.replace(/^https?:\/\//, ''))}</a>` : esc(p.pr_url)}</div>` },
-  { key: 'author', label: '作者', sortable: true, sortVal: (p) => p.pr_author || '', render: (p) => esc(p.pr_author || '—') },
+  { key: 'author', label: '作者', sortable: true, sortVal: (p) => p.pr_author || '', render: (p) => esc(aliasName(p.pr_author)) },
   { key: 'library', label: '库 / 目标分支', sortable: true, sortVal: (p) => p.library_name, render: (p) => `${esc(p.library_name)}<div class="mono" style="font-size:11px">${esc(p.target_branch || '')}</div>` },
   { key: 'group', label: '关联修复组', render: (p) => p.fix_group_id
     ? `<span class="link mono" onclick="event.stopPropagation();go('#/fixgroup/${p.fix_group_id}')">${esc(p.fix_group_title || p.fix_group_id.slice(0, 8))}</span>` : '<span class="mono">—</span>' },
@@ -2343,10 +2397,10 @@ async function loadMemberStats() {
         <td>${m.findings_dev || '—'}</td><td>${m.findings_test || '—'}</td>
         <td>${m.cases_dev || '—'}</td><td>${m.cases_test || '—'}</td>
         <td>${m.suite_dev || '—'}</td><td>${m.suite_test || '—'}</td>
-        <td>${m.groups_confirmed || '—'}</td><td>${m.prs_submitted || '—'}</td></tr>`).join('');
+        <td>${m.groups_confirmed || '—'}</td><td>${m.prs_submitted || '—'}</td><td>${m.prs_authored || '—'}</td></tr>`).join('');
     el.innerHTML = `<table>
-      <tr><th>成员</th><th>确认问题(开)</th><th>确认问题(测)</th><th>执行用例(开)</th><th>执行用例(测)</th><th>自验测试集</th><th>验证测试集</th><th>确认修复组</th><th>录入 PR</th></tr>
-      ${rows || emptyRow(9)}
+      <tr><th>成员</th><th>确认问题(开)</th><th>确认问题(测)</th><th>执行用例(开)</th><th>执行用例(测)</th><th>自验测试集</th><th>验证测试集</th><th>确认修复组</th><th>录入 PR</th><th>PR 作者</th></tr>
+      ${rows || emptyRow(10)}
     </table>`;
   } catch {}
 }
@@ -2516,6 +2570,25 @@ async function pageAdmin() {
             <div class="f-row"><label>批次日期（人工标注）</label><input type="text" id="nb_date" placeholder="0829"></div>
           </div>
           <button class="btn btn-pri" onclick="submitAddBatch()">登记并首次同步</button>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-h"><b>账户映射</b><span class="mono" style="font-weight:400">GitCode login / git author → 平台用户名（作者列与统计按此显示）</span><div class="spacer"></div>
+          <button class="btn btn-sm" onclick="openEditAlias('')">+ 新增映射</button></div>
+        <div class="card-b" style="padding:0">
+        <table>
+          <tr><th>平台用户名</th><th>GitCode 登录名</th><th>git author</th><th>备注</th><th></th></tr>
+          ${(PG.aliases || []).map((a) => `<tr>
+            <td><b>${esc(a.platform_username)}</b></td>
+            <td class="mono">${esc(a.gitcode_login || '—')}</td>
+            <td class="mono">${esc(a.git_author || '—')}</td>
+            <td class="mono">${esc(a.note || '—')}</td>
+            <td style="white-space:nowrap">
+              <button class="btn btn-sm" onclick="openEditAlias('${a.id}')">编辑</button>
+              <button class="btn btn-sm" onclick="delAlias('${a.id}','${esc(a.platform_username)}')">删除</button></td>
+          </tr>`).join('') || emptyRow(5)}
+        </table>
+        <div style="padding:8px 12px;font-size:12px;color:var(--sub)">映射只影响展示与统计口径；PR 白名单仍在 config（sync.pr_author_whitelist），不在此配置。</div>
         </div>
       </div>
       <div id="adminExtras"></div>`);
@@ -2697,6 +2770,7 @@ async function submitAddBatch() {
 (async () => {
   try {
     me = await api('/api/auth/me');
+    await loadAliases();
     showMain();
   } catch {
     showLogin();

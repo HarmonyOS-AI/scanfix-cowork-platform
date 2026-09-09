@@ -103,6 +103,36 @@ var migrations = []migration{
 			return err
 		},
 	},
+	{
+		// 人员别名映射表（GitCode login / git author → 平台用户名；admin 界面在线配置）。
+		// 新表：CREATE TABLE 对老库生效（schema 先于迁移执行但表是新建的，无列引用问题）。
+		ID: "0006_user_aliases",
+		Up: func(ctx context.Context, d *sql.DB) error {
+			_, err := d.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS user_aliases (
+				id                TEXT PRIMARY KEY,
+				platform_username TEXT NOT NULL,
+				gitcode_login     TEXT,
+				git_author        TEXT,
+				note              TEXT,
+				created_at        INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+				updated_at        INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+				deleted_at        INTEGER
+			)`)
+			if err != nil {
+				return err
+			}
+			if _, err := d.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS uq_alias_login ON user_aliases(gitcode_login) WHERE deleted_at IS NULL AND gitcode_login IS NOT NULL`); err != nil {
+				return err
+			}
+			if _, err := d.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS uq_alias_git ON user_aliases(git_author) WHERE deleted_at IS NULL AND git_author IS NOT NULL`); err != nil {
+				return err
+			}
+			_, err = d.ExecContext(ctx, `CREATE TRIGGER IF NOT EXISTS trg_user_aliases_updated AFTER UPDATE ON user_aliases
+				FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
+				BEGIN UPDATE user_aliases SET updated_at = strftime('%s','now') WHERE id = NEW.id; END;`)
+			return err
+		},
+	},
 }
 
 // runMigrations 按 schema_migrations 台账幂等重放未应用的迁移；迁移前对当前库做 VACUUM INTO 快照。

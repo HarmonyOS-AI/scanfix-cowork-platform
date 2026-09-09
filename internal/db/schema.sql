@@ -335,3 +335,20 @@ CREATE TRIGGER IF NOT EXISTS trg_ts_cases_updated AFTER UPDATE ON test_suite_cas
 CREATE TRIGGER IF NOT EXISTS trg_upstream_prs_updated AFTER UPDATE ON upstream_prs
   FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
   BEGIN UPDATE upstream_prs SET updated_at = strftime('%s','now') WHERE id = NEW.id; END;
+
+-- 人员别名映射（GitCode login / git author → 平台用户名；admin 界面在线配置）
+CREATE TABLE IF NOT EXISTS user_aliases (
+  id                TEXT PRIMARY KEY,
+  platform_username TEXT NOT NULL,           -- 平台用户名（config users 里的中文名）
+  gitcode_login     TEXT,                    -- GitCode 登录名（PR 作者口径）
+  git_author        TEXT,                    -- git author name 或 email（commit 口径，可选）
+  note              TEXT,
+  created_at        INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  updated_at        INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  deleted_at        INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_alias_login ON user_aliases(gitcode_login) WHERE deleted_at IS NULL AND gitcode_login IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_alias_git ON user_aliases(git_author) WHERE deleted_at IS NULL AND git_author IS NOT NULL;
+CREATE TRIGGER IF NOT EXISTS trg_user_aliases_updated AFTER UPDATE ON user_aliases
+  FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
+  BEGIN UPDATE user_aliases SET updated_at = strftime('%s','now') WHERE id = NEW.id; END;

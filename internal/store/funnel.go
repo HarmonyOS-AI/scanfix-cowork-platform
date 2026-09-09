@@ -3,6 +3,7 @@ package store
 
 import (
 	"context"
+	"strings"
 )
 
 // LineFunnel 用例线（黑盒/灰盒）漏斗。
@@ -429,6 +430,7 @@ type MemberStats struct {
 	SuiteTest       int    `json:"suite_test"`       // 测试集测试验证数
 	GroupsConfirmed int    `json:"groups_confirmed"` // 修复组确认数
 	PRsSubmitted    int    `json:"prs_submitted"`    // PR 录入数
+	PRsAuthored     int    `json:"prs_authored"`     // PR 作者数（GitCode login 经 user_aliases 映射归并到平台用户名）
 }
 
 // StatsMembers 按人产出统计（from/to 为 Unix 秒，0 不限）。
@@ -450,6 +452,7 @@ func (s *Store) StatsMembers(ctx context.Context, from, to int64) (map[string]*M
 		{"whitebox_findings", "test_confirmed_by", "test_confirmed_at", func(m *MemberStats, n int) { m.FindingsTest = n }},
 		{"fix_groups", "dev_confirmed_by", "dev_confirmed_at", func(m *MemberStats, n int) { m.GroupsConfirmed = n }},
 		{"upstream_prs", "submitted_by", "submitted_at", func(m *MemberStats, n int) { m.PRsSubmitted = n }},
+		{"upstream_prs", "pr_author", "submitted_at", func(m *MemberStats, n int) { m.PRsAuthored = n }},
 	}
 	for _, t := range []string{"whitebox_demos", "blackbox_cases", "graybox_cases"} {
 		t := t
@@ -487,6 +490,36 @@ func (s *Store) StatsMembers(ctx context.Context, from, to int64) (map[string]*M
 			qq.apply(get(u), n)
 		}
 		rows.Close()
+	}
+	// 人员别名归并（todo/20260909.md）：login/git author 键 → 平台用户名，同名合并计数。
+	byLogin, byGit, err := s.AliasMaps(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(byLogin) > 0 || len(byGit) > 0 {
+		merged := map[string]*MemberStats{}
+		for u, m := range out {
+			name := u
+			if hit := byLogin[strings.ToLower(u)]; hit != "" {
+				name = hit
+			} else if hit := byGit[strings.ToLower(u)]; hit != "" {
+				name = hit
+			}
+			if _, ok := merged[name]; !ok {
+				merged[name] = &MemberStats{Username: name}
+			}
+			t := merged[name]
+			t.FindingsDev += m.FindingsDev
+			t.FindingsTest += m.FindingsTest
+			t.CasesDev += m.CasesDev
+			t.CasesTest += m.CasesTest
+			t.SuiteDev += m.SuiteDev
+			t.SuiteTest += m.SuiteTest
+			t.GroupsConfirmed += m.GroupsConfirmed
+			t.PRsSubmitted += m.PRsSubmitted
+			t.PRsAuthored += m.PRsAuthored
+		}
+		out = merged
 	}
 	return out, nil
 }

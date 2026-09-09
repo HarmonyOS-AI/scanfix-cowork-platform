@@ -134,6 +134,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/admin/precheck-retry-failed", s.auth(s.precheckRetryFailed, true))
 	mux.HandleFunc("GET /api/sync/status", s.auth(s.syncStatus, false))
 
+	// 人员别名映射（admin 写，登录可读）
+	mux.HandleFunc("GET /api/user-aliases", s.auth(s.listUserAliases, false))
+	mux.HandleFunc("POST /api/user-aliases", s.auth(s.createUserAlias, true))
+	mux.HandleFunc("PUT /api/user-aliases/{id}", s.auth(s.updateUserAlias, true))
+	mux.HandleFunc("DELETE /api/user-aliases/{id}", s.auth(s.deleteUserAlias, true))
+
 	// 管理(admin)
 	mux.HandleFunc("GET /api/admin/backups", s.auth(s.listBackups, true))
 	mux.HandleFunc("POST /api/admin/backups", s.auth(s.runBackup, true))

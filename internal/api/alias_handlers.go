@@ -1,0 +1,71 @@
+// 人员别名映射 API（admin 写，登录即可读；方案见 todo/20260909.md）。
+package api
+
+import (
+	"net/http"
+
+	"scanfix/internal/auth"
+	"scanfix/internal/store"
+)
+
+// listUserAliases GET /api/user-aliases（登录即可；前端展示名解析用）。
+func (s *Server) listUserAliases(w http.ResponseWriter, r *http.Request) {
+	out, err := s.st.ListUserAliases(r.Context())
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, out)
+}
+
+// createUserAlias POST /api/user-aliases（admin）。
+func (s *Server) createUserAlias(w http.ResponseWriter, r *http.Request) {
+	var in store.UserAlias
+	if err := decode(r, &in); err != nil {
+		writeErr(w, 400, "请求体格式错误")
+		return
+	}
+	id, err := s.st.CreateUserAlias(r.Context(), in)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	s.st.Audit(r.Context(), auth.FromContext(r.Context()).Username, "create_alias", "user_alias", id, in)
+	writeJSON(w, 200, map[string]string{"id": id})
+}
+
+// updateUserAlias PUT /api/user-aliases/{id}（admin；空串=清空该列）。
+func (s *Server) updateUserAlias(w http.ResponseWriter, r *http.Request) {
+	var in store.UserAlias
+	if err := decode(r, &in); err != nil {
+		writeErr(w, 400, "请求体格式错误")
+		return
+	}
+	in.ID = r.PathValue("id")
+	ok, err := s.st.UpdateUserAlias(r.Context(), in)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if !ok {
+		writeErr(w, 404, "映射不存在")
+		return
+	}
+	s.st.Audit(r.Context(), auth.FromContext(r.Context()).Username, "update_alias", "user_alias", in.ID, in)
+	writeJSON(w, 200, map[string]string{"status": "ok"})
+}
+
+// deleteUserAlias DELETE /api/user-aliases/{id}（admin，软删）。
+func (s *Server) deleteUserAlias(w http.ResponseWriter, r *http.Request) {
+	ok, err := s.st.DeleteUserAlias(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if !ok {
+		writeErr(w, 404, "映射不存在")
+		return
+	}
+	s.st.Audit(r.Context(), auth.FromContext(r.Context()).Username, "delete_alias", "user_alias", r.PathValue("id"), nil)
+	writeJSON(w, 200, map[string]string{"status": "ok"})
+}
