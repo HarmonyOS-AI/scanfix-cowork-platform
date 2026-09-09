@@ -53,7 +53,9 @@
     "pr_author_whitelist": "",
     "pr_since_days": 7,
     "all_branches": true,
-    "commit_author_whitelist": ""
+    "commit_author_whitelist": "",
+    "commit_scan": false,
+    "pr_grouping": true
   },
   "opencode": {
     "bin": "opencode",

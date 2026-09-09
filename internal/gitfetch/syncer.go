@@ -23,6 +23,7 @@ type Syncer struct {
 	excludeAuthors  []string
 	authorWhitelist []string
 	allBranches     bool
+	commitScan      bool // 老 B 仓 commit 扫描建组（spec D4，默认关，PR 驱动替代）
 
 	// ParseBatch 产物解析钩子（item 2 装配）：在批次 head 变化后调用。
 	ParseBatch func(ctx context.Context, m *Mirror, b store.ScanBatch) error
@@ -44,7 +45,7 @@ type Syncer struct {
 }
 
 // NewSyncer 创建同步调度器。
-func NewSyncer(st *store.Store, gm *Manager, interval time.Duration, concurrency int, excludePrefixes, excludeAuthors, authorWhitelist string, allBranches bool) *Syncer {
+func NewSyncer(st *store.Store, gm *Manager, interval time.Duration, concurrency int, excludePrefixes, excludeAuthors, authorWhitelist string, allBranches, commitScan bool) *Syncer {
 	if concurrency <= 0 {
 		concurrency = 1
 	}
@@ -67,7 +68,7 @@ func NewSyncer(st *store.Store, gm *Manager, interval time.Duration, concurrency
 		}
 	}
 	return &Syncer{st: st, gm: gm, interval: interval, concurrency: concurrency,
-		excludePrefixes: prefixes, excludeAuthors: authors, authorWhitelist: whitelist, allBranches: allBranches}
+		excludePrefixes: prefixes, excludeAuthors: authors, authorWhitelist: whitelist, allBranches: allBranches, commitScan: commitScan}
 }
 
 // Status 同步器运行状态。
@@ -184,7 +185,7 @@ func (s *Syncer) SyncLibrary(ctx context.Context, lib store.Library) error {
 		s.syncBatch(ctx, lib, m, b)
 	}
 	// 全分支增量收集（修复分支 fix_*、版本基分支直推的修复）
-	if s.allBranches {
+	if s.allBranches && s.commitScan {
 		if err := s.syncAllBranches(ctx, lib, m, batches); err != nil {
 			slog.Error("全分支增量收集失败", "library", lib.Name, "err", err.Error())
 		}
@@ -358,6 +359,9 @@ func (s *Syncer) syncBatch(ctx context.Context, lib store.Library, m *Mirror, b 
 	var lastAt int64
 	var commitErr error
 	newFix := 0
+	if !s.commitScan { // PR 驱动模式：不扫 commit（产物解析照常）
+		commits = nil
+	}
 	for _, c := range commits {
 		if c.CommittedAt > lastAt {
 			lastAt = c.CommittedAt

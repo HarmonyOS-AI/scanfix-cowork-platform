@@ -63,7 +63,7 @@ func main() {
 	gm := gitfetch.NewManager(cfg.Git.ReposDir, cfg.Git.Username, cfg.Git.Token)
 	sy := gitfetch.NewSyncer(st, gm,
 		time.Duration(cfg.Sync.IntervalMinutes)*time.Minute, cfg.Sync.Concurrency,
-		cfg.Sync.ExcludePrefixes, cfg.Sync.ExcludeAuthors, cfg.Sync.CommitAuthorWhitelist, cfg.SyncAllBranches())
+		cfg.Sync.ExcludePrefixes, cfg.Sync.ExcludeAuthors, cfg.Sync.CommitAuthorWhitelist, cfg.SyncAllBranches(), cfg.SyncCommitScan())
 	sy.ParseBatch = func(ctx context.Context, m *gitfetch.Mirror, b store.ScanBatch) error {
 		return parser.ParseBatch(ctx, st, gm, m, b)
 	}
@@ -92,7 +92,7 @@ func main() {
 	// 原库 PR 自动拉取（二期白名单，设计 15；sync.pr_auto_pull 开启时随全量同步执行）。
 	if cfg.Sync.PRAutoPull {
 		sy.AfterSync = func(ctx context.Context) {
-			added, updated, skipped, err := prsync.SyncAll(ctx, st, cfg.Git.Token, cfg.Sync.PRAuthorWhitelist, cfg.Sync.PRSinceDays)
+			added, updated, skipped, err := prsync.SyncAll(ctx, st, cfg.Git.Token, cfg.Sync.PRAuthorWhitelist, cfg.Sync.PRSinceDays, cfg.SyncPRGrouping())
 			if err != nil {
 				slog.Error("PR 自动拉取失败", "err", err.Error())
 				return

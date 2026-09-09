@@ -89,6 +89,35 @@ func (c *Client) listPRs(ctx context.Context, owner, repo string) ([]pullRequest
 	return out, nil
 }
 
+// listPRCommits 拉 PR 的 commit sha 集合（spec 4.3；已实测 v5 pulls/{n}/commits 可用）。
+// 失败返回空切片+err，调用方降级（去重失效但组照建）。
+func (c *Client) listPRCommits(ctx context.Context, owner, repo string, number int) ([]string, error) {
+	u := fmt.Sprintf("https://api.gitcode.com/api/v5/repos/%s/%s/pulls/%d/commits", owner, repo, number)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	var items []struct {
+		SHA string `json:"sha"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&items); err != nil {
+		return nil, fmt.Errorf("解析 PR commits 失败: %w", err)
+	}
+	out := make([]string, 0, len(items))
+	for _, it := range items {
+		if it.SHA != "" {
+			out = append(out, it.SHA)
+		}
+	}
+	return out, nil
+}
+
 // mapStatus GitCode state → 平台 PR 状态。
 // GitCode 只有 open/closed/merged，closed 是「已关闭」（多为重发替代，非被拒）；
 // 「被拒」是人工语义（回退修复中的触发条件），自动拉取不产生。
@@ -105,7 +134,7 @@ func mapStatus(state string) string {
 
 // SyncAll 对全部库执行 PR 白名单拉取（同步流程末尾调用）。返回 (新增, 更新, 跳过)。
 // authorWhitelist 为空不过滤；非白名单作者的自动 PR 不收，且清理存量自动 PR（人工录入不动）。
-func SyncAll(ctx context.Context, st *store.Store, token, authorWhitelist string, sinceDays int) (int, int, int, error) {
+func SyncAll(ctx context.Context, st *store.Store, token, authorWhitelist string, sinceDays int, grouping bool) (int, int, int, error) {
 	if token == "" {
 		return 0, 0, 0, nil
 	}
@@ -125,7 +154,7 @@ func SyncAll(ctx context.Context, st *store.Store, token, authorWhitelist string
 		if !strings.Contains(lib.UpstreamRepoURL, "gitcode.com") {
 			continue
 		}
-		a, u, s, err := syncLibrary(ctx, c, st, lib, wl, sinceDays)
+		a, u, s, err := syncLibrary(ctx, c, st, lib, wl, sinceDays, grouping)
 		if err != nil {
 			slog.Error("PR 拉取失败", "library", lib.Name, "err", err.Error())
 			continue
@@ -140,7 +169,7 @@ func SyncAll(ctx context.Context, st *store.Store, token, authorWhitelist string
 	return added, updated, skipped, nil
 }
 
-func syncLibrary(ctx context.Context, c *Client, st *store.Store, lib store.Library, wl map[string]bool, sinceDays int) (int, int, int, error) {
+func syncLibrary(ctx context.Context, c *Client, st *store.Store, lib store.Library, wl map[string]bool, sinceDays int, grouping bool) (int, int, int, error) {
 	owner, repo, err := repoCoords(lib.UpstreamRepoURL)
 	if err != nil {
 		return 0, 0, 0, err
@@ -216,6 +245,18 @@ func syncLibrary(ctx context.Context, c *Client, st *store.Store, lib store.Libr
 			continue
 		}
 		groupID := matchGroup(pr.Title, groups)
+		if grouping {
+			shas, err := c.listPRCommits(ctx, owner, repo, pr.Number)
+			if err != nil {
+				slog.Warn("PR commits 拉取失败（组 sha 去重失效，照建组）", "pr", pr.HTMLURL, "err", err.Error())
+			}
+			gid, err := resolvePRGroup(ctx, st, lib, groups, pr, base, shas)
+			if err != nil {
+				slog.Error("PR 建组失败", "pr", pr.HTMLURL, "err", err.Error())
+			} else if gid != "" {
+				groupID = gid
+			}
+		}
 		a, u, err := st.UpsertPRAuto(ctx, lib.ID, pr.HTMLURL, pr.Title, pr.User.Login, base, mapStatus(pr.State), groupID)
 		if err != nil {
 			return added, updated, skipped, err
@@ -245,4 +286,62 @@ func matchGroup(title string, groups []store.FixGroup) string {
 		}
 	}
 	return ""
+}
+
+// ---------- PR 驱动修复组（spec docs/pr-driven-fixgroups.md D1/D3） ----------
+
+// resolvePRGroup 决定 PR 归属组：已有同 pr_url 组 → sha 命中存量扫描组 → 标题相似并入既有 PR 组 → 新建。
+// 同时做 PR 状态→组状态联动（merged→修复完成 / closed→回退修复中）。
+// grouping 语义外的「只收 PR 不建组」由调用方控制（grouping=false 时不进这里）。
+func resolvePRGroup(ctx context.Context, st *store.Store, lib store.Library, groups []store.FixGroup, pr pullRequest, base string, shas []string) (string, error) {
+	status := mapStatus(pr.State)
+	// 1) 同 pr_url 组已存在：刷新代表信息
+	if gid, err := st.FindGroupByPRURL(ctx, lib.ID, pr.HTMLURL); err != nil {
+		return "", err
+	} else if gid != "" {
+		if err := st.AttachPRToGroup(ctx, gid, pr.HTMLURL, pr.Number, base, len(shas)); err != nil {
+			return gid, err
+		}
+		return gid, st.SetGroupStatusFromPR(ctx, gid, status)
+	}
+	// 2) 过渡期 sha 去重：命中存量扫描组则只挂不建
+	if gid, err := st.FindGroupByCommitSHAs(ctx, lib.ID, shas); err != nil {
+		return "", err
+	} else if gid != "" {
+		if err := st.SetPRGroupID(ctx, gid, pr.HTMLURL); err != nil {
+			return gid, err
+		}
+		return gid, st.SetGroupStatusFromPR(ctx, gid, status)
+	}
+	// 3) 标题相似并入既有 PR 组（跨目标分支同修复并组）
+	for _, g := range groups {
+		if g.Source != "pr" {
+			continue
+		}
+		if titlesSimilar(pr.Title, g.Title) {
+			if err := st.AttachPRToGroup(ctx, g.ID, pr.HTMLURL, pr.Number, base, len(shas)); err != nil {
+				return g.ID, err
+			}
+			return g.ID, st.SetGroupStatusFromPR(ctx, g.ID, status)
+		}
+	}
+	// 4) 新建 PR 组
+	gid, err := st.CreatePRGroup(ctx, lib.ID, pr.Title, pr.HTMLURL, pr.Number, base, len(shas))
+	if err != nil {
+		return "", err
+	}
+	return gid, st.SetGroupStatusFromPR(ctx, gid, status)
+}
+
+// titlesSimilar 标题归一化互相包含（≥6 字），与 matchGroup 同口径。
+func titlesSimilar(a, b string) bool {
+	na, nb := aggregate.NormalizeTitle(a), aggregate.NormalizeTitle(b)
+	if na == "" || nb == "" {
+		return false
+	}
+	short, long := na, nb
+	if len([]rune(short)) > len([]rune(long)) {
+		short, long = long, short
+	}
+	return len([]rune(short)) >= 6 && strings.Contains(long, short)
 }

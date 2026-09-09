@@ -77,6 +77,32 @@ var migrations = []migration{
 			return nil
 		},
 	},
+	{
+		// 修复组 PR 驱动（spec docs/pr-driven-fixgroups.md）：fix_groups 加来源与 PR 信息列。
+		// source: commit=老扫描组（默认存量） pr=目标仓 PR 驱动组。
+		ID: "0005_fixgroup_pr_source",
+		Up: func(ctx context.Context, d *sql.DB) error {
+			stmts := []string{
+				`ALTER TABLE fix_groups ADD COLUMN source TEXT NOT NULL DEFAULT 'commit' CHECK (source IN ('commit','pr'))`,
+				`ALTER TABLE fix_groups ADD COLUMN pr_url TEXT`,
+				`ALTER TABLE fix_groups ADD COLUMN pr_number INTEGER`,
+				`ALTER TABLE fix_groups ADD COLUMN pr_base_branch TEXT`,
+				`ALTER TABLE fix_groups ADD COLUMN pr_commit_count INTEGER NOT NULL DEFAULT 0`,
+			}
+			for _, st := range stmts {
+				if _, err := d.ExecContext(ctx, st); err != nil {
+					// 幂等：已存在该列则忽略
+					if strings.Contains(err.Error(), "duplicate column name") {
+						continue
+					}
+					return err
+				}
+			}
+			// PR 组按 (library_id, pr_url) 去重（部分唯一索引，软删/空值不占位）
+			_, err := d.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS uq_fix_groups_pr ON fix_groups(library_id, pr_url) WHERE deleted_at IS NULL AND pr_url IS NOT NULL`)
+			return err
+		},
+	},
 }
 
 // runMigrations 按 schema_migrations 台账幂等重放未应用的迁移；迁移前对当前库做 VACUUM INTO 快照。

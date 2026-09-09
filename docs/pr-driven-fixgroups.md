@@ -155,7 +155,7 @@ CREATE UNIQUE INDEX uq_fix_groups_pr ON fix_groups(library_id, pr_url)
 
 | 里程碑 | 内容 | 验收 |
 |---|---|---|
-| M1 数据与建组 | 迁移 0005 + prsync 建组/并组/去重 + 状态联动 + `commit_scan` 开关 | 本地种子库：白名单 PR 自动成组，merged 联动修复完成 |
+| M1 数据与建组（✅ 2026-09-09 完成） | 迁移 0005 + prsync 建组/并组/去重 + 状态联动 + `commit_scan` 开关 | 真实数据实测：白名单 PR 自动生成 32 个 PR 组，merged 组自动「修复完成」，sha 去重/标题并组生效 |
 | M2 预审升级 | 族上下文 prompt + 新输出契约 + 建议落预选 | 预审输出含 family_id，人工确认页可一键采纳 |
 | M3 前端 | 来源列/筛选、PR 组详情（commit 清单代理）、族卡片关联组行 | Playwright 走查 |
 | M4 灰度 | 生产开 `commit_scan=false` + 单库试点一周 | 无上游噪声组新增；存量组确认流程不受影响 |
@@ -166,3 +166,8 @@ CREATE UNIQUE INDEX uq_fix_groups_pr ON fix_groups(library_id, pr_url)
 - **并组误判**：标题相似阈值沿用现状（保守），误判可人工拆组（既有能力）；
 - **开发不提 PR**：该修复对平台不可见——已与用户确认为可接受取舍（流程要求先建 PR）；
 - **files patch 超大**：单文件 patch 可能远超 diffKB，截断后预审只能看到部分 diff——复用现有截断策略，预审理由中注明截断。
+
+## 8. 实测备注（M1，2026-09-09）
+
+- 白名单作者的 docs/release 类 PR（如 README 更新）也会成组，属预期内噪声，人工确认时删除组即可；后续可在建组前加标题前缀黑名单（复用 `exclude_prefixes` 口径）再收敛。
+- 迁移教训：新增「列 + 引用该列的索引」时，索引只能放迁移里建（老库启动时 schema.sql 先于迁移执行，列不存在会炸）；schema.sql 只建表列。

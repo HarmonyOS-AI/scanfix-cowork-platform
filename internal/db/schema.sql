@@ -175,6 +175,11 @@ CREATE TABLE IF NOT EXISTS fix_groups (
   library_id         TEXT NOT NULL REFERENCES libraries(id),
   title              TEXT NOT NULL,
   status             TEXT CHECK (status IN ('待确认','修复中','修复完成')),
+  source             TEXT NOT NULL DEFAULT 'commit' CHECK (source IN ('commit','pr')), -- commit=扫 B 仓 pr=目标仓 PR 驱动
+  pr_url             TEXT,
+  pr_number          INTEGER,
+  pr_base_branch     TEXT,
+  pr_commit_count    INTEGER NOT NULL DEFAULT 0,
   dev_confirmed_by   TEXT,
   dev_confirmed_at   INTEGER,
   ai_precheck_status TEXT CHECK (ai_precheck_status IS NULL OR ai_precheck_status IN ('pending','done','failed')),
@@ -184,6 +189,8 @@ CREATE TABLE IF NOT EXISTS fix_groups (
   updated_at         INTEGER NOT NULL DEFAULT (strftime('%s','now')),
   deleted_at         INTEGER
 );
+-- 注：uq_fix_groups_pr 唯一索引不在此建（老库启动时 schema 先于迁移执行，列还不存在会炸）；
+-- 由迁移 0005 在建列后创建（IF NOT EXISTS，新库同样覆盖到）。
 
 -- 修复 commit（批次分支上产物基线之后的新提交，排除 VOD-SCAN chore）
 CREATE TABLE IF NOT EXISTS fix_commits (

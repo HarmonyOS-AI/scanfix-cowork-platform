@@ -56,6 +56,12 @@ type FixGroup struct {
 	Authors          []string    `json:"authors"`      // 组内 commit 作者（去重，供列表页作者筛选）
 	Commits          []FixCommit `json:"commits,omitempty"`
 	Links            []FixLink   `json:"links,omitempty"` // 组级关联
+	// PR 驱动组信息（source='pr'；spec docs/pr-driven-fixgroups.md）
+	Source        string `json:"source"` // commit=扫 B 仓（存量） pr=目标仓 PR 驱动
+	PRURL         string `json:"pr_url"`
+	PRNumber      int    `json:"pr_number"`
+	PRBaseBranch  string `json:"pr_base_branch"` // 目标分支（并组后为代表值，完整列表经 upstream_prs 反查）
+	PRCommitCount int    `json:"pr_commit_count"`
 }
 
 var validTargetTypes = map[string]bool{
@@ -112,7 +118,9 @@ func (s *Store) ListFixGroups(ctx context.Context, libraryID, status string) ([]
 		         FROM fix_commits c JOIN scan_batches b ON b.id=c.batch_id
 		         WHERE c.fix_group_id=g.id AND c.deleted_at IS NULL),''),
 		       COALESCE((SELECT GROUP_CONCAT(DISTINCT c.author_name)
-		         FROM fix_commits c WHERE c.fix_group_id=g.id AND c.deleted_at IS NULL),'')
+		         FROM fix_commits c WHERE c.fix_group_id=g.id AND c.deleted_at IS NULL),''),
+		       COALESCE(g.source,'commit'),COALESCE(g.pr_url,''),COALESCE(g.pr_number,0),
+		       COALESCE(g.pr_base_branch,''),COALESCE(g.pr_commit_count,0)
 		FROM fix_groups g LEFT JOIN libraries lib ON lib.id=g.library_id
 		WHERE `+cond+` ORDER BY g.created_at DESC`, args...)
 	if err != nil {
@@ -125,7 +133,8 @@ func (s *Store) ListFixGroups(ctx context.Context, libraryID, status string) ([]
 		var labels, authors string
 		if err := rows.Scan(&g.ID, &g.LibraryID, &g.LibraryName, &g.Title, &g.Status,
 			&g.DevConfirmedBy, &g.DevConfirmedAt, &g.AIPrecheckStatus, &g.AIPrecheckResult,
-			&g.CreatedAt, &g.CommitCount, &labels, &authors); err != nil {
+			&g.CreatedAt, &g.CommitCount, &labels, &authors,
+			&g.Source, &g.PRURL, &g.PRNumber, &g.PRBaseBranch, &g.PRCommitCount); err != nil {
 			return nil, err
 		}
 		g.BatchLabels = splitNonEmpty(labels)
@@ -476,4 +485,92 @@ func (s *Store) RemoveGroupLink(ctx context.Context, groupID, targetType, target
 	}
 	n, _ := res.RowsAffected()
 	return n > 0, nil
+}
+
+// ---------- PR 驱动组（spec docs/pr-driven-fixgroups.md，D1/D3/状态联动） ----------
+
+// FindGroupByPRURL 按 (library_id, pr_url) 找未删除组 id（部分唯一索引保证最多一条；无则返回 ""）。
+func (s *Store) FindGroupByPRURL(ctx context.Context, libraryID, prURL string) (string, error) {
+	var id string
+	err := s.DB.QueryRowContext(ctx, `
+		SELECT id FROM fix_groups WHERE library_id=? AND pr_url=? AND deleted_at IS NULL`,
+		libraryID, prURL).Scan(&id)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return id, err
+}
+
+// FindGroupByCommitSHAs 过渡期 sha 去重：PR commit 命中存量扫描组（source='commit'）则返回组 id。
+// commit_scan 关闭后新修复不再入 B 仓扫描组，长期去重靠 pr_url 唯一索引（spec D3）。
+func (s *Store) FindGroupByCommitSHAs(ctx context.Context, libraryID string, shas []string) (string, error) {
+	if len(shas) == 0 {
+		return "", nil
+	}
+	ph := ""
+	args := []any{libraryID}
+	for i, sha := range shas {
+		if i > 0 {
+			ph += ","
+		}
+		ph += "?"
+		args = append(args, sha)
+	}
+	var gid string
+	err := s.DB.QueryRowContext(ctx, `
+		SELECT c.fix_group_id FROM fix_commits c
+		JOIN fix_groups g ON g.id=c.fix_group_id AND g.deleted_at IS NULL
+		WHERE g.library_id=? AND c.deleted_at IS NULL AND c.sha IN (`+ph+`)
+		ORDER BY c.committed_at DESC LIMIT 1`, args...).Scan(&gid)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return gid, err
+}
+
+// CreatePRGroup 新建 PR 驱动组（初始待确认）。返回组 id。
+func (s *Store) CreatePRGroup(ctx context.Context, libraryID, title, prURL string, prNumber int, baseBranch string, commitCount int) (string, error) {
+	id := newID()
+	_, err := s.DB.ExecContext(ctx, `
+		INSERT INTO fix_groups(id,library_id,title,status,source,pr_url,pr_number,pr_base_branch,pr_commit_count)
+		VALUES(?,?,?,'待确认','pr',?,?,?,?)`,
+		id, libraryID, title, nz(prURL), nzi(prNumber), nz(baseBranch), commitCount)
+	if err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+// AttachPRToGroup 把 PR 并入既有组：更新组代表 PR 信息（最新 PR 优先），并回写 upstream_prs.fix_group_id。
+// UpsertPRAuto 只在组为空时写组 id，换组/并组必须显式回写（spec 核验修正 2）。
+func (s *Store) AttachPRToGroup(ctx context.Context, groupID, prURL string, prNumber int, baseBranch string, commitCount int) error {
+	if _, err := s.DB.ExecContext(ctx, `
+		UPDATE fix_groups SET pr_url=?,pr_number=?,pr_base_branch=?,pr_commit_count=?
+		WHERE id=? AND deleted_at IS NULL`,
+		nz(prURL), nzi(prNumber), nz(baseBranch), commitCount, groupID); err != nil {
+		return err
+	}
+	return s.SetPRGroupID(ctx, groupID, prURL)
+}
+
+// SetPRGroupID 显式回写 PR 所属组（按 pr_url 定位，全库内唯一）。
+func (s *Store) SetPRGroupID(ctx context.Context, groupID, prURL string) error {
+	_, err := s.DB.ExecContext(ctx, `
+		UPDATE upstream_prs SET fix_group_id=? WHERE pr_url=? AND deleted_at IS NULL`, groupID, prURL)
+	return err
+}
+
+// SetGroupStatusFromPR PR 状态联动组状态（spec 4.8）：已合入→修复完成（既成事实，未确认也推进）；
+// 已关闭（未合入）→ 修复完成回退修复中；评审中不动。条目 links 仍以人工确认为准。
+func (s *Store) SetGroupStatusFromPR(ctx context.Context, groupID, prStatus string) error {
+	var err error
+	switch prStatus {
+	case "已合入":
+		_, err = s.DB.ExecContext(ctx, `
+			UPDATE fix_groups SET status='修复完成' WHERE id=? AND deleted_at IS NULL AND status<>'修复完成'`, groupID)
+	case "已关闭":
+		_, err = s.DB.ExecContext(ctx, `
+			UPDATE fix_groups SET status='修复中' WHERE id=? AND deleted_at IS NULL AND status='修复完成'`, groupID)
+	}
+	return err
 }

@@ -43,6 +43,8 @@ type Sync struct {
 	PRSinceDays           int    `json:"pr_since_days"`           // >0 时只收「最近 N 天创建的」+ 全部 open 的 PR；0=按库登记时间过滤
 	AllBranches           *bool  `json:"all_branches"`            // 全分支增量收集（fix_* 等修复分支/版本基分支直推的修复也入池），默认 true
 	CommitAuthorWhitelist string `json:"commit_author_whitelist"` // 修复 commit 作者白名单（author name 或 email，逗号分隔；空=不过滤）。非白名单作者的 commit 不入池且同步时清理存量
+	CommitScan            *bool  `json:"commit_scan"`             // 老 B 仓 commit 扫描建组总开关，默认 false（PR 驱动后关闭，spec D4）
+	PRGrouping            *bool  `json:"pr_grouping"`             // PR 驱动建组（默认开；关=只收 PR 不建组，纯观察）
 }
 
 // PrecheckBackend 一个预审后端（CLI 调用方式；按序降级或轮换分路由）。
@@ -75,6 +77,16 @@ func (c *Config) ResolvedBackends() []PrecheckBackend {
 // SyncAllBranches 是否启用全分支增量收集（默认 true，显式 false 关闭）。
 func (c *Config) SyncAllBranches() bool {
 	return c.Sync.AllBranches == nil || *c.Sync.AllBranches
+}
+
+// SyncCommitScan 老 B 仓 commit 扫描建组（默认关，PR 驱动替代；spec docs/pr-driven-fixgroups.md D4）。
+func (c *Config) SyncCommitScan() bool {
+	return c.Sync.CommitScan != nil && *c.Sync.CommitScan
+}
+
+// SyncPRGrouping PR 驱动建组（默认开；关=只收 PR 不建组）。
+func (c *Config) SyncPRGrouping() bool {
+	return c.Sync.PRGrouping == nil || *c.Sync.PRGrouping
 }
 
 // ResolvedStrategy 预审调度策略（默认 fallback）。
