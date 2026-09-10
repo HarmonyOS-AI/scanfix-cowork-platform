@@ -518,6 +518,7 @@ type FindingFilter struct {
 	LibraryID   string
 	BatchID     string   // 导出按批次限定用
 	LibType     string   // 库类型（rn/flutter/sdk）
+	Tags        []string // 库标签（逗号分隔列的 LIKE 任一命中）
 	Family      string   // 问题族归属：none=未挂族 any=已挂族 cross=跨版本共性族
 	Framework   string
 	Derived     []string // 综合状态（派生值，查询后内存过滤）
@@ -578,6 +579,17 @@ func findingCond(f FindingFilter) (string, []any) {
 	if f.LibType != "" {
 		cond += ` AND l.project_type=?`
 		args = append(args, f.LibType)
+	}
+	if len(f.Tags) > 0 {
+		sub := ""
+		for i, t := range f.Tags {
+			if i > 0 {
+				sub += " OR "
+			}
+			sub += `(',' || COALESCE(l.tags,'') || ',') LIKE ?`
+			args = append(args, "%,"+t+",%")
+		}
+		cond += ` AND (` + sub + `)`
 	}
 	switch f.Family {
 	case "none":

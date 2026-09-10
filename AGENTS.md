@@ -117,6 +117,8 @@ issue_families（问题族：cross_versions 由族内批次自动计算）+ upst
 
 **2026-09-09 体验修复 P0 + 灰盒 JSON 解析 P1**：导航 sticky 吸顶；列表整行可点回退为仅编号/标题蓝色链接（约定：蓝色 link=详情入口）；问题详情加归属行（库名跳批次 + 库类型 + 来源线 tag + 版本·分支，`GetIssue` 联表带出）。灰盒解析器改 **JSON 优先**（`.ohos-scan/graybox-cases.json`，classes[]→cases[]，raw 存单条 JSON 快照含 trigger/expected/failure）**md 表格兜底**（老库不变）；真实产物实测 fluttertpc_image_preview 解析出 42 条。flutter/sdk 四库（image_preview/pdf_viewer/pull_to_refresh/aki）产物结构与 RN 同构可零改动接入（待 B 仓分支就位后注册）。
 
+**2026-09-10 库标签筛选推广**：标签筛选（多选下拉）除工作台外，已加到问题总表（后端 `tags` CSV 参数，`(,||tags||',') LIKE` 逗号边界匹配，导出跟随）、修复组、PR（客户端 libHasTag）。
+
 **2026-09-09 库标签（对齐姊妹工程）**：`libraries.tags`（迁移 0007，逗号分隔）——注册/编辑库弹窗录入，工作台+admin 库管理加「标签」列（tagsHTML pill），工作台标签多选筛选。人员别名映射见上节（S1-S4）。
 
 **遗留待办**：commit_author_whitelist 等用户提供我方 git author 清单后配生产；feature-gap（暂缓）；待确认通知提醒；图片附件+灯箱（可移植 autofix attachments）、审计清理（姊妹工程盘点 P1/P2）；PR 驱动修复组 M4（生产灰度：`commit_scan=false` 已默认，观察一周 PR 组建组质量）；`build-linux.sh` 的 SERVER 默认值仍是老 IP（推送时须 `SERVER=203.0.113.10` 显式指定）。

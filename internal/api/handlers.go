@@ -247,7 +247,7 @@ func parseFindingFilter(r *http.Request) store.FindingFilter {
 	}
 	return store.FindingFilter{
 		LibraryID: q.Get("library_id"), BatchID: q.Get("batch_id"),
-		LibType: q.Get("lib_type"), Family: q.Get("family"), Framework: q.Get("framework"),
+		LibType: q.Get("lib_type"), Tags: csv("tags"), Family: q.Get("family"), Framework: q.Get("framework"),
 		Derived: csv("derived_status"), Severity: csv("severity"), Verdict: csv("verdict"),
 		Owner: q.Get("owner"), Keyword: q.Get("q"), ConfirmedBy: q.Get("confirmed_by"),
 		From: int64(intQuery(r, "from", 0)), To: int64(intQuery(r, "to", 0)),
