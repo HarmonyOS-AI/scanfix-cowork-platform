@@ -424,8 +424,12 @@ type MemberStats struct {
 	Username        string `json:"username"`
 	FindingsDev     int    `json:"findings_dev"`     // 开发确认问题数
 	FindingsTest    int    `json:"findings_test"`    // 测试确认问题数
-	CasesDev        int    `json:"cases_dev"`        // 用例开发执行数
-	CasesTest       int    `json:"cases_test"`       // 用例测试执行数
+	DemoDev         int    `json:"demo_dev"`         // 白盒用例（demo）开发执行数
+	DemoTest        int    `json:"demo_test"`        // 白盒用例（demo）测试执行数
+	BbDev           int    `json:"bb_dev"`           // 黑盒用例开发执行数
+	BbTest          int    `json:"bb_test"`          // 黑盒用例测试执行数
+	GbDev           int    `json:"gb_dev"`           // 灰盒用例开发执行数
+	GbTest          int    `json:"gb_test"`          // 灰盒用例测试执行数
 	SuiteDev        int    `json:"suite_dev"`        // 测试集开发自验数
 	SuiteTest       int    `json:"suite_test"`       // 测试集测试验证数
 	GroupsConfirmed int    `json:"groups_confirmed"` // 修复组确认数
@@ -454,12 +458,13 @@ func (s *Store) StatsMembers(ctx context.Context, from, to int64) (map[string]*M
 		{"upstream_prs", "submitted_by", "submitted_at", func(m *MemberStats, n int) { m.PRsSubmitted = n }},
 		{"upstream_prs", "pr_author", "submitted_at", func(m *MemberStats, n int) { m.PRsAuthored = n }},
 	}
-	for _, t := range []string{"whitebox_demos", "blackbox_cases", "graybox_cases"} {
-		t := t
-		qs = append(qs,
-			q{t, "dev_by", "dev_at", func(m *MemberStats, n int) { m.CasesDev += n }},
-			q{t, "test_by", "test_at", func(m *MemberStats, n int) { m.CasesTest += n }})
-	}
+	qs = append(qs,
+		q{"whitebox_demos", "dev_by", "dev_at", func(m *MemberStats, n int) { m.DemoDev = n }},
+		q{"whitebox_demos", "test_by", "test_at", func(m *MemberStats, n int) { m.DemoTest = n }},
+		q{"blackbox_cases", "dev_by", "dev_at", func(m *MemberStats, n int) { m.BbDev = n }},
+		q{"blackbox_cases", "test_by", "test_at", func(m *MemberStats, n int) { m.BbTest = n }},
+		q{"graybox_cases", "dev_by", "dev_at", func(m *MemberStats, n int) { m.GbDev = n }},
+		q{"graybox_cases", "test_by", "test_at", func(m *MemberStats, n int) { m.GbTest = n }})
 	qs = append(qs,
 		q{"test_suite_cases", "dev_by", "dev_at", func(m *MemberStats, n int) { m.SuiteDev = n }},
 		q{"test_suite_cases", "test_by", "test_at", func(m *MemberStats, n int) { m.SuiteTest = n }})
@@ -511,8 +516,12 @@ func (s *Store) StatsMembers(ctx context.Context, from, to int64) (map[string]*M
 			t := merged[name]
 			t.FindingsDev += m.FindingsDev
 			t.FindingsTest += m.FindingsTest
-			t.CasesDev += m.CasesDev
-			t.CasesTest += m.CasesTest
+			t.DemoDev += m.DemoDev
+			t.DemoTest += m.DemoTest
+			t.BbDev += m.BbDev
+			t.BbTest += m.BbTest
+			t.GbDev += m.GbDev
+			t.GbTest += m.GbTest
 			t.SuiteDev += m.SuiteDev
 			t.SuiteTest += m.SuiteTest
 			t.GroupsConfirmed += m.GroupsConfirmed

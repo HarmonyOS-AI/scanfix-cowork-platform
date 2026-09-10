@@ -562,8 +562,7 @@ function route() {
 PG.dashFilter = PG.dashFilter || { type: '', owner: '', todo: [], q: '', branch: '', sort: '', desc: false };
 // DASH_COLUMNS 工作台库列表列定义（客户端排序用 sortVal）
 const DASH_COLUMNS = [
-  { key: 'name', label: '库', sortable: true, sortVal: (r) => r.l.name, render: (r) => `<b>${esc(r.l.name)}</b><div class="mono" style="font-size:11px">${esc(r.path)}</div>` },
-  { key: 'type', label: '类型', sortable: true, sortVal: (r) => r.l.project_type || '', render: (r) => r.l.project_type ? tag('t-pri', r.l.project_type.toUpperCase()) : '<span class="mono">—</span>' },
+  { key: 'name', label: '库', sortable: true, sortVal: (r) => r.l.name, render: (r) => `<b>${esc(r.l.name)}</b> ${r.l.project_type ? tag('t-pri', r.l.project_type.toUpperCase()) : ''}<div class="mono" style="font-size:11px">${esc(r.path)}</div>` },
   { key: 'tags', label: '标签', render: (r) => tagsHTML(r.l.tags) },
   { key: 'owners', label: '责任人', sortable: true, sortVal: (r) => r.l.dev_owner || '', render: (r) => ownerCell(r.l.dev_owner, r.l.test_owner) },
   { key: 'batches', label: '扫描批次', render: (r) => r.batchTags },
@@ -2454,16 +2453,19 @@ async function loadMemberStats() {
     const el = document.getElementById('memberStats');
     if (!el) return;
     const rows = Object.values(d)
-      .sort((a, b) => (b.findings_dev + b.findings_test + b.cases_dev + b.cases_test) - (a.findings_dev + a.findings_test + a.cases_dev + a.cases_test))
+      .sort((a, b) => (b.findings_dev + b.findings_test + b.demo_dev + b.demo_test + b.bb_dev + b.bb_test + b.gb_dev + b.gb_test)
+        - (a.findings_dev + a.findings_test + a.demo_dev + a.demo_test + a.bb_dev + a.bb_test + a.gb_dev + a.gb_test))
       .map((m) => `<tr>
         <td><b>${esc(m.username)}</b></td>
         <td>${m.findings_dev || '—'}</td><td>${m.findings_test || '—'}</td>
-        <td>${m.cases_dev || '—'}</td><td>${m.cases_test || '—'}</td>
+        <td>${m.demo_dev || '—'}</td><td>${m.demo_test || '—'}</td>
+        <td>${m.bb_dev || '—'}</td><td>${m.bb_test || '—'}</td>
+        <td>${m.gb_dev || '—'}</td><td>${m.gb_test || '—'}</td>
         <td>${m.suite_dev || '—'}</td><td>${m.suite_test || '—'}</td>
         <td>${m.groups_confirmed || '—'}</td><td>${m.prs_submitted || '—'}</td><td>${m.prs_authored || '—'}</td></tr>`).join('');
     el.innerHTML = `<table>
-      <tr><th>成员</th><th>确认问题(开)</th><th>确认问题(测)</th><th>执行用例(开)</th><th>执行用例(测)</th><th>自验测试集</th><th>验证测试集</th><th>确认修复组</th><th>录入 PR</th><th>PR 作者</th></tr>
-      ${rows || emptyRow(10)}
+      <tr><th>成员</th><th>白盒问题(开)</th><th>白盒问题(测)</th><th>白盒用例(开)</th><th>白盒用例(测)</th><th>黑盒用例(开)</th><th>黑盒用例(测)</th><th>灰盒用例(开)</th><th>灰盒用例(测)</th><th>自验测试集</th><th>验证测试集</th><th>确认修复组</th><th>录入 PR</th><th>PR 作者</th></tr>
+      ${rows || emptyRow(14)}
     </table>`;
   } catch {}
 }
