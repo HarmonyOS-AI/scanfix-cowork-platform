@@ -57,6 +57,7 @@ type Library struct {
 	PrivateRepoURL  string `json:"private_repo_url"`
 	UpstreamRepoURL string `json:"upstream_repo_url"`
 	ProjectType     string `json:"project_type"`
+	Tags            string `json:"tags"` // 库标签（逗号分隔）
 	DevOwner        string `json:"dev_owner"`
 	TestOwner       string `json:"test_owner"`
 	CreatedBy       string `json:"created_by"`
@@ -70,6 +71,7 @@ type LibraryInput struct {
 	PrivateRepoURL  *string `json:"private_repo_url"`
 	UpstreamRepoURL *string `json:"upstream_repo_url"`
 	ProjectType     *string `json:"project_type"`
+	Tags            *string `json:"tags"` // 逗号分隔；空串=清空
 	DevOwner        *string `json:"dev_owner"`
 	TestOwner       *string `json:"test_owner"`
 }
@@ -77,7 +79,7 @@ type LibraryInput struct {
 func (s *Store) ListLibraries(ctx context.Context) ([]Library, error) {
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT l.id,l.name,l.private_repo_url,l.upstream_repo_url,COALESCE(l.project_type,''),
-		       COALESCE(l.dev_owner,''),COALESCE(l.test_owner,''),COALESCE(l.created_by,''),
+		       COALESCE(l.tags,''),COALESCE(l.dev_owner,''),COALESCE(l.test_owner,''),COALESCE(l.created_by,''),
 		       l.created_at,l.updated_at,
 		       (SELECT COUNT(*) FROM scan_batches b WHERE b.library_id=l.id AND b.deleted_at IS NULL)
 		FROM libraries l WHERE l.deleted_at IS NULL ORDER BY l.created_at DESC`)
@@ -89,7 +91,7 @@ func (s *Store) ListLibraries(ctx context.Context) ([]Library, error) {
 	for rows.Next() {
 		var l Library
 		if err := rows.Scan(&l.ID, &l.Name, &l.PrivateRepoURL, &l.UpstreamRepoURL, &l.ProjectType,
-			&l.DevOwner, &l.TestOwner, &l.CreatedBy, &l.CreatedAt, &l.UpdatedAt, &l.BatchCount); err != nil {
+			&l.Tags, &l.DevOwner, &l.TestOwner, &l.CreatedBy, &l.CreatedAt, &l.UpdatedAt, &l.BatchCount); err != nil {
 			return nil, err
 		}
 		out = append(out, l)
@@ -101,11 +103,11 @@ func (s *Store) GetLibrary(ctx context.Context, id string) (*Library, error) {
 	var l Library
 	err := s.DB.QueryRowContext(ctx, `
 		SELECT l.id,l.name,l.private_repo_url,l.upstream_repo_url,COALESCE(l.project_type,''),
-		       COALESCE(l.dev_owner,''),COALESCE(l.test_owner,''),COALESCE(l.created_by,''),
+		       COALESCE(l.tags,''),COALESCE(l.dev_owner,''),COALESCE(l.test_owner,''),COALESCE(l.created_by,''),
 		       l.created_at,l.updated_at,0
 		FROM libraries l WHERE l.id=? AND l.deleted_at IS NULL`, id).
 		Scan(&l.ID, &l.Name, &l.PrivateRepoURL, &l.UpstreamRepoURL, &l.ProjectType,
-			&l.DevOwner, &l.TestOwner, &l.CreatedBy, &l.CreatedAt, &l.UpdatedAt, &l.BatchCount)
+			&l.Tags, &l.DevOwner, &l.TestOwner, &l.CreatedBy, &l.CreatedAt, &l.UpdatedAt, &l.BatchCount)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -131,10 +133,10 @@ func (s *Store) CreateLibrary(ctx context.Context, in LibraryInput, createdBy st
 	}
 	id := newID()
 	if _, err := s.DB.ExecContext(ctx, `
-		INSERT INTO libraries(id,name,private_repo_url,upstream_repo_url,project_type,dev_owner,test_owner,created_by)
-		VALUES(?,?,?,?,?,?,?,?)`,
+		INSERT INTO libraries(id,name,private_repo_url,upstream_repo_url,project_type,tags,dev_owner,test_owner,created_by)
+		VALUES(?,?,?,?,?,?,?,?,?)`,
 		id, *in.Name, *in.PrivateRepoURL, *in.UpstreamRepoURL,
-		nz(deref(in.ProjectType)), nz(deref(in.DevOwner)), nz(deref(in.TestOwner)), nz(createdBy)); err != nil {
+		nz(deref(in.ProjectType)), nz(deref(in.Tags)), nz(deref(in.DevOwner)), nz(deref(in.TestOwner)), nz(createdBy)); err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
 			return nil, fmt.Errorf("已存在同 private_repo_url 的库")
 		}
@@ -169,9 +171,12 @@ func (s *Store) UpdateLibrary(ctx context.Context, id string, in LibraryInput) (
 	if in.TestOwner != nil {
 		cur.TestOwner = *in.TestOwner
 	}
+	if in.Tags != nil {
+		cur.Tags = *in.Tags
+	}
 	if _, err := s.DB.ExecContext(ctx, `
-		UPDATE libraries SET name=?,private_repo_url=?,upstream_repo_url=?,project_type=?,dev_owner=?,test_owner=? WHERE id=?`,
-		cur.Name, cur.PrivateRepoURL, cur.UpstreamRepoURL, nz(cur.ProjectType), nz(cur.DevOwner), nz(cur.TestOwner), id); err != nil {
+		UPDATE libraries SET name=?,private_repo_url=?,upstream_repo_url=?,project_type=?,tags=?,dev_owner=?,test_owner=? WHERE id=?`,
+		cur.Name, cur.PrivateRepoURL, cur.UpstreamRepoURL, nz(cur.ProjectType), nz(cur.Tags), nz(cur.DevOwner), nz(cur.TestOwner), id); err != nil {
 		return nil, err
 	}
 	return s.GetLibrary(ctx, id)

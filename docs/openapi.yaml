@@ -65,6 +65,7 @@ paths:
                 private_repo_url: { type: string }
                 upstream_repo_url: { type: string }
                 project_type: { type: string, enum: [flutter, rn, sdk] }
+                tags: { type: string, description: 库标签（逗号分隔，迁移 0007 起） }
                 dev_owner: { type: string }
                 test_owner: { type: string }
       responses:

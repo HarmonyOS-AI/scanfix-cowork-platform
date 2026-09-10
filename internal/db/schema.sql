@@ -9,6 +9,7 @@ CREATE TABLE IF NOT EXISTS libraries (
   private_repo_url  TEXT NOT NULL,           -- 备份仓 B（example-scan 组织私仓）
   upstream_repo_url TEXT NOT NULL,           -- 原始仓 A
   project_type      TEXT CHECK (project_type IN ('flutter','rn','sdk')),
+  tags              TEXT,                   -- 库标签（逗号分隔，pill 展示/筛选）
   dev_owner         TEXT,
   test_owner        TEXT,
   created_by        TEXT,

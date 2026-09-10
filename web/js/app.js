@@ -231,6 +231,12 @@ function aliasName(name) {
   return hit ? `${hit}（${name}）` : name;
 }
 
+// tagsHTML：库标签（逗号分隔 → pill 组）
+function tagsHTML(tags) {
+  const arr = (tags || '').split(',').map((t) => t.trim()).filter(Boolean);
+  return arr.length ? arr.map((t) => `<span class="tag t-pri">${esc(t)}</span>`).join(' ') : '<span class="mono">—</span>';
+}
+
 // confirmSub：确认格下方小字（确认人 · 时间）
 function confirmSub(by, at) {
   return by ? `<div class="mono" style="font-size:11px;color:var(--sub)">${esc(by)}${at ? ' · ' + fmtTime(at) : ''}</div>` : '';
@@ -534,6 +540,7 @@ PG.dashFilter = PG.dashFilter || { type: '', owner: '', todo: [], q: '', branch:
 const DASH_COLUMNS = [
   { key: 'name', label: '库', sortable: true, sortVal: (r) => r.l.name, render: (r) => `<b>${esc(r.l.name)}</b><div class="mono" style="font-size:11px">${esc(r.path)}</div>` },
   { key: 'type', label: '类型', sortable: true, sortVal: (r) => r.l.project_type || '', render: (r) => r.l.project_type ? tag('t-pri', r.l.project_type.toUpperCase()) : '<span class="mono">—</span>' },
+  { key: 'tags', label: '标签', render: (r) => tagsHTML(r.l.tags) },
   { key: 'owners', label: '责任人', sortable: true, sortVal: (r) => r.l.dev_owner || '', render: (r) => ownerCell(r.l.dev_owner, r.l.test_owner) },
   { key: 'batches', label: '扫描批次', render: (r) => r.batchTags },
   { key: 'findings', label: '白盒问题确认', sortable: true, sortVal: (r) => r.pct, render: (r) => `<div class="progress"><i style="width:${r.pct}%"></i></div><span class="mono">${r.done}/${r.total}</span>` },
@@ -612,6 +619,7 @@ async function pageDash() {
     const pend = me.role === 'test' ? stats.findings - stats.findings_test_done : stats.findings - stats.findings_dev_done;
     const df = PG.dashFilter;
     if (!Array.isArray(df.todo)) df.todo = df.todo ? [df.todo] : []; // 兼容旧的单值状态
+    if (!Array.isArray(df.tags)) df.tags = [];
     const rows = libs
       .filter((l) => {
         if (df.type && l.project_type !== df.type) return false;
@@ -619,6 +627,7 @@ async function pageDash() {
           const o = df.owner.toLowerCase();
           if (!((l.dev_owner || '').toLowerCase().includes(o) || (l.test_owner || '').toLowerCase().includes(o))) return false;
         }
+        if (df.tags.length && !df.tags.some((t) => (l.tags || '').split(',').map((x) => x.trim()).includes(t))) return false;
         if (df.todo.includes('有待确认修复组') && !(exMap[l.id]?.prog?.pending_groups > 0)) return false;
         if (df.todo.includes('有待确认问题')) {
           const p = exMap[l.id]?.prog || {};
@@ -661,6 +670,7 @@ async function pageDash() {
       <div class="filter-bar">
         ${fItem('库类型', `<select id="d_type" style="width:auto"><option value="">全部</option>${['rn', 'flutter', 'sdk'].map((t) => `<option value="${t}" ${df.type === t ? 'selected' : ''}>${t.toUpperCase()}</option>`).join('')}</select>`)}
         ${fItem('负责人', `<input type="text" id="d_owner" placeholder="开发/测试" style="width:120px" value="${esc(df.owner || '')}">`)}
+        ${fItem('标签', msHTML('d_tags', [...new Set(libs.flatMap((l) => (l.tags || '').split(',').map((t) => t.trim()).filter(Boolean)))], df.tags || []))}
         ${fItem('待办', msHTML('d_todo', ['有待确认问题', '有待确认修复组'], df.todo))}
         ${fItem('批次分支', `<input type="text" id="d_branch" placeholder="如 0.72" style="width:110px" value="${esc(df.branch || '')}">`)}
         ${fItem('关键字', `<input type="text" id="d_q" placeholder="库名/地址/负责人" style="width:170px" value="${esc(df.q || '')}">`)}
@@ -689,7 +699,7 @@ async function pageDash() {
     const apply = () => {
       df.type = document.getElementById('d_type').value;
       df.owner = document.getElementById('d_owner').value.trim();
-      df.todo = msValue(null, 'd_todo');
+      df.todo = msValue(null, 'd_todo'); df.tags = msValue(null, 'd_tags');
       df.branch = document.getElementById('d_branch').value.trim();
       df.q = document.getElementById('d_q').value.trim();
       pageDash();
@@ -701,7 +711,7 @@ async function pageDash() {
       document.getElementById('assignTestBtn').onclick = () => openAssignOwner('test');
       document.getElementById('batchDelLibs').onclick = batchDelLibs;
     }
-    document.getElementById('dClear').onclick = () => { PG.dashFilter = { type: '', owner: '', todo: [], q: '', branch: '', sort: df.sort, desc: df.desc }; pageDash(); };
+    document.getElementById('dClear').onclick = () => { PG.dashFilter = { type: '', owner: '', todo: [], tags: [], q: '', branch: '', sort: df.sort, desc: df.desc }; pageDash(); };
     ['d_owner', 'd_branch', 'd_q'].forEach((id) => {
       document.getElementById(id).onkeydown = (e) => { if (e.key === 'Enter') apply(); };
     });
@@ -718,6 +728,7 @@ function openAddLib() {
       <div class="f-row"><label>原仓地址（A，gitcode.com/EXAMPLE-RN/...）</label><input type="text" id="al_upstream"></div>
       <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px">
         <div class="f-row"><label>类型</label><select id="al_type"><option value="rn">RN</option><option value="flutter">Flutter</option><option value="sdk">原生 SDK</option></select></div>
+        <div class="f-row"><label>标签（逗号分隔，如 高优,第三批）</label><input type="text" id="al_tags"></div>
         <div class="f-row"><label>开发负责人</label><input type="text" id="al_dev" placeholder="dev1"></div>
         <div class="f-row"><label>测试负责人</label><input type="text" id="al_test" placeholder="test1"></div>
       </div>
@@ -729,7 +740,7 @@ async function submitAddLib() {
   try {
     await apiPost('/api/libraries', {
       name: v('al_name'), private_repo_url: v('al_private'), upstream_repo_url: v('al_upstream'),
-      project_type: v('al_type'), dev_owner: v('al_dev'), test_owner: v('al_test'),
+      project_type: v('al_type'), tags: v('al_tags'), dev_owner: v('al_dev'), test_owner: v('al_test'),
     });
     closeModal();
     route(); // 刷新当前页
@@ -2502,6 +2513,7 @@ LISTCOLS.admin_sync = { label: 'admin · 同步状态', columns: SYNC_COLUMNS.fi
 const ADMLIB_COLUMNS = [
   { key: 'name', label: '库', sortable: true, sortVal: (l) => l.name, render: (l) => `<b>${esc(l.name)}</b><div class="mono" style="font-size:11px">${esc((l.private_repo_url || '').replace(/^https?:\/\//, ''))}</div>` },
   { key: 'type', label: '类型', sortable: true, sortVal: (l) => l.project_type || '', render: (l) => l.project_type ? tag('t-pri', l.project_type.toUpperCase()) : '—' },
+  { key: 'tags', label: '标签', render: (l) => tagsHTML(l.tags) },
   { key: 'owners', label: '负责人', sortable: true, sortVal: (l) => l.dev_owner || '', render: (l) => ownerCell(l.dev_owner, l.test_owner) },
   { key: 'batch_count', label: '批次', sortable: true, sortVal: (l) => l.batch_count || 0, cls: 'mono', render: (l) => String(l.batch_count) },
   { key: '_act', label: '', always: true, cls: 'mono', render: (l) => `
@@ -2615,6 +2627,7 @@ async function openEditLib(id) {
       <div class="f-row"><label>目标仓地址</label><input type="text" id="el_upstream" value="${esc(l.upstream_repo_url)}"></div>
       <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px">
         <div class="f-row"><label>类型</label><select id="el_type">${['rn','flutter','sdk'].map((t) => `<option value="${t}" ${t === l.project_type ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
+        <div class="f-row"><label>标签（逗号分隔）</label><input type="text" id="el_tags" value="${esc(l.tags || '')}"></div>
         <div class="f-row"><label>开发负责人</label><input type="text" id="el_dev" value="${esc(l.dev_owner || '')}"></div>
         <div class="f-row"><label>测试负责人</label><input type="text" id="el_test" value="${esc(l.test_owner || '')}"></div>
       </div>
@@ -2627,7 +2640,7 @@ async function submitEditLib(id) {
   try {
     await apiPut(`/api/libraries/${id}`, {
       name: v('el_name'), private_repo_url: v('el_private'), upstream_repo_url: v('el_upstream'),
-      project_type: document.getElementById('el_type').value, dev_owner: v('el_dev'), test_owner: v('el_test'),
+      project_type: document.getElementById('el_type').value, tags: v('el_tags'), dev_owner: v('el_dev'), test_owner: v('el_test'),
     });
     closeModal(); pageAdmin();
   } catch (err) { alert(err.message); }
