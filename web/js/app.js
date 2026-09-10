@@ -567,7 +567,9 @@ const DASH_COLUMNS = [
   { key: 'owners', label: '责任人', sortable: true, sortVal: (r) => r.l.dev_owner || '', render: (r) => ownerCell(r.l.dev_owner, r.l.test_owner) },
   { key: 'batches', label: '扫描批次', render: (r) => r.batchTags },
   { key: 'findings', label: '白盒问题确认', sortable: true, sortVal: (r) => r.pct, render: (r) => `<div class="progress"><i style="width:${r.pct}%"></i></div><span class="mono">${r.done}/${r.total}</span>` },
-  { key: 'cases', label: '用例通过(开/测)', sortable: true, sortVal: (r) => r.p.case_total || 0, render: (r) => `<span class="mono">${r.p.case_dev_pass || 0}/${r.p.case_total || 0} · ${r.p.case_test_pass || 0}/${r.p.case_total || 0}</span>` },
+  { key: 'demo', label: '白盒用例(开/测)', sortable: true, sortVal: (r) => r.p.demo_total || 0, render: (r) => `<span class="mono">${r.p.demo_dev_pass || 0}/${r.p.demo_total || 0} · ${r.p.demo_test_pass || 0}/${r.p.demo_total || 0}</span>` },
+  { key: 'bb', label: '黑盒用例(开/测)', sortable: true, sortVal: (r) => r.p.bb_total || 0, render: (r) => `<span class="mono">${r.p.bb_dev_pass || 0}/${r.p.bb_total || 0} · ${r.p.bb_test_pass || 0}/${r.p.bb_total || 0}</span>` },
+  { key: 'gb', label: '灰盒用例(开/测)', sortable: true, sortVal: (r) => r.p.gb_total || 0, render: (r) => `<span class="mono">${r.p.gb_dev_pass || 0}/${r.p.gb_total || 0} · ${r.p.gb_test_pass || 0}/${r.p.gb_total || 0}</span>` },
   { key: 'groups', label: '修复组', sortable: true, sortVal: (r) => r.p.pending_groups || 0, render: (r) => r.p.pending_groups ? tag('t-warn', `${r.p.pending_groups} 待确认`) : '<span class="mono">无待确认</span>' },
   { key: 'pr', label: 'PR', render: (r) => prStatusTag(r.p.latest_pr_status) },
   { key: '_act', label: '', always: true, render: (r) => r.enterBtn },
@@ -1723,6 +1725,14 @@ async function pageFixGroup(id) {
             <div class="k">commit 数</div><div class="mono">${g.pr_commit_count}</div>
           </div>
         </div></div>` : ''}
+      ${isPRGroup && PG.fgPrs.length ? `<div class="card">
+        <div class="card-h"><b>组内 PR（按目标分支）</b><span class="mono">${PG.fgPrs.length} 个</span></div>
+        <div class="card-b">
+          ${PG.fgPrs.map((p) => `
+            <div class="commit"><div class="msg">${safeUrl(p.pr_url) ? `<a href="${esc(p.pr_url)}" target="_blank" rel="noopener noreferrer">${esc(p.pr_title || p.pr_url)}</a>` : esc(p.pr_title || p.pr_url)}</div>
+            <div class="meta"><span>目标分支 <b>${esc(p.target_branch || '—')}</b></span>${prStatusTag(p.status)}<span>作者 ${esc(aliasName(p.pr_author))}</span><span class="mono">${fmtTime(p.submitted_at)}</span></div></div>`).join('')}
+        </div>
+      </div>` : ''}
       <div class="card">
         <div class="card-h"><b>${isPRGroup ? 'PR commit 清单' : '组内 commit（跨分支自动聚合）'}</b><span class="mono">${g.library_name}</span></div>
         <div class="card-b">
@@ -1731,7 +1741,7 @@ async function pageFixGroup(id) {
               <div class="commit"><div class="msg">${esc(c.message)}</div>
               <div class="meta"><a class="mono" href="${esc(c.html_url)}" target="_blank" rel="noopener noreferrer">${esc((c.sha || '').slice(0, 8))}</a><span>${esc(c.author)} · ${esc((c.date || '').slice(0, 16).replace('T', ' '))}</span></div></div>`).join('') : '<div class="empty">PR commits 拉取失败或为空（点上方 PR 链接查看）</div>'))
             : (commitCards || '<div class="empty">组内暂无 commit（空组不可确认、不可预审；可由同步重聚或人工并入清理）</div>')}
-          ${PG.fgPrs.length ? `<div class="subttl">关联 PR</div>` + PG.fgPrs.map((p) => `
+          ${!isPRGroup && PG.fgPrs.length ? `<div class="subttl">关联 PR</div>` + PG.fgPrs.map((p) => `
             <div class="commit"><div class="msg">${safeUrl(p.pr_url) ? `<a href="${esc(p.pr_url)}" target="_blank" rel="noopener noreferrer">${esc(p.pr_title || p.pr_url)}</a>` : esc(p.pr_title || p.pr_url)}</div>
             <div class="meta"><span>目标分支 <b>${esc(p.target_branch || '—')}</b></span>${prStatusTag(p.status)}<span>原库测试 ${upstreamResultTag(p.upstream_test_result)}</span></div></div>`).join('') : ''}
           ${isPRGroup ? '<div style="font-size:12px;color:var(--sub)">本组由目标仓 PR 驱动生成；同标题跨分支 PR 自动并组。关联确认为组级。</div>'

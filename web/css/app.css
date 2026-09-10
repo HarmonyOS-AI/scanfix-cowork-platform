@@ -24,7 +24,8 @@ button,select,input,textarea{font-family:inherit}
 .avatar{width:30px;height:30px;border-radius:50%;background:var(--pri-bg);color:var(--pri);display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:600}
 .content{padding:20px 24px;flex:1}
 .card{background:var(--card);border:1px solid var(--line);border-radius:10px;margin-bottom:16px}
-.card-h{padding:14px 18px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:10px}
+.card-h{padding:14px 18px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.card-h b{min-width:0;overflow-wrap:break-word}
 .card-h b{font-size:15px}
 .card-b{padding:16px 18px}
 table{width:100%;border-collapse:collapse;font-size:13px}

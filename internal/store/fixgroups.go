@@ -118,7 +118,9 @@ func (s *Store) ListFixGroups(ctx context.Context, libraryID, status string) ([]
 		         FROM fix_commits c JOIN scan_batches b ON b.id=c.batch_id
 		         WHERE c.fix_group_id=g.id AND c.deleted_at IS NULL),''),
 		       COALESCE((SELECT GROUP_CONCAT(DISTINCT c.author_name)
-		         FROM fix_commits c WHERE c.fix_group_id=g.id AND c.deleted_at IS NULL),''),
+		         FROM fix_commits c WHERE c.fix_group_id=g.id AND c.deleted_at IS NULL),
+		         (SELECT GROUP_CONCAT(DISTINCT p.pr_author)
+		         FROM upstream_prs p WHERE p.fix_group_id=g.id AND p.deleted_at IS NULL), ''),
 		       COALESCE(g.source,'commit'),COALESCE(g.pr_url,''),COALESCE(g.pr_number,0),
 		       COALESCE(g.pr_base_branch,''),COALESCE(g.pr_commit_count,0)
 		FROM fix_groups g LEFT JOIN libraries lib ON lib.id=g.library_id

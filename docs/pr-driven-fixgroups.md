@@ -45,7 +45,7 @@
 
 | # | 决策 | 说明 |
 |---|---|---|
-| D1 | 1 PR 优先 1 组；同作者+标题相似的跨目标分支 PR 自动并组 | 对应跨版本（0.72/0.77/0.82/master）同修复多 PR 场景；复用 `aggregate.NormalizeTitle` |
+| D1 | 1 PR 优先 1 组；同作者+标题相似的跨目标分支 PR 自动并组（2026-09-10 起相似度用 `aggregate.TitleSimilar` 编辑距离≥0.7，跨版本后缀可并） | 对应跨版本（0.72/0.77/0.82/master）同修复多 PR 场景；复用 `aggregate.NormalizeTitle` |
 | D2 | PR commits 明细不入 `fix_commits` 表 | 该表 `batch_id NOT NULL` 绑扫描批次，PR commit 无批次归属；组上存 `pr_commit_count`，详情页 commit 清单由后端代理实时拉 GitCode（带 5 min 缓存） |
 | D3 | sha 去重（**仅过渡期**）：PR 的 commit sha 命中存量扫描组 → 不新建组，PR 直接挂该组 | sha 依赖 B 仓 mirror 覆盖度，`commit_scan` 关闭后新修复不再进 B，长期靠 pr_url 唯一索引去重 |
 | D4 | 老 B 仓 commit 扫描加总开关 `sync.commit_scan`（默认 false） | 存量组保留；关闭后修复池不再增量 |

@@ -462,15 +462,8 @@ func resolvePRGroup(ctx context.Context, st *store.Store, lib store.Library, gro
 	return gid, true, st.SetGroupStatusFromPR(ctx, gid, status)
 }
 
-// titlesSimilar 标题归一化互相包含（≥6 字），与 matchGroup 同口径。
+// titlesSimilar 标题相似（复用 aggregate.TitleSimilar：归一化去括号/标点 + 互相包含 + 编辑距离≥0.7；
+// 跨版本后缀如（RN 0.72）/（RN 0.82）编辑距离极小可并入）。与 matchGroup 的保守包含口径相比更能并跨分支 PR。
 func titlesSimilar(a, b string) bool {
-	na, nb := aggregate.NormalizeTitle(a), aggregate.NormalizeTitle(b)
-	if na == "" || nb == "" {
-		return false
-	}
-	short, long := na, nb
-	if len([]rune(short)) > len([]rune(long)) {
-		short, long = long, short
-	}
-	return len([]rune(short)) >= 6 && strings.Contains(long, short)
+	return aggregate.TitleSimilar(a, b, 0.7)
 }

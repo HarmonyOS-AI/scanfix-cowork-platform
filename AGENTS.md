@@ -129,6 +129,8 @@ issue_families（问题族：cross_versions 由族内批次自动计算）+ upst
 
 **2026-09-10 统计按人产出拆四类条目**：`StatsMembers` 的用例执行数从「三表合并的 cases_dev/test」拆为白盒用例 demo（demo_dev/test）+ 黑盒（bb_dev/test）+ 灰盒（gb_dev/test），统计页表头四线分列（白盒问题/白盒用例/黑盒用例/灰盒用例 各开/测两列）+ 排序口径同步。
 
+**2026-09-10 修复组/工作台/族卡片补强**：① PR 组作者列从关联 PR 聚合（`ListFixGroups` 作者子查询 fix_commits → upstream_prs 兜底）+ aliasName 映射显示；② prsync 并组从「归一化包含」升级为 `aggregate.TitleSimilar`（编辑距离≥0.7，跨版本后缀（RN 0.72）/（0.82）也能并上——此前互相包含规则并不了）；③ PR 组详情加「组内 PR（按目标分支）」卡（分支/状态/作者映射/链接），commit 组仍显旧「关联 PR」块；④ 工作台用例列拆四类（白盒问题确认 + 白盒用例/黑盒/灰盒 各开/测，`LibraryProgress`/`AllLibraryProgress` 加 demo/bb/gb 分表计数字段，Case* 合计保留兼容）；⑤ 族卡片标题截断修复（`.card-h` flex-wrap + b min-width:0）。
+
 **遗留待办**：commit_author_whitelist 等用户提供我方 git author 清单后配生产；feature-gap（暂缓）；待确认通知提醒；图片附件+灯箱（可移植 autofix attachments）、审计清理（姊妹工程盘点 P1/P2）；PR 驱动修复组 M4（生产灰度：`commit_scan=false` 已默认，观察一周 PR 组建组质量）；`build-linux.sh` 的 SERVER 默认值仍是老 IP（推送时须 `SERVER=203.0.113.10` 显式指定）。
 
 **前端约定（2026-09-09 定）**：

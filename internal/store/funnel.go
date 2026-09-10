@@ -248,9 +248,19 @@ func (s *Store) StatsFunnel(ctx context.Context) (*FunnelStats, error) {
 type LibraryProgress struct {
 	FindingsTotal     int      `json:"findings_total"`
 	FindingsConfirmed int      `json:"findings_confirmed"` // 任一方已确认
-	CaseTotal         int      `json:"case_total"`
+	CaseTotal         int      `json:"case_total"`         // 三类用例合计（兼容旧前端）
 	CaseDevPass       int      `json:"case_dev_pass"`
 	CaseTestPass      int      `json:"case_test_pass"`
+	// 四类条目分列（工作台）
+	DemoTotal int `json:"demo_total"`
+	DemoDev   int `json:"demo_dev_pass"`
+	DemoTest  int `json:"demo_test_pass"`
+	BbTotal   int `json:"bb_total"`
+	BbDev     int `json:"bb_dev_pass"`
+	BbTest    int `json:"bb_test_pass"`
+	GbTotal   int `json:"gb_total"`
+	GbDev     int `json:"gb_dev_pass"`
+	GbTest    int `json:"gb_test_pass"`
 	PendingGroups     int      `json:"pending_groups"`
 	LatestPRStatus    string   `json:"latest_pr_status"`
 	BatchLabels       []string `json:"batch_labels"`
@@ -269,17 +279,25 @@ func (s *Store) LibraryProgress(ctx context.Context, libraryID string) (*Library
 	if err := q(`SELECT COUNT(*) FROM whitebox_findings WHERE deleted_at IS NULL AND (dev_confirmed_at IS NOT NULL OR test_confirmed_at IS NOT NULL) AND batch_id IN (`+inBatches+`)`, &p.FindingsConfirmed); err != nil {
 		return nil, err
 	}
-	for _, t := range []string{"whitebox_demos", "blackbox_cases", "graybox_cases"} {
+	for _, tt := range []struct {
+		table string
+		set   func(total, dev, test int)
+	}{
+		{"whitebox_demos", func(t, d, e int) { p.DemoTotal, p.DemoDev, p.DemoTest = t, d, e }},
+		{"blackbox_cases", func(t, d, e int) { p.BbTotal, p.BbDev, p.BbTest = t, d, e }},
+		{"graybox_cases", func(t, d, e int) { p.GbTotal, p.GbDev, p.GbTest = t, d, e }},
+	} {
 		var total, dev, test int
-		if err := q(`SELECT COUNT(*) FROM `+t+` WHERE deleted_at IS NULL AND batch_id IN (`+inBatches+`)`, &total); err != nil {
+		if err := q(`SELECT COUNT(*) FROM `+tt.table+` WHERE deleted_at IS NULL AND batch_id IN (`+inBatches+`)`, &total); err != nil {
 			return nil, err
 		}
-		if err := q(`SELECT COUNT(*) FROM `+t+` WHERE deleted_at IS NULL AND dev_result='通过' AND batch_id IN (`+inBatches+`)`, &dev); err != nil {
+		if err := q(`SELECT COUNT(*) FROM `+tt.table+` WHERE deleted_at IS NULL AND dev_result='通过' AND batch_id IN (`+inBatches+`)`, &dev); err != nil {
 			return nil, err
 		}
-		if err := q(`SELECT COUNT(*) FROM `+t+` WHERE deleted_at IS NULL AND test_result='通过' AND batch_id IN (`+inBatches+`)`, &test); err != nil {
+		if err := q(`SELECT COUNT(*) FROM `+tt.table+` WHERE deleted_at IS NULL AND test_result='通过' AND batch_id IN (`+inBatches+`)`, &test); err != nil {
 			return nil, err
 		}
+		tt.set(total, dev, test)
 		p.CaseTotal += total
 		p.CaseDevPass += dev
 		p.CaseTestPass += test
@@ -356,25 +374,37 @@ func (s *Store) AllLibraryProgress(ctx context.Context) (map[string]*LibraryProg
 		GROUP BY b.library_id`, func(id string, n int) { out[id].FindingsConfirmed = n }); err != nil {
 		return nil, err
 	}
-	// 用例三表：总数 / 开发通过 / 测试通过
-	for _, t := range []string{"whitebox_demos", "blackbox_cases", "graybox_cases"} {
-		if err := q(`SELECT b.library_id, COUNT(*) FROM `+t+` x
-			JOIN scan_batches b ON b.id=x.batch_id AND b.deleted_at IS NULL
-			WHERE x.deleted_at IS NULL GROUP BY b.library_id`,
-			func(id string, n int) { out[id].CaseTotal += n }); err != nil {
-			return nil, err
-		}
-		if err := q(`SELECT b.library_id, COUNT(*) FROM `+t+` x
-			JOIN scan_batches b ON b.id=x.batch_id AND b.deleted_at IS NULL
-			WHERE x.deleted_at IS NULL AND x.dev_result='通过' GROUP BY b.library_id`,
-			func(id string, n int) { out[id].CaseDevPass += n }); err != nil {
-			return nil, err
-		}
-		if err := q(`SELECT b.library_id, COUNT(*) FROM `+t+` x
-			JOIN scan_batches b ON b.id=x.batch_id AND b.deleted_at IS NULL
-			WHERE x.deleted_at IS NULL AND x.test_result='通过' GROUP BY b.library_id`,
-			func(id string, n int) { out[id].CaseTestPass += n }); err != nil {
-			return nil, err
+	// 用例三表：总数 / 开发通过 / 测试通过（按表分派到四类条目字段 + 合计）
+	for _, tt := range []struct {
+		table string
+		set   func(p *LibraryProgress, kind string, n int)
+	}{
+		{"whitebox_demos", func(p *LibraryProgress, k string, n int) {
+			if k == "total" { p.DemoTotal = n } else if k == "dev" { p.DemoDev = n } else { p.DemoTest = n }
+		}},
+		{"blackbox_cases", func(p *LibraryProgress, k string, n int) {
+			if k == "total" { p.BbTotal = n } else if k == "dev" { p.BbDev = n } else { p.BbTest = n }
+		}},
+		{"graybox_cases", func(p *LibraryProgress, k string, n int) {
+			if k == "total" { p.GbTotal = n } else if k == "dev" { p.GbDev = n } else { p.GbTest = n }
+		}},
+	} {
+		for _, qq := range []struct{ cond, kind string }{
+			{"", "total"}, {" AND x.dev_result='通过'", "dev"}, {" AND x.test_result='通过'", "test"},
+		} {
+			if err := q(`SELECT b.library_id, COUNT(*) FROM `+tt.table+` x
+				JOIN scan_batches b ON b.id=x.batch_id AND b.deleted_at IS NULL
+				WHERE x.deleted_at IS NULL`+qq.cond+` GROUP BY b.library_id`,
+				func(id string, n int) {
+					tt.set(out[id], qq.kind, n)
+					switch qq.kind {
+					case "total": out[id].CaseTotal += n
+					case "dev": out[id].CaseDevPass += n
+					default: out[id].CaseTestPass += n
+					}
+				}); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if err := q(`SELECT library_id, COUNT(*) FROM fix_groups WHERE deleted_at IS NULL AND status='待确认' GROUP BY library_id`,
