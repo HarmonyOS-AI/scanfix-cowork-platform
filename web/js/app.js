@@ -228,12 +228,24 @@ async function delAlias(id, name) {
 // loadAliases：登录后/映射变更后刷新缓存
 async function loadAliases() {
   try { PG.aliases = await api('/api/user-aliases'); } catch { PG.aliases = []; }
+  try { PG.problemTypes = await api('/api/meta/problem-types'); } catch { PG.problemTypes = null; }
   PG.aliasByLogin = {}; PG.aliasByGit = {};
   (PG.aliases || []).forEach((a) => {
     if (a.gitcode_login) PG.aliasByLogin[a.gitcode_login.toLowerCase()] = a.platform_username;
     if (a.git_author) PG.aliasByGit[a.git_author.toLowerCase()] = a.platform_username;
   });
 }
+// ptypeOptions 问题类型枚举（admin 可配，app_settings；未配置读默认）。cur 不在枚举内时并入（存量值不丢）
+function ptypeOptions(cur) {
+  const types = (PG.problemTypes && PG.problemTypes.length ? PG.problemTypes : ['崩溃', '功能异常', '性能', '兼容性']);
+  const all = cur && !types.includes(cur) ? [...types, cur] : types;
+  return ['不指定', ...all];
+}
+// ptypeSelectHTML 问题类型下拉（确认面板共用）
+function ptypeSelectHTML(id, cur) {
+  return `<select id="${id}">${ptypeOptions(cur).map((o) => `<option value="${o === '不指定' ? '' : o}" ${o === cur || (!cur && o === '不指定') ? 'selected' : ''}>${o}</option>`).join('')}</select>`;
+}
+
 // aliasName：login/git author → 「平台名（原名）」；未映射原样返回
 function aliasName(name) {
   if (!name) return '—';
@@ -772,6 +784,34 @@ async function submitAddLib() {
   } catch (err) { alert(err.message); }
 }
 
+// ---------- 问题类型枚举管理（admin；PG.ptypesEdit 编辑态暂存） ----------
+function addPtype() {
+  openModal(`
+    <div class="modal-h"><b>新增问题类型</b><div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
+    <div class="modal-b"><div class="f-row"><label>类型名（如 安全、文档）</label><input type="text" id="pt_name"></div></div>
+    <div class="modal-f"><button class="btn" onclick="closeModal()">取消</button>
+      <button class="btn btn-pri" onclick="submitAddPtype()">添加</button></div>`);
+}
+async function submitAddPtype() {
+  const v = document.getElementById('pt_name').value.trim();
+  if (!v) return alert('类型名不能为空');
+  if ((PG.problemTypes || []).includes(v)) return alert('已存在');
+  PG.problemTypes = [...(PG.problemTypes || []), v];
+  closeModal(); await savePtypes(true);
+}
+async function delPtype(i) {
+  if (!confirm(`删除类型「${PG.problemTypes[i]}」？存量已填该值的问题仍照常显示。`)) return;
+  PG.problemTypes.splice(i, 1);
+  await savePtypes(true);
+}
+async function savePtypes(reload) {
+  try {
+    await apiPut('/api/admin/problem-types', { types: PG.problemTypes });
+    await loadAliases(); // 顺带刷新 PG.problemTypes
+    if (reload) pageAdmin();
+  } catch (err) { alert(err.message); }
+}
+
 // ==================== 2. 批次详情 #/batch/{id} ====================
 async function pageBatch(batchId) {
   const _s = PG._seq;
@@ -1283,18 +1323,16 @@ function issueConfirmPanel(x) {
           ${kvRow(isDev ? '说明' : '备注', esc(note))}
         </div>`;
     }
-    // 内联编辑（预填当前值；类型兼容英文产物值）
-    const tmap = { crash: '崩溃', malfunction: '功能异常', case_found: '用例发现' };
+    // 内联编辑（预填当前值；类型兼容英文产物值；「用例发现」是系统来源标记不可选——来源看标题行的来源线 tag）
+    const tmap = { crash: '崩溃', malfunction: '功能异常' };
     const curType = tmap[x.dev_problem_type] || x.dev_problem_type || '';
-    const opts = ['不指定', '崩溃', '功能异常', '性能', '兼容性', '用例发现']
-      .map((o) => `<option value="${o === '不指定' ? '' : o}" ${o === curType || (!curType && o === '不指定') ? 'selected' : ''}>${o}</option>`).join('');
     const sevs = ['', 'L0', 'L1', 'L2']
       .map((o) => `<option value="${o}" ${o === (x.dev_severity || '') ? 'selected' : ''}>${o || '不指定'}</option>`).join('');
     return `<div class="subttl">${title} ${done ? verdictTag(verdict) : tag('t-warn', '待确认')}
         ${by ? `<span class="mono" style="font-weight:400"> ${esc(by)} · ${fmtTime(at)}</span>` : ''}</div>
       <div class="f-row"><label>判定</label>
         <select id="ic_${role}_verdict">${['是问题', '非问题', '待确认'].map((o) => `<option ${o === (verdict || '待确认') ? 'selected' : ''}>${o}</option>`).join('')}</select></div>
-      ${isDev ? `<div class="f-row"><label>问题类型</label><select id="ic_dev_ptype">${opts}</select></div>
+      ${isDev ? `<div class="f-row"><label>问题类型</label>${ptypeSelectHTML('ic_dev_ptype', curType)}</div>
       <div class="f-row"><label>问题等级</label><select id="ic_dev_sev">${sevs}</select></div>
       <div class="f-row"><label>根因分析</label><textarea id="ic_dev_cause" placeholder="问题根因（可选）">${esc(x.dev_root_cause || '')}</textarea></div>
       <div class="f-row"><label>相关资料</label><textarea id="ic_dev_links" placeholder="链接/资料，每行一条（可选）">${esc(x.dev_ref_links || '')}</textarea></div>` : ''}
@@ -1481,14 +1519,24 @@ function caseConfirmPanel(c, typ) {
       return `<div class="subttl">${title} ${done ? resultTag(result) : tag('t-warn', '待测试')}</div>
         <div class="kv">
           ${kvRow('操作人', by ? `${esc(by)} · ${fmtTime(at)}` : '')}
+          ${isDev ? kvRow('问题类型', esc(c.dev_ptype)) + kvRow('问题等级', esc(c.dev_severity))
+            + kvRow('根因分析', esc(c.dev_root_cause)) + kvRow('相关资料', refLinksHTML(c.dev_ref_links)) : ''}
           ${kvRow('说明', esc(note))}
         </div>`;
     }
+    const tmap = { crash: '崩溃', malfunction: '功能异常', case_found: '用例发现' };
+    const curType = tmap[c.dev_ptype] || c.dev_ptype || '';
+    const sevOpts = ['', 'L0', 'L1', 'L2']
+      .map((o) => `<option value="${o}" ${o === (c.dev_severity || '') ? 'selected' : ''}>${o || '不指定'}</option>`).join('');
     return `<div class="subttl">${title} ${done ? resultTag(result) : tag('t-warn', '待测试')}
         ${by ? `<span class="mono" style="font-weight:400"> ${esc(by)} · ${fmtTime(at)}</span>` : ''}</div>
       <div class="f-row"><label>执行结果</label>
         <select id="cc_${role}_result">${['通过', '不通过', '待测试'].map((o) => `<option ${o === (result || '待测试') ? 'selected' : ''}>${o}</option>`).join('')}</select></div>
-      <div class="f-row"><label>说明 / 现象备注</label><textarea id="cc_${role}_note">${esc(note || '')}</textarea></div>
+      ${isDev ? `<div class="f-row"><label>问题类型</label>${ptypeSelectHTML('cc_dev_ptype', curType)}</div>
+      <div class="f-row"><label>问题等级</label><select id="cc_dev_sev">${sevOpts}</select></div>
+      <div class="f-row"><label>根因分析</label><textarea id="cc_dev_cause" placeholder="问题根因（可选）">${esc(c.dev_root_cause || '')}</textarea></div>
+      <div class="f-row"><label>相关资料</label><textarea id="cc_dev_links" placeholder="链接/资料，每行一条（可选）">${esc(c.dev_ref_links || '')}</textarea></div>` : ''}
+      <div class="f-row"><label>${isDev ? '说明' : '备注'}</label><textarea id="cc_${role}_note">${esc(note || '')}</textarea></div>
       <button class="btn btn-pri btn-sm" onclick="caseConfirmSave('${typ}','${role}')">${done ? '修改结果' : '保存结果'}</button>`;
   };
   return `<div class="card"><div class="card-h"><b>执行确认</b></div><div class="card-b">
@@ -1501,10 +1549,17 @@ function caseConfirmPanel(c, typ) {
 async function caseConfirmSave(typ, role) {
   const c = PG.caseDetail;
   try {
-    await apiPut(`/api/cases/${typ}/${c.id}/${role}-confirm`, {
+    const body = {
       result: document.getElementById(`cc_${role}_result`).value,
       note: document.getElementById(`cc_${role}_note`).value,
-    });
+    };
+    if (role === 'dev') {
+      body.ptype = document.getElementById('cc_dev_ptype').value;
+      body.severity = document.getElementById('cc_dev_sev').value;
+      body.root_cause = document.getElementById('cc_dev_cause').value.trim();
+      body.ref_links = document.getElementById('cc_dev_links').value.trim();
+    }
+    await apiPut(`/api/cases/${typ}/${c.id}/${role}-confirm`, body);
     pageCase(typ, c.id); // 重载（滚动位置保持）
   } catch (err) { alert(err.message); }
 }
@@ -1598,7 +1653,8 @@ async function pageFixGroups() {
     renderIntoS(_s, `
       <div class="hint" style="display:flex;align-items:center">修复组两个来源：<b>PR 驱动</b>（目标仓白名单 PR 自动建组，同标题跨分支自动并组，merged 自动修复完成）；<b>扫描聚合</b>（存量，私仓 commit 同作者 + 72h 窗口 + 标题/文件相似）。组级一次确认，组内继承关联。
         <div class="spacer"></div>
-        ${canDev() && groups.some((g) => g.ai_precheck_status === 'failed' || !g.ai_precheck_status) ? '<button class="btn btn-sm" onclick="retryAllPrecheck()">重试全部失败/未预审</button>' : ''}</div>
+        ${canDev() && groups.some((g) => g.ai_precheck_status === 'failed' || !g.ai_precheck_status) ? '<button class="btn btn-sm" onclick="retryAllPrecheck()">重试全部失败/未预审</button>' : ''}
+        ${isAdmin() ? '<button class="btn btn-sm" onclick="regroupPRs()">重排 PR 组</button>' : ''}</div>
       <div class="filter-bar">
         ${fItem('库', `<input type="hidden" id="fg_lib">${pickHTML('fgLib', libs.map((l) => ({ id: l.id, name: l.name })), ff.library_id, '全部', (id) => { document.getElementById('fg_lib').value = id; })}`)}
         ${fItem('库类型', `<select id="fg_type" style="width:auto">${libTypeOpts(ff.lib_type || '')}</select>`)}
@@ -1642,6 +1698,16 @@ async function pageFixGroups() {
       document.getElementById(id).onkeydown = (e) => { if (e.key === 'Enter') apply(); };
     });
   } catch (err) { pageError(err); }
+}
+
+// regroupPRs 存量 PR 组按新相似度重排（admin）
+async function regroupPRs() {
+  if (!confirm('按标题相似度（含编辑距离）重排全部 PR 组？\n相似的组会并入先创建的组，链接与 PR 随迁、去重，人工确认保留在目标组，被并的组软删。')) return;
+  try {
+    const r = await apiPost('/api/admin/regroup-prs');
+    alert(`重排完成：合并 ${r.merged} 个组`);
+    pageFixGroups();
+  } catch (err) { alert(err.message); }
 }
 
 // ==================== 7. 修复组详情 #/fixgroup/{id} ====================
@@ -2652,6 +2718,19 @@ async function pageAdmin() {
             <div class="f-row"><label>批次日期（人工标注）</label><input type="text" id="nb_date" placeholder="0829"></div>
           </div>
           <button class="btn btn-pri" onclick="submitAddBatch()">登记并首次同步</button>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-h"><b>问题类型枚举</b><span class="mono" style="font-weight:400">确认面板的「问题类型」下拉选项（全站生效）</span><div class="spacer"></div>
+          <button class="btn btn-sm" onclick="addPtype()">+ 加类型</button></div>
+        <div class="card-b">
+          <div id="ptypeList">${(PG.problemTypes || []).map((t, i) => `<div style="display:flex;gap:8px;align-items:center;padding:4px 0">
+            <span class="tag t-pri">${esc(t)}</span><div class="spacer"></div>
+            <button class="btn btn-sm" onclick="delPtype(${i})" ${(PG.problemTypes || []).length <= 1 ? 'disabled' : ''}>删除</button></div>`).join('')}</div>
+          <div style="display:flex;gap:8px;margin-top:10px">
+            <button class="btn btn-pri btn-sm" onclick="savePtypes()">保存</button>
+            <span class="mono" style="align-self:center">删除不影响存量已填值的展示</span>
+          </div>
         </div>
       </div>
       <div class="card">

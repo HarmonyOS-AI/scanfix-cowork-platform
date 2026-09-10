@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -462,8 +463,19 @@ func resolvePRGroup(ctx context.Context, st *store.Store, lib store.Library, gro
 	return gid, true, st.SetGroupStatusFromPR(ctx, gid, status)
 }
 
-// titlesSimilar 标题相似（复用 aggregate.TitleSimilar：归一化去括号/标点 + 互相包含 + 编辑距离≥0.7；
-// 跨版本后缀如（RN 0.72）/（RN 0.82）编辑距离极小可并入）。与 matchGroup 的保守包含口径相比更能并跨分支 PR。
+// titlesSimilar 标题相似（复用 aggregate.TitleSimilar：归一化去括号/标点 + 互相包含 + 编辑距离≥0.7）。
+// 跨版本 PR 变体（…（RN 0.72）/…72分支…/…master）先剥版本注记再宽松比一次（≥0.6）。
 func titlesSimilar(a, b string) bool {
-	return aggregate.TitleSimilar(a, b, 0.7)
+	if aggregate.TitleSimilar(a, b, 0.7) {
+		return true
+	}
+	return aggregate.TitleSimilar(stripVersionNote(a), stripVersionNote(b), 0.6)
+}
+
+// versionNoteRe PR 标题里的版本注记（0.72/master/72分支/v042 等）
+var versionNoteRe = regexp.MustCompile(`(?i)0\.\d{2}|master|v?\d{2,3}分支`)
+
+// stripVersionNote 剥掉版本注记（跨版本同修复 PR 并组用）
+func stripVersionNote(s string) string {
+	return versionNoteRe.ReplaceAllString(s, "")
 }

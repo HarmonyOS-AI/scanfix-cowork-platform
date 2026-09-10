@@ -21,7 +21,6 @@ type MetaFilters struct {
 func (s *Store) MetaFilters(ctx context.Context) (*MetaFilters, error) {
 	m := &MetaFilters{
 		ProblemTypes:     []string{"crash", "malfunction", "case_found"},
-		DevProblemTypes:  []string{"崩溃", "功能异常", "性能", "兼容性"},
 		Severities:       []string{"L0", "L1", "L2"},
 		Verdicts:         []string{"是问题", "非问题", "待确认"},
 		CaseResults:      []string{"通过", "不通过", "待测试"},
@@ -30,6 +29,11 @@ func (s *Store) MetaFilters(ctx context.Context) (*MetaFilters, error) {
 		PRStatuses:       []string{"评审中", "已合入", "被拒", "已关闭"},
 		UpstreamResults:  []string{"通过", "不通过", "待定", "无结果"},
 	}
+	pt, err := s.GetProblemTypes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	m.DevProblemTypes = pt
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT DISTINCT framework_version FROM scan_batches
 		WHERE deleted_at IS NULL AND framework_version IS NOT NULL AND framework_version<>'' ORDER BY framework_version`)

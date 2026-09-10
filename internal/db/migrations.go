@@ -147,6 +147,36 @@ var migrations = []migration{
 			return nil
 		},
 	},
+	{
+		// 三类用例表补开发确认字段（对齐白盒问题确认面板：类型/等级/根因分析/相关资料）。
+		ID: "0008_case_dev_fields",
+		Up: func(ctx context.Context, d *sql.DB) error {
+			for _, tbl := range []string{"whitebox_demos", "blackbox_cases", "graybox_cases"} {
+				for _, col := range []string{"dev_ptype", "dev_severity", "dev_root_cause", "dev_ref_links"} {
+					if _, err := d.ExecContext(ctx, `ALTER TABLE `+tbl+` ADD COLUMN `+col+` TEXT`); err != nil {
+						// 幂等：已存在该列则忽略
+						if strings.Contains(err.Error(), "duplicate column name") {
+							continue
+						}
+						return err
+					}
+				}
+			}
+			return nil
+		},
+	},
+	{
+		// 平台级键值设置表（问题类型枚举等 admin 在线配置）。
+		ID: "0009_app_settings",
+		Up: func(ctx context.Context, d *sql.DB) error {
+			_, err := d.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS app_settings (
+				key        TEXT PRIMARY KEY,
+				value      TEXT,
+				updated_at INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+			)`)
+			return err
+		},
+	},
 }
 
 // runMigrations 按 schema_migrations 台账幂等重放未应用的迁移；迁移前对当前库做 VACUUM INTO 快照。

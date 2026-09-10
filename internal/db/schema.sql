@@ -104,6 +104,10 @@ CREATE TABLE IF NOT EXISTS whitebox_demos (
   derived_finding_id TEXT REFERENCES whitebox_findings(id),
   dev_result     TEXT CHECK (dev_result IS NULL OR dev_result IN ('通过','不通过','待测试')),
   dev_note       TEXT,
+  dev_ptype           TEXT,                -- 开发确认：问题类型（对齐白盒问题确认字段）
+  dev_severity        TEXT,                -- 开发确认：问题等级
+  dev_root_cause      TEXT,                -- 开发确认：根因分析
+  dev_ref_links       TEXT,                -- 开发确认：相关资料
   dev_by         TEXT,
   dev_at         INTEGER,
   test_result    TEXT CHECK (test_result IS NULL OR test_result IN ('通过','不通过','待测试')),
@@ -134,6 +138,10 @@ CREATE TABLE IF NOT EXISTS blackbox_cases (
   derived_finding_id  TEXT REFERENCES whitebox_findings(id),  -- 转出的新问题（case_found）
   dev_result          TEXT CHECK (dev_result IS NULL OR dev_result IN ('通过','不通过','待测试')),
   dev_note            TEXT,
+  dev_ptype           TEXT,                -- 开发确认：问题类型（对齐白盒问题确认字段）
+  dev_severity        TEXT,                -- 开发确认：问题等级
+  dev_root_cause      TEXT,                -- 开发确认：根因分析
+  dev_ref_links       TEXT,                -- 开发确认：相关资料
   dev_by              TEXT,
   dev_at              INTEGER,
   test_result         TEXT CHECK (test_result IS NULL OR test_result IN ('通过','不通过','待测试')),
@@ -158,6 +166,10 @@ CREATE TABLE IF NOT EXISTS graybox_cases (
   derived_finding_id TEXT REFERENCES whitebox_findings(id),
   dev_result  TEXT CHECK (dev_result IS NULL OR dev_result IN ('通过','不通过','待测试')),
   dev_note    TEXT,
+  dev_ptype           TEXT,                -- 开发确认：问题类型（对齐白盒问题确认字段）
+  dev_severity        TEXT,                -- 开发确认：问题等级
+  dev_root_cause      TEXT,                -- 开发确认：根因分析
+  dev_ref_links       TEXT,                -- 开发确认：相关资料
   dev_by      TEXT,
   dev_at      INTEGER,
   test_result TEXT CHECK (test_result IS NULL OR test_result IN ('通过','不通过','待测试')),
@@ -353,3 +365,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_alias_git ON user_aliases(git_author) WHERE
 CREATE TRIGGER IF NOT EXISTS trg_user_aliases_updated AFTER UPDATE ON user_aliases
   FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
   BEGIN UPDATE user_aliases SET updated_at = strftime('%s','now') WHERE id = NEW.id; END;
+
+-- 平台级键值设置（admin 在线可配的枚举等；key 主键）
+CREATE TABLE IF NOT EXISTS app_settings (
+  key        TEXT PRIMARY KEY,
+  value      TEXT,
+  updated_at INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+);

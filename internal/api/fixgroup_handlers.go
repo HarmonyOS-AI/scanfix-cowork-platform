@@ -3,9 +3,11 @@ package api
 
 import (
 	"net/http"
+	"sort"
 	"sync"
 	"time"
 
+	"scanfix/internal/aggregate"
 	"scanfix/internal/auth"
 	"scanfix/internal/prsync"
 	"scanfix/internal/store"
@@ -318,4 +320,50 @@ func (s *Server) groupPRCommits(w http.ResponseWriter, r *http.Request) {
 	prcCache[g.PRURL] = prCommitsCacheEntry{items: items, at: time.Now()}
 	prcCacheMu.Unlock()
 	writeJSON(w, 200, items)
+}
+
+// regroupPRs POST /api/admin/regroup-prs（admin）：存量 PR 组按 TitleSimilar 重排并组
+//（链接/PR 随迁目标组并去重，人工确认保留在目标组；源组软删）。
+func (s *Server) regroupPRs(w http.ResponseWriter, r *http.Request) {
+	groups, err := s.st.ListFixGroups(r.Context(), "", "")
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	byLib := map[string][]store.FixGroup{}
+	for _, g := range groups {
+		if g.Source != "pr" {
+			continue
+		}
+		byLib[g.LibraryID] = append(byLib[g.LibraryID], g)
+	}
+	merged := 0
+	for _, gs := range byLib {
+		// 按创建时间升序：先创建的组为并组目标（人工确认/预审结果多在老组上）
+		sort.Slice(gs, func(i, j int) bool { return gs[i].CreatedAt < gs[j].CreatedAt })
+		kept := []store.FixGroup{}
+		for _, g := range gs {
+			target := ""
+			for _, k := range kept {
+				if aggregate.TitleSimilar(g.Title, k.Title, 0.7) {
+					target = k.ID
+					break
+				}
+			}
+			if target != "" {
+				ok, err := s.st.MergeGroupInto(r.Context(), target, g.ID)
+				if err != nil {
+					writeErr(w, 500, err.Error())
+					return
+				}
+				if ok {
+					merged++
+				}
+			} else {
+				kept = append(kept, g)
+			}
+		}
+	}
+	s.st.Audit(r.Context(), auth.FromContext(r.Context()).Username, "regroup_prs", "fix_group", "", map[string]int{"merged": merged})
+	writeJSON(w, 200, map[string]int{"merged": merged})
 }

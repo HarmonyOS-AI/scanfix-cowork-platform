@@ -576,3 +576,62 @@ func (s *Store) SetGroupStatusFromPR(ctx context.Context, groupID, prStatus stri
 	}
 	return err
 }
+
+// MergeGroupInto 把 source 组并入 target 组（PR 组重排用）：
+// 组级 links 随迁（按 target_type+target_id 去重，保留先到的）；upstream_prs 改挂 target；
+// 代表 PR 信息刷新为 target 最新；source 组软删。人工确认/AI 预审结果保留在 target 上。
+// 返回是否成功（target/source 不存在或跨库返回 false）。
+func (s *Store) MergeGroupInto(ctx context.Context, targetID, sourceID string) (bool, error) {
+	var tLib, sLib string
+	err := s.DB.QueryRowContext(ctx, `SELECT library_id FROM fix_groups WHERE id=? AND deleted_at IS NULL`, targetID).Scan(&tLib)
+	if err != nil {
+		return false, err
+	}
+	err = s.DB.QueryRowContext(ctx, `SELECT library_id FROM fix_groups WHERE id=? AND deleted_at IS NULL`, sourceID).Scan(&sLib)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if tLib != sLib {
+		return false, fmt.Errorf("跨库不允许并组")
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	// links 随迁
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE fix_links SET owner_id=? WHERE owner_type='group' AND owner_id=?`, targetID, sourceID); err != nil {
+		return false, err
+	}
+	// 去重（同 target 只留最早一条）
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM fix_links WHERE owner_type='group' AND owner_id=? AND id NOT IN (
+			SELECT MIN(id) FROM fix_links WHERE owner_type='group' AND owner_id=? GROUP BY target_type, target_id)`,
+		targetID, targetID); err != nil {
+		return false, err
+	}
+	// PR 随迁
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE upstream_prs SET fix_group_id=? WHERE fix_group_id=? AND deleted_at IS NULL`, targetID, sourceID); err != nil {
+		return false, err
+	}
+	// target 代表 PR 信息刷新为最新 PR + commit 合计
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE fix_groups SET
+			pr_url=COALESCE((SELECT p.pr_url FROM upstream_prs p WHERE p.fix_group_id=? AND p.deleted_at IS NULL ORDER BY p.created_at DESC LIMIT 1), pr_url),
+			pr_number=COALESCE((SELECT CAST(substr(p.pr_url, instr(p.pr_url,'merge_requests/')+15) AS INTEGER) FROM upstream_prs p WHERE p.fix_group_id=? AND p.deleted_at IS NULL AND p.pr_url LIKE '%merge_requests/%' ORDER BY p.created_at DESC LIMIT 1), pr_number),
+			pr_base_branch=COALESCE((SELECT p.target_branch FROM upstream_prs p WHERE p.fix_group_id=? AND p.deleted_at IS NULL ORDER BY p.created_at DESC LIMIT 1), pr_base_branch),
+			pr_commit_count=pr_commit_count+COALESCE((SELECT g2.pr_commit_count FROM fix_groups g2 WHERE g2.id=?), 0)
+		WHERE id=?`, targetID, targetID, targetID, sourceID, targetID); err != nil {
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE fix_groups SET deleted_at=strftime('%s','now') WHERE id=?`, sourceID); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
+}

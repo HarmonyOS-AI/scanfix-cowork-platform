@@ -194,7 +194,7 @@ paths:
         '404': { description: 不存在 }
   /api/cases/{type}/{id}/dev-confirm:
     put:
-      summary: 用例开发列确认（dev/admin，body {result,note}）
+      summary: 用例开发列确认（dev/admin，body {result,note,ptype,severity,root_cause,ref_links}——后四个对齐白盒问题确认字段，迁移 0008 起；转出问题时继承）
       responses:
         '200': { description: ok }
         '403': { description: 需要开发角色 }
@@ -343,6 +343,16 @@ paths:
       summary: 摘族（dev/admin；摘后自动重算 cross_versions）
       responses:
         '200': { description: ok }
+  /api/meta/problem-types:
+    get:
+      summary: 问题类型枚举（确认面板下拉用；app_settings 配置，缺省内置 崩溃/功能异常/性能/兼容性）
+      responses:
+        '200': { description: 字符串数组 }
+  /api/admin/problem-types:
+    put:
+      summary: 设置问题类型枚举（admin；body {types[]}，去空去重保序，至少一个）
+      responses:
+        '200': { description: 已保存 }
   /api/meta/filters:
     get:
       summary: 前端筛选器候选值（枚举 + 实际存在的框架版本）

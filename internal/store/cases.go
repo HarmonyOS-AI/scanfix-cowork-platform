@@ -53,6 +53,10 @@ type Case struct {
 	Raw               string `json:"raw"`
 	DevResult         string `json:"dev_result"`
 	DevNote           string `json:"dev_note"`
+	DevPtype          string `json:"dev_ptype"`      // 开发确认：问题类型（对齐白盒问题）
+	DevSeverity       string `json:"dev_severity"`   // 开发确认：问题等级
+	DevRootCause      string `json:"dev_root_cause"` // 开发确认：根因分析
+	DevRefLinks       string `json:"dev_ref_links"`  // 开发确认：相关资料
 	DevBy             string `json:"dev_by"`
 	DevAt             int64  `json:"dev_at"`
 	TestResult        string `json:"test_result"`
@@ -66,7 +70,8 @@ const caseCols = `t.id,t.batch_id,t.case_key,COALESCE(t.title,''),
 	COALESCE(t.related_finding_id,''),COALESCE(rf.finding_key,''),
 	COALESCE(t.derived_finding_id,''),COALESCE(df.finding_key,''),COALESCE(t.raw,''),
 	COALESCE(t.dev_result,'待测试'),COALESCE(t.dev_note,''),COALESCE(t.dev_by,''),COALESCE(t.dev_at,0),
-	COALESCE(t.test_result,'待测试'),COALESCE(t.test_note,''),COALESCE(t.test_by,''),COALESCE(t.test_at,0)`
+	COALESCE(t.test_result,'待测试'),COALESCE(t.test_note,''),COALESCE(t.test_by,''),COALESCE(t.test_at,0),
+	COALESCE(t.dev_ptype,''),COALESCE(t.dev_severity,''),COALESCE(t.dev_root_cause,''),COALESCE(t.dev_ref_links,'')`
 
 const caseJoins = ` LEFT JOIN whitebox_findings rf ON rf.id=t.related_finding_id
 	LEFT JOIN whitebox_findings df ON df.id=t.derived_finding_id`
@@ -111,6 +116,7 @@ func (s *Store) queryCases(ctx context.Context, typ, cond string, args ...any) (
 			&c.RelatedFindingID, &c.RelatedFindingKey, &c.DerivedFindingID, &c.DerivedFindingKey, &c.Raw,
 			&c.DevResult, &c.DevNote, &c.DevBy, &c.DevAt,
 			&c.TestResult, &c.TestNote, &c.TestBy, &c.TestAt,
+			&c.DevPtype, &c.DevSeverity, &c.DevRootCause, &c.DevRefLinks,
 			&s1, &s2, &s3, &s4, &s5, &s6, &s7, &s8, &s9); err != nil {
 			return nil, err
 		}
@@ -145,7 +151,8 @@ func (s *Store) GetCase(ctx context.Context, typ, id string) (*Case, error) {
 }
 
 // CaseConfirm 写用例的开发列或测试列（role=dev|test；result ∈ 通过/不通过/待测试）。
-func (s *Store) CaseConfirm(ctx context.Context, typ, id, role, result, note, by string) (bool, error) {
+// dev 侧可带问题类型/等级/根因/资料（对齐白盒问题确认字段；撤销=待测试 时同 note 一起清空归因但保留文本字段？不——与白盒一致：待测试撤销清空）。
+func (s *Store) CaseConfirm(ctx context.Context, typ, id, role, result, note, ptype, severity, rootCause, refLinks, by string) (bool, error) {
 	table, err := caseTable(typ)
 	if err != nil {
 		return false, err
@@ -153,17 +160,19 @@ func (s *Store) CaseConfirm(ctx context.Context, typ, id, role, result, note, by
 	if result != "通过" && result != "不通过" && result != "待测试" {
 		return false, fmt.Errorf("result 非法（应为 通过|不通过|待测试）")
 	}
-	var col string
+	var res sql.Result
 	switch role {
 	case "dev":
-		col = "dev_result=?,dev_note=?,dev_by=?,dev_at=strftime('%s','now')"
+		res, err = s.DB.ExecContext(ctx,
+			`UPDATE `+table+` SET dev_result=?,dev_note=?,dev_ptype=?,dev_severity=?,dev_root_cause=?,dev_ref_links=?,dev_by=?,dev_at=strftime('%s','now') WHERE id=? AND deleted_at IS NULL`,
+			result, nz(note), nz(ptype), nz(severity), nz(rootCause), nz(refLinks), nz(by), id)
 	case "test":
-		col = "test_result=?,test_note=?,test_by=?,test_at=strftime('%s','now')"
+		res, err = s.DB.ExecContext(ctx,
+			`UPDATE `+table+` SET test_result=?,test_note=?,test_by=?,test_at=strftime('%s','now') WHERE id=? AND deleted_at IS NULL`,
+			result, nz(note), nz(by), id)
 	default:
 		return false, fmt.Errorf("role 非法")
 	}
-	res, err := s.DB.ExecContext(ctx,
-		`UPDATE `+table+` SET `+col+` WHERE id=? AND deleted_at IS NULL`, result, nz(note), nz(by), id)
 	if err != nil {
 		return false, err
 	}
@@ -213,10 +222,12 @@ func (s *Store) CaseToIssue(ctx context.Context, typ, id, findingID, by string) 
 	key := "CASE-" + c.CaseKey
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO whitebox_findings(id,batch_id,finding_key,title,problem_type,description,
+			dev_problem_type,dev_severity,dev_root_cause,dev_ref_links,
 			test_verdict,test_confirmed_by,test_confirmed_at)
-		VALUES(?,?,?,?,'case_found',?,'是问题',?,strftime('%s','now'))`,
+		VALUES(?,?,?,?,'case_found',?,?,?,?,'是问题',?,strftime('%s','now'))`,
 		newID, c.BatchID, key, c.Title,
-		fmt.Sprintf("用例 %s 测试不通过转出的问题。", c.CaseKey), nz(by)); err != nil {
+		fmt.Sprintf("用例 %s 测试不通过转出的问题。", c.CaseKey),
+		nz(c.DevPtype), nz(c.DevSeverity), nz(c.DevRootCause), nz(c.DevRefLinks), nz(by)); err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
 			return "", fmt.Errorf("该用例已转出过问题（%s 已存在）", key)
 		}

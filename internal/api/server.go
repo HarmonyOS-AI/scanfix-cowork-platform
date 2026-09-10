@@ -113,6 +113,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/libraries/{id}/progress", s.auth(s.libraryProgress, false))
 	mux.HandleFunc("GET /api/libraries-progress", s.auth(s.allLibraryProgress, false))
 	mux.HandleFunc("GET /api/meta/filters", s.auth(s.metaFilters, false))
+	mux.HandleFunc("GET /api/meta/problem-types", s.auth(s.getProblemTypes, false))
+	mux.HandleFunc("PUT /api/admin/problem-types", s.auth(s.putProblemTypes, true))
 
 	// 问题族（人工建族/挂族/摘族，写操作 dev/admin）
 	mux.HandleFunc("GET /api/libraries/{id}/families", s.auth(s.listFamilies, false))
@@ -131,6 +133,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/sync/run", s.auth(s.syncRun, true))
 	mux.HandleFunc("POST /api/batches/{id}/reset-baseline", s.auth(s.resetBaseline, true))
 	mux.HandleFunc("POST /api/admin/reaggregate", s.auth(s.reaggregate, true))
+	mux.HandleFunc("POST /api/admin/regroup-prs", s.auth(s.regroupPRs, true))
 	mux.HandleFunc("POST /api/admin/precheck-retry-failed", s.auth(s.precheckRetryFailed, true))
 	mux.HandleFunc("GET /api/sync/status", s.auth(s.syncStatus, false))
 

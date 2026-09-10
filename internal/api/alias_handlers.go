@@ -69,3 +69,30 @@ func (s *Server) deleteUserAlias(w http.ResponseWriter, r *http.Request) {
 	s.st.Audit(r.Context(), auth.FromContext(r.Context()).Username, "delete_alias", "user_alias", r.PathValue("id"), nil)
 	writeJSON(w, 200, map[string]string{"status": "ok"})
 }
+
+// getProblemTypes GET /api/meta/problem-types（登录即可；确认面板/筛选用）。
+func (s *Server) getProblemTypes(w http.ResponseWriter, r *http.Request) {
+	out, err := s.st.GetProblemTypes(r.Context())
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, out)
+}
+
+// putProblemTypes PUT /api/admin/problem-types（admin；body {types:[...]}，去空去重保序）。
+func (s *Server) putProblemTypes(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Types []string `json:"types"`
+	}
+	if err := decode(r, &in); err != nil {
+		writeErr(w, 400, "请求体格式错误")
+		return
+	}
+	if err := s.st.SetProblemTypes(r.Context(), in.Types); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	s.st.Audit(r.Context(), auth.FromContext(r.Context()).Username, "set_problem_types", "app_settings", "dev_problem_types", in)
+	writeJSON(w, 200, map[string]string{"status": "ok"})
+}

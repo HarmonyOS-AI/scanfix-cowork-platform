@@ -131,6 +131,12 @@ issue_families（问题族：cross_versions 由族内批次自动计算）+ upst
 
 **2026-09-10 修复组/工作台/族卡片补强**：① PR 组作者列从关联 PR 聚合（`ListFixGroups` 作者子查询 fix_commits → upstream_prs 兜底）+ aliasName 映射显示；② prsync 并组从「归一化包含」升级为 `aggregate.TitleSimilar`（编辑距离≥0.7，跨版本后缀（RN 0.72）/（0.82）也能并上——此前互相包含规则并不了）；③ PR 组详情加「组内 PR（按目标分支）」卡（分支/状态/作者映射/链接），commit 组仍显旧「关联 PR」块；④ 工作台用例列拆四类（白盒问题确认 + 白盒用例/黑盒/灰盒 各开/测，`LibraryProgress`/`AllLibraryProgress` 加 demo/bb/gb 分表计数字段，Case* 合计保留兼容）；⑤ 族卡片标题截断修复（`.card-h` flex-wrap + b min-width:0）。
 
+**2026-09-10 PR 组重排**：`POST /api/admin/regroup-prs`（admin）+ 修复组页「重排 PR 组」按钮——存量 PR 组按创建时间升序逐组与先创建的相似组并组（`store.MergeGroupInto`：links 随迁去重、PR 随迁、代表 PR 信息刷新、源组软删、人工确认保留在目标组）。并组相似度：TitleSimilar 0.7 + 剥版本注记（`0.72/master/72分支` 等）后 0.6 宽松二比（单测含跨版本正例+不相关负例）。
+
+**2026-09-10 用例确认字段对齐白盒（迁移 0008）**：三类用例表（whitebox_demos/blackbox_cases/graybox_cases）加 `dev_ptype/dev_severity/dev_root_cause/dev_ref_links`，用例详情开发执行面板补齐 问题类型/等级/根因分析/相关资料（与白盒问题确认面板同款），转出 case_found 问题时四字段继承；测试侧维持 结果+备注（白盒测试侧同口径）。
+
+**2026-09-10 问题类型枚举在线可配（迁移 0009）**：新增 `app_settings` 键值表；`GET /api/meta/problem-types`（登录读）+ `PUT /api/admin/problem-types`（admin 写）；admin 页「问题类型枚举」卡片（加/删，删除不影响存量展示）；白盒问题 + 三类用例的确认面板下拉全部走动态枚举（`ptypeSelectHTML`，存量自定义值自动并入选项不丢）。「用例发现」已从人工选项移除（回归系统来源标记）。同批：PR 组重排 `POST /api/admin/regroup-prs` + 用例确认字段对齐（迁移 0008）。
+
 **遗留待办**：commit_author_whitelist 等用户提供我方 git author 清单后配生产；feature-gap（暂缓）；待确认通知提醒；图片附件+灯箱（可移植 autofix attachments）、审计清理（姊妹工程盘点 P1/P2）；PR 驱动修复组 M4（生产灰度：`commit_scan=false` 已默认，观察一周 PR 组建组质量）；`build-linux.sh` 的 SERVER 默认值仍是老 IP（推送时须 `SERVER=203.0.113.10` 显式指定）。
 
 **前端约定（2026-09-09 定）**：
