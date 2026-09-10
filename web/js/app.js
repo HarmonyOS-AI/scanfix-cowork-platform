@@ -747,7 +747,7 @@ function openAddLib() {
   openModal(`
     <div class="modal-h"><b>注册库</b><div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
     <div class="modal-b">
-      <div class="f-row"><label>库名（如 rntpc_react-native-modal）</label><input type="text" id="al_name"></div>
+      <div class="f-row"><label>库名（如 rntpc_react-native-modal / fluttertpc_record）</label><input type="text" id="al_name"></div>
       <div class="f-row"><label>私仓地址（备份仓 B，gitcode.com/example-scan/...）</label><input type="text" id="al_private"></div>
       <div class="f-row"><label>原仓地址（A，gitcode.com/EXAMPLE-RN/...）</label><input type="text" id="al_upstream"></div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
@@ -2369,7 +2369,7 @@ async function openAddPR() {
     <div class="modal-b">
       <div class="f-row"><label><b>*</b> PR 链接</label><input type="text" id="pr_url" placeholder="https://gitcode.com/EXAMPLE-RN/.../pulls/24"></div>
       <div class="f-row"><label>PR 标题</label><input type="text" id="pr_title"></div>
-      <div class="f-row"><label>目标分支</label><input type="text" id="pr_branch" placeholder="br_rnoh0.72"></div>
+      <div class="f-row"><label>目标分支</label><input type="text" id="pr_branch" placeholder="如 br_rnoh0.72 / master / br_3.27-0909"></div>
       <div class="f-row"><label><b>*</b> 所属库</label>
         <input type="hidden" id="pr_lib">
         ${pickHTML('prLibPick', libs.map((l) => ({ id: l.id, name: l.name })), '', '', (id) => { document.getElementById('pr_lib').value = id; loadPRGroups(); })}</div>
@@ -2634,7 +2634,7 @@ async function pageAdmin() {
               document.getElementById('nb_type').innerHTML = l && l.project_type ? tag('t-pri', l.project_type.toUpperCase()) : '';
               document.getElementById('nb_ver_box').innerHTML = fwVerInput('nb_ver', t, '');
             })}</div>
-          <div class="f-row"><label>私仓分支名（如 br_rnoh0.72_0829）</label><input type="text" id="nb_branch" placeholder="br_rnoh0.72_0829"></div>
+          <div class="f-row"><label>私仓分支名</label><input type="text" id="nb_branch" placeholder="如 br_rnoh0.72_0829 / master_0908"></div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
             <div class="f-row"><label>框架版本（人工标注）</label><span id="nb_ver_box">${fwVerInput('nb_ver', 'rn', '')}</span></div>
             <div class="f-row"><label>批次日期（人工标注）</label><input type="text" id="nb_date" placeholder="0829"></div>

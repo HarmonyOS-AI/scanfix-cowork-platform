@@ -319,7 +319,9 @@ func syncLibrary(ctx context.Context, c *Client, st *store.Store, lib store.Libr
 	}
 	for _, b := range batches {
 		base := b.BaseBranch
-		if base == "" && b.FrameworkVersion != "" {
+		// base 分支合成兜底仅对 RN 库（br_rnoh+版本是 RNOH 命名约定）；
+		// flutter/sdk 分支命名无统一约定（br_3.27-0909/master_0908/br_v4.7.0_ohos 混用），不猜。
+		if base == "" && b.FrameworkVersion != "" && (lib.ProjectType == "rn" || lib.ProjectType == "") {
 			base = "br_rnoh" + b.FrameworkVersion
 		}
 		if base != "" {

@@ -125,6 +125,8 @@ issue_families（问题族：cross_versions 由族内批次自动计算）+ upst
 
 **2026-09-10 关联点清扫（举一反三）**：commit 作者显示全部走 aliasName（问题详情 fix tab + 修复组详情 commit 卡两处同构，之前漏了）；用例详情页补归属行（库名跳批次 + 库类型 + 用例类 tag + 版本·分支，与问题详情同口径；前端取批次→库两跳）；修复组列表 hint 文案更新为双来源（PR 驱动/扫描聚合存量）。
 
+**2026-09-10 跨框架适配清扫（flutter/rn/sdk 通用）**：RN 硬编码残留修复——prsync base 分支合成兜底（`br_rnoh+版本`）仅对 RN 库生效（flutter/sdk 分支命名无统一约定，不猜，靠登记时 base_branch 人工标注）；前端示例文案去 RN 化。核查过无需改的：五类解析器走 `.ohos-scan/` 同构产物（框架无关，flutter 库实测已解析）；bugdemo 解析的 `bug_demo/data/*.ts` 是 VOD-SCAN 的 RN demo 约定（flutter demo 无此目录则安全留空）；修复 commit 产物目录清单 8 项是 VOD-SCAN 约定（框架无关）；预审 prompt 文案已是「鸿蒙化三方库」中性表述。
+
 **遗留待办**：commit_author_whitelist 等用户提供我方 git author 清单后配生产；feature-gap（暂缓）；待确认通知提醒；图片附件+灯箱（可移植 autofix attachments）、审计清理（姊妹工程盘点 P1/P2）；PR 驱动修复组 M4（生产灰度：`commit_scan=false` 已默认，观察一周 PR 组建组质量）；`build-linux.sh` 的 SERVER 默认值仍是老 IP（推送时须 `SERVER=203.0.113.10` 显式指定）。
 
 **前端约定（2026-09-09 定）**：
