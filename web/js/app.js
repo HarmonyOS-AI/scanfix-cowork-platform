@@ -242,6 +242,19 @@ function aliasName(name) {
   return hit ? `${hit}（${name}）` : name;
 }
 
+// FW_VERSIONS 框架版本候选（按库类型；分支命名不统一，datalist 仅作候选可自由输入）
+const FW_VERSIONS = {
+  rn: ['0.61', '0.72', '0.77', '0.82', '0.84', 'master'],       // RNOH：0.72/0.77 LTS、0.82 Stable、0.84 Preview
+  flutter: ['3.7', '3.22', '3.27', '3.32', '3.35', 'master'],   // Flutter-OH 版本系
+  sdk: [],                                                      // 原生 SDK：填库自身版本号
+};
+// fwVerInput 框架版本输入（datalist 候选 + 自由输入）
+function fwVerInput(id, libType, cur) {
+  const opts = (FW_VERSIONS[libType] || []);
+  return `<input type="text" id="${id}" list="${id}_list" value="${esc(cur || '')}" placeholder="${libType === 'sdk' ? '库自身版本号，如 1.2.0' : '选择或输入'}">
+    <datalist id="${id}_list">${opts.map((v) => `<option value="${v}">`).join('')}</datalist>`;
+}
+
 // tagsHTML：库标签（逗号分隔 → pill 组）
 function tagsHTML(tags) {
   const arr = (tags || '').split(',').map((t) => t.trim()).filter(Boolean);
@@ -737,7 +750,7 @@ function openAddLib() {
       <div class="f-row"><label>库名（如 rntpc_react-native-modal）</label><input type="text" id="al_name"></div>
       <div class="f-row"><label>私仓地址（备份仓 B，gitcode.com/example-scan/...）</label><input type="text" id="al_private"></div>
       <div class="f-row"><label>原仓地址（A，gitcode.com/EXAMPLE-RN/...）</label><input type="text" id="al_upstream"></div>
-      <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px">
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
         <div class="f-row"><label>类型</label><select id="al_type"><option value="rn">RN</option><option value="flutter">Flutter</option><option value="sdk">原生 SDK</option></select></div>
         <div class="f-row"><label>标签（逗号分隔，如 高优,第三批）</label><input type="text" id="al_tags"></div>
         <div class="f-row"><label>开发负责人</label><input type="text" id="al_dev" placeholder="dev1"></div>
@@ -1322,7 +1335,7 @@ function issueFixHTML(x) {
         <div class="commit">
           <div class="msg">${esc(c.message)}</div>
           <div class="meta"><span>分支 <b>${esc(c.branch_name)}</b>（批次 ${esc(c.batch_label)}）</span>
-            <a class="mono" href="${esc(c.commit_url)}" target="_blank" rel="noopener noreferrer" title="查看 commit 详情">${sha8(c.sha)}</a><span>${esc(c.author_name)} · ${fmtTime(c.committed_at)}</span>
+            <a class="mono" href="${esc(c.commit_url)}" target="_blank" rel="noopener noreferrer" title="查看 commit 详情">${sha8(c.sha)}</a><span>${esc(aliasName(c.author_name))} · ${fmtTime(c.committed_at)}</span>
             <span class="mono">${esc(c.diff_stat || '')}</span></div>
         </div>`).join('') || '<div class="empty">组内暂无 commit</div>'}
       <div style="display:flex;justify-content:flex-end"><button class="btn btn-sm" onclick="go('#/fixgroup/${g.id}')">查看修复组 →</button></div>
@@ -1361,6 +1374,10 @@ async function pageCase(typ, id) {
   try {
     const c = await api(`/api/cases/${typ}/${id}`);
     PG.caseDetail = c; PG.caseType = typ;
+    // 归属上下文（库/类型/分支，与问题详情同口径）
+    let caseBatch = null, caseLib = null;
+    try { caseBatch = await api(`/api/batches/${c.batch_id}`); } catch {}
+    if (caseBatch) { try { caseLib = await api(`/api/libraries/${caseBatch.library_id}`); } catch {} }
     // 上一条/下一条：同类型同批次用例列表内导航（缓存批次变了自动重取）
     const typeCache = { demo: 'demos', blackbox: 'bbs', graybox: 'gbs' }[typ];
     if (PG.caseListBatch !== c.batch_id || PG.caseListType !== typ || !PG.caseList) {
@@ -1415,6 +1432,12 @@ async function pageCase(typ, id) {
       </div>
       <div class="card"><div class="card-b">
         <b style="font-size:15px">${esc(c.title || c.case_key)}</b>
+        <div style="margin-top:6px;font-size:13px;color:var(--sub);display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          归属：<span class="link" onclick="go('#/batch/${c.batch_id}')"><b>${esc(caseLib ? caseLib.name : '')}</b></span>
+          ${caseLib && caseLib.project_type ? tag('t-pri', caseLib.project_type.toUpperCase()) : ''}
+          ${tag('t-gray', { demo: '白盒 Demo', blackbox: '黑盒用例', graybox: '灰盒用例' }[typ] || typ)}
+          <span class="mono">${esc(caseBatch ? [caseBatch.framework_version, caseBatch.branch_name].filter(Boolean).join(' · ') : '')}</span>
+        </div>
         <div class="mono" style="margin-top:4px">${c.module_code ? `模块 ${esc(c.module_code)} ${esc(c.module_name)}` : ''}${c.class_code ? '类 ' + esc(c.class_code) : ''}</div>
       </div></div>
       <div style="display:grid;grid-template-columns:2fr 1fr;gap:16px;align-items:start">
@@ -1572,7 +1595,7 @@ async function pageFixGroups() {
       (!ff.q || g.title.toLowerCase().includes(ff.q.toLowerCase())));
     const sorted = applyClientSort(list, FG_COLUMNS, ff);
     renderIntoS(_s, `
-      <div class="hint" style="display:flex;align-items:center">跨版本分支（0.61 / 0.72 / 0.77 / 0.82 / master 等）的修复 commit 已自动聚合为组：同作者 + 72h 内 + 标题/文件相似。组级一次确认，组内各分支 commit 继承关联。
+      <div class="hint" style="display:flex;align-items:center">修复组两个来源：<b>PR 驱动</b>（目标仓白名单 PR 自动建组，同标题跨分支自动并组，merged 自动修复完成）；<b>扫描聚合</b>（存量，私仓 commit 同作者 + 72h 窗口 + 标题/文件相似）。组级一次确认，组内继承关联。
         <div class="spacer"></div>
         ${canDev() && groups.some((g) => g.ai_precheck_status === 'failed' || !g.ai_precheck_status) ? '<button class="btn btn-sm" onclick="retryAllPrecheck()">重试全部失败/未预审</button>' : ''}</div>
       <div class="filter-bar">
@@ -1668,7 +1691,7 @@ async function pageFixGroup(id) {
       <div class="commit">
         <div class="msg">${esc(c.message)}</div>
         <div class="meta"><span>分支 <b>${esc(c.branch_name)}</b>（批次 ${esc(c.batch_label)}）</span>
-          <a class="mono" href="${esc(c.commit_url)}" target="_blank" rel="noopener noreferrer" title="查看 commit 详情">${sha8(c.sha)}</a><span>${esc(c.author_name)} · ${fmtTime(c.committed_at)}</span>
+          <a class="mono" href="${esc(c.commit_url)}" target="_blank" rel="noopener noreferrer" title="查看 commit 详情">${sha8(c.sha)}</a><span>${esc(aliasName(c.author_name))} · ${fmtTime(c.committed_at)}</span>
           <span class="mono">${(c.files_changed || []).length} 文件 · ${esc(c.diff_stat || '')}</span>
           <div class="spacer"></div>
           ${editable ? `<button class="btn btn-sm" onclick="moveCommitOut('${c.id}')">移出</button>` : ''}</div>
@@ -2602,12 +2625,18 @@ async function pageAdmin() {
       <div class="card">
         <div class="card-h"><b>登记扫描批次</b></div>
         <div class="card-b">
-          <div class="f-row"><label>所属库</label>
+          <div class="f-row"><label>所属库 <span id="nb_type"></span></label>
             <input type="hidden" id="nb_lib">
-            ${pickHTML('nbLib', libs.map((l) => ({ id: l.id, name: l.name })), '', '', (id) => { document.getElementById('nb_lib').value = id; })}</div>
+            ${pickHTML('nbLib', libs.map((l) => ({ id: l.id, name: l.name })), '', '', (id) => {
+              document.getElementById('nb_lib').value = id;
+              const l = libs.find((x) => x.id === id);
+              const t = l ? (l.project_type || 'rn') : 'rn';
+              document.getElementById('nb_type').innerHTML = l && l.project_type ? tag('t-pri', l.project_type.toUpperCase()) : '';
+              document.getElementById('nb_ver_box').innerHTML = fwVerInput('nb_ver', t, '');
+            })}</div>
           <div class="f-row"><label>私仓分支名（如 br_rnoh0.72_0829）</label><input type="text" id="nb_branch" placeholder="br_rnoh0.72_0829"></div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
-            <div class="f-row"><label>框架版本（人工标注）</label><select id="nb_ver"><option>0.72</option><option>0.77</option><option>0.82</option></select></div>
+            <div class="f-row"><label>框架版本（人工标注）</label><span id="nb_ver_box">${fwVerInput('nb_ver', 'rn', '')}</span></div>
             <div class="f-row"><label>批次日期（人工标注）</label><input type="text" id="nb_date" placeholder="0829"></div>
           </div>
           <button class="btn btn-pri" onclick="submitAddBatch()">登记并首次同步</button>
@@ -2648,7 +2677,7 @@ async function openEditLib(id) {
       <div class="f-row"><label>库名</label><input type="text" id="el_name" value="${esc(l.name)}"></div>
       <div class="f-row"><label>扫描仓（私仓）地址</label><input type="text" id="el_private" value="${esc(l.private_repo_url)}"></div>
       <div class="f-row"><label>目标仓地址</label><input type="text" id="el_upstream" value="${esc(l.upstream_repo_url)}"></div>
-      <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px">
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
         <div class="f-row"><label>类型</label><select id="el_type">${['rn','flutter','sdk'].map((t) => `<option value="${t}" ${t === l.project_type ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
         <div class="f-row"><label>标签（逗号分隔）</label><input type="text" id="el_tags" value="${esc(l.tags || '')}"></div>
         <div class="f-row"><label>开发负责人</label><input type="text" id="el_dev" value="${esc(l.dev_owner || '')}"></div>
@@ -2678,12 +2707,13 @@ async function delLib(id, name) {
 // 批次编辑弹窗（改分支名/版本/日期/基础分支）
 async function openEditBatch(id) {
   const b = await api(`/api/batches/${id}`);
+  try { PG.editBatchLibType = (await api(`/api/libraries/${b.library_id}`)).project_type || 'rn'; } catch { PG.editBatchLibType = 'rn'; }
   openModal(`
     <div class="modal-h"><b>编辑批次 — ${esc(b.branch_name)}</b><div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
     <div class="modal-b">
       <div class="f-row"><label>扫描分支名</label><input type="text" id="eb_branch" value="${esc(b.branch_name)}"></div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
-        <div class="f-row"><label>框架版本</label><select id="eb_ver">${['0.72','0.77','0.82'].map((v) => `<option ${v === b.framework_version ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
+        <div class="f-row"><label>框架版本</label>${fwVerInput('eb_ver', PG.editBatchLibType || 'rn', b.framework_version)}</div>
         <div class="f-row"><label>批次日期</label><input type="text" id="eb_date" value="${esc(b.batch_date || '')}"></div>
       </div>
       <div class="f-row"><label>基础分支（可选）</label><input type="text" id="eb_base" value="${esc(b.base_branch || '')}"></div>

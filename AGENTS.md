@@ -121,6 +121,10 @@ issue_families（问题族：cross_versions 由族内批次自动计算）+ upst
 
 **2026-09-09 库标签（对齐姊妹工程）**：`libraries.tags`（迁移 0007，逗号分隔）——注册/编辑库弹窗录入，工作台+admin 库管理加「标签」列（tagsHTML pill），工作台标签多选筛选。人员别名映射见上节（S1-S4）。
 
+**2026-09-10 登记批次表单完善**：框架版本 select 改 **datalist 候选 + 自由输入**（分支命名不统一兜底），候选按库类型区分（RN：0.61/0.72/0.77/0.82/0.84/master；Flutter：3.7/3.22/3.27/3.32/3.35/master；SDK：填库自身版本号），选库后显示仓类型 tag 并刷新候选；编辑批次弹窗同口径。同日生产接入 5 个 flutter 库（record/pdf_render/http_proxy/gallery_saver/open_filex，目标仓 EXAMPLE-Flutter/*，标签 flutter高优先级）并同步解析成功（record 83 白盒问题等）。
+
+**2026-09-10 关联点清扫（举一反三）**：commit 作者显示全部走 aliasName（问题详情 fix tab + 修复组详情 commit 卡两处同构，之前漏了）；用例详情页补归属行（库名跳批次 + 库类型 + 用例类 tag + 版本·分支，与问题详情同口径；前端取批次→库两跳）；修复组列表 hint 文案更新为双来源（PR 驱动/扫描聚合存量）。
+
 **遗留待办**：commit_author_whitelist 等用户提供我方 git author 清单后配生产；feature-gap（暂缓）；待确认通知提醒；图片附件+灯箱（可移植 autofix attachments）、审计清理（姊妹工程盘点 P1/P2）；PR 驱动修复组 M4（生产灰度：`commit_scan=false` 已默认，观察一周 PR 组建组质量）；`build-linux.sh` 的 SERVER 默认值仍是老 IP（推送时须 `SERVER=203.0.113.10` 显式指定）。
 
 **前端约定（2026-09-09 定）**：
