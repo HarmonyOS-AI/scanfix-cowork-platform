@@ -292,7 +292,7 @@ func (s *Store) MoveCommit(ctx context.Context, commitID, targetGroupID, by stri
 			return "", err
 		}
 		title := message
-		if i := indexByte(title, '\n'); i >= 0 {
+		if i := strings.IndexByte(title, '\n'); i >= 0 {
 			title = title[:i]
 		}
 		if title == "" {
@@ -331,15 +331,6 @@ func (s *Store) MoveCommit(ctx context.Context, commitID, targetGroupID, by stri
 		}
 	}
 	return targetGroupID, nil
-}
-
-func indexByte(s string, b byte) int {
-	for i := 0; i < len(s); i++ {
-		if s[i] == b {
-			return i
-		}
-	}
-	return -1
 }
 
 // LinkCandidates 修复组确认四个多选下拉的候选：该库未闭环四类条目。

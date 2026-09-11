@@ -25,8 +25,7 @@ button,select,input,textarea{font-family:inherit}
 .content{padding:20px 24px;flex:1}
 .card{background:var(--card);border:1px solid var(--line);border-radius:10px;margin-bottom:16px}
 .card-h{padding:14px 18px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.card-h b{min-width:0;overflow-wrap:break-word}
-.card-h b{font-size:15px}
+.card-h b{min-width:0;overflow-wrap:break-word;font-size:15px}
 .card-b{padding:16px 18px}
 table{width:100%;border-collapse:collapse;font-size:13px}
 th{background:#fafbfc;color:var(--sub);font-weight:500;text-align:left;padding:9px 12px;border-bottom:1px solid var(--line);white-space:nowrap}
@@ -108,8 +107,7 @@ a{color:var(--pri);text-decoration:none}
 .filter-bar .f{display:flex;flex-direction:column;gap:4px}
 .filter-bar .f>label{font-size:12px;color:var(--sub);white-space:nowrap}
 .filter-bar .f-actions{display:flex;gap:8px;align-items:flex-end;padding-bottom:1px}
-/* 多选下拉 */
-.ms{position:relative}
+/* 多选下拉（.ms 定位规则见上方 chips 面板区块） */
 .ms-toggle{padding:7px 12px;border:1px solid var(--line);border-radius:6px;background:#fff;font-size:13px;cursor:pointer;white-space:nowrap}
 .ms-toggle:hover{border-color:var(--pri)}
 .ms-pop{position:absolute;top:calc(100% + 4px);left:0;z-index:40;background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 24px rgba(15,23,42,.12);padding:6px;min-width:150px;max-height:260px;overflow:auto}
@@ -147,7 +145,6 @@ th[data-sort]:hover{color:var(--pri)}
 .fun-row{display:flex;align-items:center;gap:10px;margin-bottom:7px}
 .fun-lbl{width:110px;font-size:13px;color:var(--sub);text-align:right;flex-shrink:0}
 .fun-bar{height:22px;background:linear-gradient(90deg,var(--pri),#60a5fa);border-radius:4px;color:#fff;font-size:12px;display:flex;align-items:center;padding:0 8px;min-width:56px}
-.fun-num{font-size:13px;font-weight:600}
 .fun-pct{font-size:11px;color:var(--sub)}
 .link{color:var(--pri);cursor:pointer}
 .link:hover{text-decoration:underline}

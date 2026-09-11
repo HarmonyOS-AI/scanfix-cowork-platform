@@ -499,62 +499,11 @@ func (p *Prechecker) runBackend(ctx context.Context, b config.PrecheckBackend, p
 	return res, raw, nil
 }
 
-// parseOutput 容错解析：剥 ```json 代码块、截取首个完整 JSON 对象。
+// parseOutput 容错解析 AI 输出为 Result（逻辑在 ParseJSONOutput，这里只定目标类型）。
 func parseOutput(raw string) (*Result, error) {
-	s := raw
-	if i := strings.Index(s, "```json"); i >= 0 {
-		s = s[i+7:]
-		if j := strings.Index(s, "```"); j >= 0 {
-			s = s[:j]
-		}
-	} else if i := strings.Index(s, "```"); i >= 0 {
-		s = s[i+3:]
-		if j := strings.Index(s, "```"); j >= 0 {
-			s = s[:j]
-		}
-	}
-	// 截取首个完整 JSON 对象（括号配平）
-	start := strings.IndexByte(s, '{')
-	if start < 0 {
-		return nil, fmt.Errorf("输出中无 JSON 对象")
-	}
-	depth := 0
-	end := -1
-	inStr := false
-	esc := false
-	for i := start; i < len(s); i++ {
-		c := s[i]
-		if esc {
-			esc = false
-			continue
-		}
-		if c == '\\' && inStr {
-			esc = true
-			continue
-		}
-		if c == '"' {
-			inStr = !inStr
-			continue
-		}
-		if inStr {
-			continue
-		}
-		if c == '{' {
-			depth++
-		} else if c == '}' {
-			depth--
-			if depth == 0 {
-				end = i + 1
-				break
-			}
-		}
-	}
-	if end < 0 {
-		return nil, fmt.Errorf("JSON 对象未闭合")
-	}
 	var res Result
-	if err := json.Unmarshal([]byte(s[start:end]), &res); err != nil {
-		return nil, fmt.Errorf("JSON 解析失败: %w", err)
+	if err := ParseJSONOutput(raw, &res); err != nil {
+		return nil, err
 	}
 	return &res, nil
 }

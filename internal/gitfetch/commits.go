@@ -120,14 +120,9 @@ func parseLog(s string) []Commit {
 	return commits
 }
 
-// IsFixCommit 判定（设计 7.3 + 作者管控）：作者黑名单 → 作者白名单（空则放行）→ 前缀黑名单 → 纯产物目录跳过 → 其余入修复池。
+// IsFixCommitWithWhitelist 判定（设计 7.3 + 作者管控）：作者黑名单 → 作者白名单（空则放行）→ 前缀黑名单 → 纯产物目录跳过 → 其余入修复池。
 // 黑名单用于排除 VOD-SCAN 工具自身的开发提交（如 vodscan@local）；
 // 白名单用于只收我方开发的修复（匹配 author name 或 email，大小写不敏感）。
-func IsFixCommit(c Commit, excludePrefixes, excludeAuthors []string) bool {
-	return IsFixCommitWithWhitelist(c, excludePrefixes, excludeAuthors, nil)
-}
-
-// IsFixCommitWithWhitelist 带作者白名单的判定。
 func IsFixCommitWithWhitelist(c Commit, excludePrefixes, excludeAuthors, authorWhitelist []string) bool {
 	email := strings.ToLower(strings.TrimSpace(c.AuthorEmail))
 	name := strings.ToLower(strings.TrimSpace(c.AuthorName))

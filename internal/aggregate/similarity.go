@@ -15,11 +15,6 @@ type Params struct {
 	TitleRatio       float64 // 标题编辑距离相似度阈值，默认 0.7
 }
 
-// DefaultParams 默认参数。
-func DefaultParams() Params {
-	return Params{WindowHours: 72, JaccardThreshold: 0.5, TitleRatio: 0.7}
-}
-
 // NormalizeEmail 作者归一：小写 + 去 plus 别名。
 func NormalizeEmail(email string) string {
 	e := strings.ToLower(strings.TrimSpace(email))
@@ -106,24 +101,11 @@ func similarity(a, b string) float64 {
 			if ra[i-1] != rb[j-1] {
 				cost = 1
 			}
-			cur[j] = min3(cur[j-1]+1, prev[j]+1, prev[j-1]+cost)
+			cur[j] = min(cur[j-1]+1, prev[j]+1, prev[j-1]+cost)
 		}
 		prev = cur
 	}
 	return 1 - float64(prev[lb])/float64(max(la, lb))
-}
-
-func min3(a, b, c int) int {
-	if a < b {
-		if a < c {
-			return a
-		}
-		return c
-	}
-	if b < c {
-		return b
-	}
-	return c
 }
 
 // Jaccard 文件集合相似度 = |交集| / |并集|。
