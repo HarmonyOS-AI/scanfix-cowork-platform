@@ -63,7 +63,8 @@ DO_STATUS=0
 SKIP_GATE=0
 
 # 服务器连接信息（可按需覆盖，也可用下方同名环境变量）
-SERVER="${SERVER:-203.0.113.11}"
+# 2026-09-03 起生产已迁移新服务器 203.0.113.10，老机 203.0.113.11 停用（见 .codebuddy/scanfix/sshconfig/SSH连接排查与部署.md）
+SERVER="${SERVER:-203.0.113.10}"
 USER="${DEPLOY_USER:-root}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 KEY="${DEPLOY_KEY:-$SCRIPT_DIR/.codebuddy/scanfix/sshconfig/deploy-key.pem}"
