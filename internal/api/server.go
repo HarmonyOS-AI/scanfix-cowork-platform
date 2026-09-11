@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"scanfix/internal/aggregate"
 	"scanfix/internal/auth"
@@ -264,7 +263,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		SameSite: http.SameSiteLaxMode,
 		// TLS 或 nginx 反代终结 TLS（X-Forwarded-Proto=https）时只允许加密通道携带会话
 		Secure: r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https",
-		MaxAge: int((7 * 24 * time.Hour).Seconds()),
+		MaxAge: int(s.am.SessionTTL().Seconds()),
 	})
 	writeJSON(w, 200, map[string]any{"username": in.Username, "role": role})
 }

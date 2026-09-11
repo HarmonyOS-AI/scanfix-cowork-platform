@@ -54,6 +54,9 @@ func NewManager(cfg *config.Config) *Manager {
 	return &Manager{cfg: cfg, ttl: cfg.SessionTTL(), ses: map[string]*session{}}
 }
 
+// SessionTTL 会话有效期（登录 cookie 的 MaxAge 与服务端会话过期保持同源）。
+func (m *Manager) SessionTTL() time.Duration { return m.ttl }
+
 // Login 明文校验账号，成功则建会话返回 token。
 func (m *Manager) Login(username, password string) (token, role string, ok bool) {
 	u, ok := m.cfg.FindUser(username, password)

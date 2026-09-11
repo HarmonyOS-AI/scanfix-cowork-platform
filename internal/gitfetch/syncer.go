@@ -351,6 +351,8 @@ func (s *Syncer) syncBatch(ctx context.Context, lib store.Library, m *Mirror, b 
 		}
 	}
 
+	// 注意：commitScan=false（PR 驱动模式）时 commits 随后被丢弃，这里仍执行 NewCommits 是刻意的——
+	// 它能探测 baseline 分叉（ErrBaselineDiverged，扫描基线被 force push 改写）并经 finish 落 sync_error 告警。
 	commits, err := m.NewCommits(ctx, s.gm, b.BranchName, baseline)
 	if err != nil {
 		s.finish(ctx, b, head, baseline, 0, err)

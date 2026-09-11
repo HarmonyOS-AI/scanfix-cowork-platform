@@ -420,7 +420,7 @@ paths:
         '200': { description: '{removed}' }
   /api/findings:
     get:
-      summary: 全局问题总表（跨库检索；?library_id/lib_type/family/derived_status/severity/verdict/owner/q/confirmed_by/from/to/sort/desc/page/page_size；derived_status/severity/verdict 支持逗号分隔多值（IN，verdict 为任一列命中，待确认含 NULL）；lib_type=库类型 rn/flutter/sdk；family=none/any/cross 问题族归属；owner=库负责人模糊；sort 白名单 updated_at/finding_key/title/library/framework/severity/dev_verdict/test_verdict；from/to 为 updated_at 的 Unix 秒）
+      summary: 全局问题总表（跨库检索；?library_id/lib_type/family/derived_status/severity/verdict/owner/q/confirmed_by/from/to/sort/desc/page/page_size；derived_status/severity/verdict 支持逗号分隔多值（IN，verdict 为任一列命中，待确认含 NULL）；lib_type=库类型 rn/flutter/sdk；family=none/any/cross 问题族归属；owner=库负责人模糊；sort 白名单 updated_at/finding_key/title/library/severity/dev_verdict/test_verdict；from/to 为 updated_at 的 Unix 秒）
       responses:
         '200': { description: '{total, items}' }
   /api/stats/members:

@@ -520,7 +520,6 @@ type FindingFilter struct {
 	LibType     string   // 库类型（rn/flutter/sdk）
 	Tags        []string // 库标签（逗号分隔列的 LIKE 任一命中）
 	Family      string   // 问题族归属：none=未挂族 any=已挂族 cross=跨版本共性族
-	Framework   string
 	Derived     []string // 综合状态（派生值，查询后内存过滤）
 	Severity    []string
 	Verdict     []string // 任一列判定值
@@ -541,7 +540,6 @@ var findingSorts = map[string]string{
 	"finding_key": "f.finding_key",
 	"title":       "f.title",
 	"library":     "l.name",
-	"framework":   "b.framework_version",
 	"severity":    "f.dev_severity",
 	"dev_verdict": "f.dev_verdict",
 	"test_verdict": "f.test_verdict",
@@ -598,10 +596,6 @@ func findingCond(f FindingFilter) (string, []any) {
 		cond += ` AND COALESCE(f.family_id,'')<>''`
 	case "cross":
 		cond += ` AND COALESCE(fam.is_cross_version,0)=1`
-	}
-	if f.Framework != "" {
-		cond += ` AND b.framework_version=?`
-		args = append(args, f.Framework)
 	}
 	if len(f.Verdict) > 0 { // 任一列命中任一勾选值
 		ph := ""

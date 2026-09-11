@@ -23,6 +23,10 @@ const apiDel = (p) => api(p, { method: 'DELETE' });
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
+// jsStr：嵌入 onclick="fn('...')" 单引号 JS 字符串的值。
+// esc() 会把 ' 转成 &#39;，但浏览器解析属性时会还原回 '，导致 JS 字符串提前闭合断句（分支名/标题含 ' 或 \ 时按钮失效）。
+// 这里先做 JS 层转义（\ → \\，' → \x27 转义序列，不产生字面引号），再过 esc 做 HTML 属性转义。
+const jsStr = (s) => esc(String(s ?? '').replace(/\\/g, '\\\\').replace(/'/g, '\\x27'));
 // 时间列统一：Unix 秒 → 'MM-DD HH:mm'，0 显示 —
 function fmtTime(sec) {
   if (!sec) return '—';
@@ -854,7 +858,7 @@ async function pageBatch(batchId) {
           ${b.sync_status === 'failed' && b.sync_error ? `<span class="mono" style="color:var(--bad)">${esc(b.sync_error)}</span>` : ''}
           <a class="btn btn-sm" href="/api/export/whitebox.xlsx?batch_id=${b.id}">导出白盒</a>
           <a class="btn btn-sm" href="/api/export/blackbox.xlsx?batch_id=${b.id}">导出黑盒</a>
-          ${isAdmin() ? `<button class="btn btn-sm" style="color:var(--bad)" onclick="delBatch('${b.id}','${esc(b.branch_name)}')">删除批次</button>` : ''}
+          ${isAdmin() ? `<button class="btn btn-sm" style="color:var(--bad)" onclick="delBatch('${b.id}','${jsStr(b.branch_name)}')">删除批次</button>` : ''}
         </div>
         <div class="kv" style="grid-template-columns:130px 1fr 130px 1fr">
           <div class="k">扫描仓（私仓）</div><div class="mono">${esc(lib.private_repo_url)}</div>
@@ -1390,7 +1394,7 @@ function issueFixHTML(x) {
   ].join('');
   return `
     ${groups || '<div class="card"><div class="empty">尚未关联修复组</div></div>'}
-    ${canDev() ? `<div style="margin-bottom:16px"><button class="btn btn-sm btn-pri" onclick="openLinkGroup('${x.id}','${esc(x.finding_key)}')">+ 关联修复组</button></div>` : ''}
+    ${canDev() ? `<div style="margin-bottom:16px"><button class="btn btn-sm btn-pri" onclick="openLinkGroup('${x.id}','${jsStr(x.finding_key)}')">+ 关联修复组</button></div>` : ''}
     <div class="card"><div class="card-h"><b>验证链</b></div><div class="card-b" style="padding:0">
     <table><tr><th>环节</th><th>条目</th><th>开发结果</th><th>测试结果</th></tr>${chain || emptyRow(4)}</table>
     </div></div>`;
@@ -2094,7 +2098,7 @@ const FAM_MEMBER_COLUMNS = [
   { key: 'title', label: '标题', cls: 'desc-cell', title: (m) => m.title, render: (m) => `<div class="clamp2">${esc(m.title)}</div>` },
   { key: 'batch_label', label: '批次', cls: 'mono', thStyle: 'width:150px', render: (m) => esc(m.batch_label) },
   { key: 'derived_status', label: '综合状态', thStyle: 'width:110px', render: (m) => statusTag(m.derived_status) },
-  { key: '_act', label: '', always: true, render: (m) => canDev() ? `<button class="btn btn-sm" onclick="event.stopPropagation();detachMember('${m._fid}','${m.id}','${esc(m.finding_key)}')">摘出</button>` : '' },
+  { key: '_act', label: '', always: true, render: (m) => canDev() ? `<button class="btn btn-sm" onclick="event.stopPropagation();detachMember('${m._fid}','${m.id}','${jsStr(m.finding_key)}')">摘出</button>` : '' },
 ];
 LISTCOLS.families = { label: '问题族 · 成员', columns: FAM_MEMBER_COLUMNS.filter((c) => c.key !== '_act'), tableCls: 'fixed-tbl' };
 async function pageFamilies() {
@@ -2130,8 +2134,8 @@ async function pageFamilies() {
           ${f.note ? `<span class="mono" style="font-weight:400">${esc(f.note)}</span>` : ''}
           <div class="spacer"></div>
           ${canDev() ? `<button class="btn btn-sm" onclick="openAddMember('${f.id}','${f.library_id}')">添加成员</button>
-          <button class="btn btn-sm" onclick="editFamily('${f.id}','${esc(f.title)}','${esc(f.note || '')}')">改名</button>
-          <button class="btn btn-sm" onclick="delFamily('${f.id}','${esc(f.title)}')">删族</button>` : ''}
+          <button class="btn btn-sm" onclick="editFamily('${f.id}','${jsStr(f.title)}','${jsStr(f.note || '')}')">改名</button>
+          <button class="btn btn-sm" onclick="delFamily('${f.id}','${jsStr(f.title)}')">删族</button>` : ''}
         </div>
         ${(f.linked_groups || []).length ? `<div style="padding:8px 14px;border-bottom:1px solid var(--line);font-size:12px;color:var(--sub)">修复组：
           ${f.linked_groups.map((g2) => `<div style="margin:3px 0 0 1em"><span class="link" onclick="go('#/fixgroup/${g2.id}')">${esc(g2.title)}</span> ${g2.source === 'pr' ? tag('t-purple', 'PR') : ''} ${statusTag(g2.status)}</div>`).join('')}</div>` : ''}
@@ -2263,7 +2267,7 @@ const TS_COLUMNS = [
       let rel = [], unmatched = [];
       try { rel = JSON.parse(c.related || '[]'); } catch {}
       try { unmatched = JSON.parse(c.raw || '{}').unmatched_related || []; } catch {}
-      return `${rel.map((k) => `<span class="link" onclick="jumpRelated('${esc(k)}')">${esc(k)}</span>`).join(' · ') || '—'}
+      return `${rel.map((k) => `<span class="link" onclick="jumpRelated('${jsStr(k)}')">${esc(k)}</span>`).join(' · ') || '—'}
         ${unmatched.length ? `<div>${tag('t-warn', '未匹配: ' + unmatched.join(' · '))}</div>` : ''}`;
     } },
   { key: 'dev', label: '开发自验', render: (c) => ccSuiteCell(c, 'dev') + confirmSub(c.dev_by, c.dev_at) },
@@ -2613,7 +2617,7 @@ const SYNC_COLUMNS = [
   { key: 'sync_error', label: '错误', cls: 'mono', thStyle: 'max-width:300px', title: (b) => b.sync_error || '', render: (b) => `<div style="max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(b.sync_error || '—')}</div>` },
   { key: '_act', label: '', always: true, render: (b) => `
     <button class="btn btn-sm" onclick="openEditBatch('${b.id}')">编辑</button>
-    <button class="btn btn-sm" onclick="delBatch('${b.id}','${esc(b.branch_name)}')">删除</button>
+    <button class="btn btn-sm" onclick="delBatch('${b.id}','${jsStr(b.branch_name)}')">删除</button>
     ${b.sync_status === 'failed' ? `<button class="btn btn-sm" onclick="resetBaseline('${b.id}')">重置基线</button>` : ''}` },
 ];
 LISTCOLS.admin_sync = { label: 'admin · 同步状态', columns: SYNC_COLUMNS.filter((c) => c.key !== '_act') };
@@ -2626,7 +2630,7 @@ const ADMLIB_COLUMNS = [
   { key: 'batch_count', label: '批次', sortable: true, sortVal: (l) => l.batch_count || 0, cls: 'mono', render: (l) => String(l.batch_count) },
   { key: '_act', label: '', always: true, render: (l) => `
     <button class="btn btn-sm" onclick="openEditLib('${l.id}')">编辑</button>
-    <button class="btn btn-sm" onclick="delLib('${l.id}','${esc(l.name)}')">删除</button>` },
+    <button class="btn btn-sm" onclick="delLib('${l.id}','${jsStr(l.name)}')">删除</button>` },
 ];
 LISTCOLS.admin_libs = { label: 'admin · 库管理', columns: ADMLIB_COLUMNS.filter((c) => c.key !== '_act') };
 PG.admSyncFilter = PG.admSyncFilter || { q: '', status: '', sort: 'last_synced_at', desc: true };
@@ -2729,7 +2733,7 @@ async function pageAdmin() {
             <td class="mono">${esc(a.note || '—')}</td>
             <td style="white-space:nowrap">
               <button class="btn btn-sm" onclick="openEditAlias('${a.id}')">编辑</button>
-              <button class="btn btn-sm" onclick="delAlias('${a.id}','${esc(a.platform_username)}')">删除</button></td>
+              <button class="btn btn-sm" onclick="delAlias('${a.id}','${jsStr(a.platform_username)}')">删除</button></td>
           </tr>`).join('') || emptyRow(5)}
         </table>
         <div style="padding:8px 12px;font-size:12px;color:var(--sub)">映射只影响展示与统计口径；PR 白名单仍在 config（sync.pr_author_whitelist），不在此配置。</div>
