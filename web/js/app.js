@@ -242,10 +242,13 @@ async function delAlias(id, name) {
 }
 
 // ---------- 人员别名（GitCode login / git author → 平台用户名；todo/20260909.md） ----------
-// loadAliases：登录后/映射变更后刷新缓存
+// loadAliases：登录后/映射变更后刷新缓存（两请求并发，省一个往返）
 async function loadAliases() {
-  try { PG.aliases = await api('/api/user-aliases'); } catch { PG.aliases = []; }
-  try { PG.problemTypes = await api('/api/meta/problem-types'); } catch { PG.problemTypes = null; }
+  const [aliases, problemTypes] = await Promise.all([
+    api('/api/user-aliases').catch(() => []),
+    api('/api/meta/problem-types').catch(() => null),
+  ]);
+  PG.aliases = aliases; PG.problemTypes = problemTypes;
   PG.aliasByLogin = {}; PG.aliasByGit = {};
   (PG.aliases || []).forEach((a) => {
     if (a.gitcode_login) PG.aliasByLogin[a.gitcode_login.toLowerCase()] = a.platform_username;
@@ -509,8 +512,10 @@ async function login(e) {
       username: document.getElementById('username').value,
       password: document.getElementById('password').value,
     });
-    await loadAliases();
+    // loadAliases 与首个页面的数据拉取并发（工作台渲染不依赖别名），省一轮串行往返
+    const p = loadAliases();
     showMain();
+    await p;
   } catch (err) {
     document.getElementById('loginErr').textContent = err.message;
   }
@@ -522,10 +527,19 @@ async function logout() {
   location.hash = '';
   showLogin();
 }
+// getStats：/api/stats 5s 缓存（工作台与导航角标同源，避免一进页面打两次）；
+// force=true 用于确认/删组等变更操作后绕过缓存。
+PG._statsCache = { at: 0, data: null };
+async function getStats(force) {
+  if (!force && Date.now() - PG._statsCache.at < 5000 && PG._statsCache.data) return PG._statsCache.data;
+  const d = await api('/api/stats');
+  PG._statsCache = { at: Date.now(), data: d };
+  return d;
+}
 // 侧栏「修复组待确认」角标
-async function refreshNavBadge() {
+async function refreshNavBadge(force) {
   try {
-    const s = await api('/api/stats');
+    const s = await getStats(force);
     const b = document.getElementById('navFgBadge');
     b.classList.toggle('hidden', !s.fix_groups_pending);
     b.textContent = `${s.fix_groups_pending} 待确认`;
@@ -654,11 +668,9 @@ async function pageDash() {
   setNav('dash'); setCrumb('工作台');
   renderIntoS(_s, '<div class="empty">加载中…</div>');
   try {
-    const [stats, libs] = await Promise.all([api('/api/stats'), api('/api/libraries')]);
-    // 每库进度 + 批次列表各一次聚合请求（消灭每库扇出的 N+1）
-    const [progAll, batchArr] = await Promise.all([
-      api('/api/libraries-progress'),
-      api('/api/batches'),
+    // 四个请求互相独立，一轮并发全发（原先后台串两轮，高 RTT 网络下白白多等一个往返）
+    const [stats, libs, progAll, batchArr] = await Promise.all([
+      getStats(), api('/api/libraries'), api('/api/libraries-progress'), api('/api/batches'),
     ]);
     const batchesMap = {};
     batchArr.forEach((b) => (batchesMap[b.library_id] = batchesMap[b.library_id] || []).push(b));
@@ -1942,7 +1954,7 @@ async function saveFixGroup(id) {
   const links = Object.entries(PG.fgLinks).flatMap(([t, arr]) => arr.map((l) => ({ target_type: t, target_id: l.target_id })));
   try {
     await apiPut(`/api/fix-groups/${id}`, { status: segVal('fgSeg') || PG.fgStatus, links });
-    refreshNavBadge();
+    refreshNavBadge(true);
     go('#/fixgroups');
   } catch (err) { alert(err.message); }
 }
@@ -1975,7 +1987,7 @@ async function doMoveCommit(commitId) {
   try {
     const r = await apiPut(`/api/fix-groups/${PG.fg.id}/commits`, body);
     closeModal();
-    refreshNavBadge();
+    refreshNavBadge(true);
     if (r.fix_group_id) go(`#/fixgroup/${r.fix_group_id}`); // 跳到目标组（新组或并入组）
     else route();
   } catch (err) { alert(err.message); }
@@ -1984,7 +1996,7 @@ async function delFixGroup(id) {
   if (!confirm('删除该修复组？（组内 commit 保留但不再展示；噪音组/空组清理由此处理）')) return;
   try {
     await apiDel(`/api/fix-groups/${id}`);
-    refreshNavBadge();
+    refreshNavBadge(true);
     go('#/fixgroups');
   } catch (err) { alert(err.message); }
 }
@@ -2920,8 +2932,9 @@ async function submitAddBatch() {
 (async () => {
   try {
     me = await api('/api/auth/me');
-    await loadAliases();
+    const p = loadAliases(); // 与首屏数据拉取并发
     showMain();
+    await p;
   } catch {
     showLogin();
   }

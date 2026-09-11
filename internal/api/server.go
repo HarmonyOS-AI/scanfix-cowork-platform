@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io/fs"
+	"log/slog"
 	"mime"
 	"net/http"
 	"path"
@@ -294,6 +295,10 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func writeErr(w http.ResponseWriter, status int, msg string) {
+	if status >= 500 {
+		// 500 详情进日志（访问日志只有状态码，排障需要错误原文）
+		slog.Error("内部错误", "status", status, "err", msg)
+	}
 	writeJSON(w, status, map[string]string{"error": msg})
 }
 
