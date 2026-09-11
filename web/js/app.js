@@ -381,7 +381,7 @@ function compileTag(s) { // 编译状态
   return tag('t-gray', s || '—');
 }
 function prStatusTag(s) {
-  const m = { '评审中': 't-purple', '已合入': 't-ok', '被拒': 't-bad', '已关闭': 't-gray' };
+  const m = { '评审中': 't-purple', '已合入': 't-ok', '已关闭': 't-gray' };
   return s ? tag(m[s] || 't-gray', s) : tag('t-gray', '未提交');
 }
 function upstreamResultTag(s) {
@@ -2388,7 +2388,7 @@ async function pagePRs() {
         ${fItem('库', `<input type="hidden" id="pr_lib_f">${pickHTML('prLib', libs.map((l) => ({ id: l.id, name: l.name })), pf.library_id, '全部', (id) => { document.getElementById('pr_lib_f').value = id; })}`)}
         ${fItem('库类型', `<select id="pr_type" style="width:auto">${libTypeOpts(pf.lib_type || '')}</select>`)}
         ${fItem('标签', msHTML('pr_tags', libTagOptions(libs), pf.tags))}
-        ${fItem('状态', msHTML('pr_status', ['评审中', '已合入', '被拒', '已关闭'], pf.status))}
+        ${fItem('状态', msHTML('pr_status', ['评审中', '已合入', '已关闭'], pf.status))}
         ${fItem('原库测试', msHTML('pr_result', ['待定', '通过', '不通过', '无结果'], pf.result))}
         ${fItem('目标分支', `<input type="text" id="pr_branch" style="width:110px" value="${esc(pf.branch || '')}">`)}
         ${fItem('关键字', `<input type="text" id="pr_q" placeholder="标题/链接/作者" style="width:170px" value="${esc(pf.q || '')}">`)}
@@ -2402,7 +2402,7 @@ async function pagePRs() {
         <div class="card-h"><b>目标库 PR（人工录入 + 白名单自动拉取）<span class="mono" style="font-weight:400"> ${filtered.length} / ${prs.length} 条</span></b></div>
         <div class="card-b" style="padding:0" id="prTableBox">
         ${tableHTML('prs', PR_COLUMNS, sorted, pf)}
-        <div style="padding:8px 12px;font-size:12px;color:var(--sub)">状态改为「被拒」或原库测试「不通过」时，关联修复组自动重开为修复中。</div>
+        <div style="padding:8px 12px;font-size:12px;color:var(--sub)">原库测试「不通过」时关联修复组自动重开为修复中；PR 被原库拒绝（未合入关闭）时，请开发在修复组手动「重开」。</div>
         </div>
       </div>`);
     if (_s !== PG._seq) return;
@@ -2475,7 +2475,7 @@ async function openPRUpdate(id) {
     <div class="modal-h"><b>更新 PR — ${esc(p.pr_title || p.pr_url)}</b><div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
     <div class="modal-b">
       ${canDev() ? `<div class="f-row"><label>状态（dev/admin）</label>
-        <select id="pu_status">${['评审中', '已合入', '被拒', '已关闭'].map((s) => `<option ${s === p.status ? 'selected' : ''}>${s}</option>`).join('')}</select></div>
+        <select id="pu_status">${['评审中', '已合入', '已关闭'].map((s) => `<option ${s === p.status ? 'selected' : ''}>${s}</option>`).join('')}</select></div>
       <div class="f-row"><label>关联修复组（可补挂/改挂）</label>
         <input type="hidden" id="pu_group" value="${esc(p.fix_group_id || '')}">
         ${pickHTML('puGrpPick', groupItems || [], p.fix_group_id || '', '不关联', (gid) => { document.getElementById('pu_group').value = gid; })}</div>` : ''}

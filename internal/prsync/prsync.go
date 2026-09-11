@@ -235,8 +235,8 @@ func (c *Client) PRCommitDetails(ctx context.Context, owner, repo string, number
 }
 
 // mapStatus GitCode state → 平台 PR 状态。
-// GitCode 只有 open/closed/merged，closed 是「已关闭」（多为重发替代，非被拒）；
-// 「被拒」是人工语义（回退修复中的触发条件），自动拉取不产生。
+// GitCode 只有 open/closed/merged，closed 是「已关闭」（多为重发替代）；
+// 平台状态与 GitCode 三态一一对应（迁移 0013 起不再设人工「被拒」）。
 func mapStatus(state string) string {
 	switch state {
 	case "open":
@@ -366,7 +366,7 @@ func syncLibrary(ctx context.Context, c *Client, st *store.Store, lib store.Libr
 			skipped++
 			continue
 		}
-		// 降噪：已关闭（合入/被拒）的历史 PR 不跟踪——只收 open 或库登记后创建的。
+		// 降噪：已关闭（合入/未合入）的历史 PR 不跟踪——只收 open 或库登记后创建的。
 		if pr.State != "open" && pr.CreatedAt.Unix() < libEpoch {
 			skipped++
 			continue

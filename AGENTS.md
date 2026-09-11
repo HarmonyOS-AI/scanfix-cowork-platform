@@ -21,7 +21,7 @@ VOD-SCAN 扫描修复协作平台：定时拉取私仓（gitcode.com/example-sca
 7. 验证测试集：开发在私仓分支提交 `fix_verify/test-cases.json`（related 字段声明关联），平台解析展示、测试点选；平台提供模板下载，内容只读
 8. 权限：三角色 admin/dev/test + 按库指派 dev_owner/test_owner；开发列 dev 写、测试列 test 写、admin 兼管
 9. 库/批次 admin 手动注册（网页 + API 双通道）
-10. 原库 PR 一期人工录入；**二期已落地白名单自动拉取**（internal/prsync + `sync.pr_auto_pull` 开关，作者白名单 `sync.pr_author_whitelist`（GitCode login）+ 滚动窗口 `sync.pr_since_days`，作者命中放开分支限制；closed→已关闭，「被拒」为纯人工语义；人工录入通道保留）
+10. 原库 PR 一期人工录入；**二期已落地白名单自动拉取**（internal/prsync + `sync.pr_auto_pull` 开关，作者白名单 `sync.pr_author_whitelist`（GitCode login）+ 滚动窗口 `sync.pr_since_days`，作者命中放开分支限制；closed→已关闭；人工录入通道保留）
 11. 部署：服务器已迁移 **203.0.113.10**（老 203.0.113.11 已停用），systemd 服务 `scanfix`，路径 `/opt/scanfix/`，运行用户 admin；已装 git + node v22（/opt/node）+ pi 0.74.2（admin 用户 `~/.pi/agent/models.json` 配 kimi-for-coding 主 / volceapi 备）
 12. 命名：项目 scanfix，仓库 scanfix-platform
 
@@ -41,7 +41,7 @@ internal/gitfetch/        私仓 mirror 管理（clone/update/purge、git show/l
 internal/parser/          五类产物解析器：whitebox（review 优先/crash+malfunction 兜底）、bugdemo（三格式：bug-demo-cases/index.json、testCases.ts+chunk、cases.ts CaseMeta）、blackbox（test-cases.json+demo-gen 编译状态）、graybox（仅报告表格行）、testsuite（fix_verify）；ParseBatch 编排，单类失败继续。
 internal/aggregate/       修复组聚合（同作者+时间窗+标题包含/编辑距离≥0.7 或文件 Jaccard≥0.5，增量归组）+ 问题族规则自动关联（file+symbol 一致+标题相似→挂族/建族，解析后自动执行）。
 internal/precheck/        pi agent AI 预审：新组→异步 job，全局串行+同库 debounce，多后端降级（opencode.backends：kimi-for-coding 主 / volceapi 备，fallback/roundrobin 可配；backends 空时退化为单后端 opencode 旧语义），容错解析 JSON links 落 fix_links source=ai，失败/登录过期降级 failed+admin 告警；暴露 RunPrompt/ParseJSONOutput 供 AI 归族复用。
-internal/prsync/          原库 PR 白名单自动拉取（sync.pr_auto_pull 开关）：作者白名单 pr_author_whitelist（GitCode login，命中时放开分支限制；空时退化为分支白名单：目标分支∈批次 base_branch 且源分支∈扫描/base 分支）+ 滚动窗口 pr_since_days（>0 时按「最近 N 天创建」口径，open 始终收）；pr_url 自然键 upsert 不覆盖人工字段；标题归一化自动关联修复组；closed→已关闭（「被拒」为纯人工语义，是回退修复中的唯一 PR 触发）；同步末尾清理非白名单自动 PR。
+internal/prsync/          原库 PR 白名单自动拉取（sync.pr_auto_pull 开关）：作者白名单 pr_author_whitelist（GitCode login，命中时放开分支限制；空时退化为分支白名单：目标分支∈批次 base_branch 且源分支∈扫描/base 分支）+ 滚动窗口 pr_since_days（>0 时按「最近 N 天创建」口径，open 始终收）；pr_url 自然键 upsert 不覆盖人工字段；标题归一化自动关联修复组；closed→已关闭；同步末尾清理非白名单自动 PR。
 internal/backup/          定时 VACUUM INTO 快照 + 裁剪（keep 可配）。
 internal/tlscert/         自签名 TLS 证书签发（按 tls_hosts + 本机 IP 生成 SAN；已存在则复用，换 IP 需 --regen-cert 删旧重签）。
 web/                      完整 SPA（照 docs/scanfix-prototype.html 实现）：hash 路由 #/xxx，14 页（工作台/批次四 tab/问题详情/用例详情/修复组列表+详情/问题总表(跨库)/问题族/测试集/PR/统计漏斗/admin），js/app.js 单文件，cookie 会话 api() 封装 + esc() 转义 + fmtTime()。**确认交互全站页面内联**（详情页右侧吸顶确认面板 + 上一条/下一条连续确认，列表页点确认格跳详情；测试集行内展开编辑器）；批次=分支统一展示 branch_name。
@@ -97,7 +97,7 @@ issue_families（问题族：cross_versions 由族内批次自动计算）+ upst
 关键口径（2026-08-31 二次评审定稿，详见设计文档 6.2 状态推进事件表）：
 - 有效问题 = 任一方（dev/test）判「是问题」；双方确认非问题 → 非问题关闭；漏斗统计两口径（任一方有效 / 测试确认有效）并存不混用。
 - 用例测试不通过 → 可关联既有问题或转出 `problem_type='case_found'` 问题（转出后 test_verdict 预填「是问题」），走同一状态机。
-- 回退：原库测试不通过 / PR 被拒 → 问题回「修复中」。
+- 回退：原库测试不通过 → 问题与关联修复组自动回「修复中」；PR 未合入被拒 → 开发在修复组手动「重开」。
 - 删库/删批单事务级联软删全部子表（`store.cascadeDeleteBatches`）。
 - 白盒问题的 L0/L1/L2 等级 = 开发确认时人工选的 `dev_severity`（Finding JSON 本身无等级字段，只有 evidence_level/checklist_category）；黑盒用例的 level L0/L1 才是扫描产物自带。
 
@@ -164,5 +164,5 @@ issue_families（问题族：cross_versions 由族内批次自动计算）+ upst
 - 阿里云 Workbench 网页终端粘贴长文本会吞字符（base64 损坏）：用 paste.rs 中转 + `curl` 拉取；写入 authorized_keys 后需 `restorecon -Rv ~/.ssh`（宝塔镜像 SELinux 上下文）。
 - 迁移 append 时注意数组升序（误插 0003 到 0002 前过）；`git log` 的 `^ref` 与路径顺序同上。
 - 外网访问必须 `https://<ip>:8081`（http:// 打 8081 会报「Client sent an HTTP request to an HTTPS server」；TLS 自签，浏览器需过证书警告）。
-- GitCode 的 PR 只有 open/closed/merged 三态：closed 多为重发替代 ≠ 被拒；「被拒」是平台纯人工语义。
+- GitCode 的 PR 只有 open/closed/merged 三态：closed 多为重发替代；平台 PR 状态对齐三态（评审中/已合入/已关闭），不再设人工「被拒」（迁移 0013）。
 

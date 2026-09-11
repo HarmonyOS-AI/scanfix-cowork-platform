@@ -282,7 +282,7 @@ CREATE TABLE IF NOT EXISTS upstream_prs (
   pr_author             TEXT,                    -- PR 作者（GitCode login；白名单过滤用）
   pr_title              TEXT,
   target_branch         TEXT,
-  status                TEXT CHECK (status IN ('评审中','已合入','被拒','已关闭')),
+  status                TEXT CHECK (status IN ('评审中','已合入','已关闭')),
   submitted_by          TEXT,
   submitted_at          INTEGER,
   updated_by            TEXT,

@@ -26,7 +26,7 @@ func (s *Store) MetaFilters(ctx context.Context) (*MetaFilters, error) {
 		CaseResults:      []string{"通过", "不通过", "待测试"},
 		DerivedStatuses:  []string{"待确认", "非问题关闭", "待修复", "修复中", "修复完成", "验证通过", "PR已提交", "已合入", "原库测试通过"},
 		FixGroupStatuses: []string{"待确认", "修复中", "修复完成"},
-		PRStatuses:       []string{"评审中", "已合入", "被拒", "已关闭"},
+		PRStatuses:       []string{"评审中", "已合入", "已关闭"},
 		UpstreamResults:  []string{"通过", "不通过", "待定", "无结果"},
 	}
 	pt, err := s.GetProblemTypes(ctx)

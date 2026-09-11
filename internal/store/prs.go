@@ -42,7 +42,7 @@ type PRInput struct {
 }
 
 func validPRStatus(s string) bool {
-	return s == "评审中" || s == "已合入" || s == "被拒" || s == "已关闭"
+	return s == "评审中" || s == "已合入" || s == "已关闭"
 }
 func validUpstreamResult(s string) bool {
 	return s == "通过" || s == "不通过" || s == "待定" || s == "无结果"
@@ -201,9 +201,10 @@ func (s *Store) UpdatePR(ctx context.Context, id string, in PRInput, by string) 
 	if err != nil {
 		return nil, err
 	}
-	// 回退闭环（设计 6.2）：PR 被拒或原库测试不通过 → 关联修复组自动重开（修复完成→修复中），
+	// 回退闭环（设计 6.2）：原库测试不通过 → 关联修复组自动重开（修复完成→修复中），
 	// 开发能在修复组列表看到需要继续修复，而非静默断裂。
-	if (cur.Status == "被拒" || cur.UpstreamTestResult == "不通过") && cur.FixGroupID != "" {
+	// PR 侧不设「被拒」状态（GitCode 三态之外的人工语义已移除）：真被拒由开发在修复组手动「重开」。
+	if cur.UpstreamTestResult == "不通过" && cur.FixGroupID != "" {
 		if _, err := s.DB.ExecContext(ctx,
 			`UPDATE fix_groups SET status='修复中' WHERE id=? AND status='修复完成' AND deleted_at IS NULL`,
 			cur.FixGroupID); err != nil {

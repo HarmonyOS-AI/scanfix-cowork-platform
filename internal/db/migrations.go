@@ -221,6 +221,15 @@ var migrations = []migration{
 			return nil
 		},
 	},
+	{
+		// PR 状态收敛为 GitCode 三态映射（评审中/已合入/已关闭）：移除纯人工语义「被拒」，
+		// 存量人工标的「被拒」归并为「已关闭」（回退修复改由「原库测试不通过」或修复组手动重开承担）。
+		ID: "0013_pr_status_drop_rejected",
+		Up: func(ctx context.Context, d *sql.DB) error {
+			_, err := d.ExecContext(ctx, `UPDATE upstream_prs SET status='已关闭' WHERE status='被拒'`)
+			return err
+		},
+	},
 }
 
 // runMigrations 按 schema_migrations 台账幂等重放未应用的迁移；迁移前对当前库做 VACUUM INTO 快照。

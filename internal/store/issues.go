@@ -23,8 +23,8 @@ func deriveFindingStatus(devVerdict, testVerdict string, groupStatuses []string,
 	if len(groupStatuses) == 0 {
 		return "待修复"
 	}
-	// 回退：最新 PR 被拒或原库测试不通过 → 修复中
-	if latestPRStatus == "被拒" || latestUpstream == "不通过" {
+	// 回退：原库测试不通过 → 修复中（PR 侧不再设「被拒」状态；真被拒由开发在修复组手动「重开」）
+	if latestUpstream == "不通过" {
 		return "修复中"
 	}
 	if latestUpstream == "通过" && latestPRStatus == "已合入" {
