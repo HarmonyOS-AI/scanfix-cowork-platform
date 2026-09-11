@@ -653,6 +653,8 @@ type PagedFindings struct {
 }
 
 // ListAllFindings 全局问题总表：全库检索 + 筛选 + 排序 + 分页（综合状态派生用批量链）。
+// 无综合状态筛选时走 SQL COUNT + LIMIT/OFFSET 下推，只对当页行做链式派生；
+// 有综合状态筛选时状态由链式派生得出无法下推，回退全量内存过滤。
 func (s *Store) ListAllFindings(ctx context.Context, f FindingFilter) (*PagedFindings, error) {
 	cond, args := findingCond(f)
 	sortCol, ok := findingSorts[f.Sort]
@@ -663,79 +665,111 @@ func (s *Store) ListAllFindings(ctx context.Context, f FindingFilter) (*PagedFin
 	if f.Desc {
 		dir = "DESC"
 	}
-	rows, err := s.DB.QueryContext(ctx, `
-		SELECT f.id,f.batch_id,f.finding_key,f.title,COALESCE(f.problem_type,''),COALESCE(f.checklist_category,''),
-		       COALESCE(f.file,''),COALESCE(f.line,0),COALESCE(f.symbol,''),COALESCE(f.description,''),
-		       COALESCE(f.needs_review,0),COALESCE(f.family_id,''),COALESCE(fam.title,''),
-		       COALESCE(f.dev_verdict,'待确认'),COALESCE(f.dev_problem_type,''),COALESCE(f.dev_severity,''),
-		       COALESCE(f.dev_note,''),COALESCE(f.dev_confirmed_by,''),COALESCE(f.dev_confirmed_at,0),
-		       COALESCE(f.test_verdict,'待确认'),COALESCE(f.test_note,''),COALESCE(f.test_confirmed_by,''),COALESCE(f.test_confirmed_at,0),
-		       COALESCE(l.name,''),COALESCE(b.framework_version,''),COALESCE(b.branch_name,''),
-		       COALESCE(l.dev_owner,''),COALESCE(l.test_owner,''),COALESCE(f.updated_at,0)
-		FROM whitebox_findings f
-		JOIN scan_batches b ON b.id=f.batch_id
-		JOIN libraries l ON l.id=b.library_id
-		LEFT JOIN issue_families fam ON fam.id=f.family_id
-		WHERE `+cond+` ORDER BY `+sortCol+` `+dir+`, f.finding_key`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []Finding{}
-	for rows.Next() {
-		var f2 Finding
-		if err := rows.Scan(&f2.ID, &f2.BatchID, &f2.FindingKey, &f2.Title, &f2.ProblemType, &f2.ChecklistCategory,
-			&f2.File, &f2.Line, &f2.Symbol, &f2.Description,
-			&f2.NeedsReview, &f2.FamilyID, &f2.FamilyTitle,
-			&f2.DevVerdict, &f2.DevProblemType, &f2.DevSeverity, &f2.DevNote, &f2.DevConfirmedBy, &f2.DevConfirmedAt,
-			&f2.TestVerdict, &f2.TestNote, &f2.TestConfirmedBy, &f2.TestConfirmedAt, &f2.LibraryName, &f2.FrameworkVersion, &f2.BranchName,
-			&f2.DevOwner, &f2.TestOwner, &f2.UpdatedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, f2)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	// 综合状态批量派生
-	ids := make([]string, len(out))
-	for i := range out {
-		ids[i] = out[i].ID
-	}
-	chains, err := s.loadChainsBatch(ctx, ids)
-	if err != nil {
-		return nil, err
-	}
-	for i := range out {
-		c := chains[out[i].ID]
-		if c == nil {
-			c = &findingChain{}
-		}
-		out[i].DerivedStatus = deriveFindingStatus(out[i].DevVerdict, out[i].TestVerdict,
-			c.GroupStatuses, c.VerifyTotal, c.VerifyPass, c.LatestPRStatus, c.LatestUpstreamRes)
-	}
-	// 综合状态筛选（派生后内存过滤，多值）
-	if len(f.Derived) > 0 {
-		set := map[string]bool{}
-		for _, v := range f.Derived {
-			set[v] = true
-		}
-		filtered := []Finding{}
-		for _, x := range out {
-			if set[x.DerivedStatus] {
-				filtered = append(filtered, x)
-			}
-		}
-		out = filtered
-	}
-	// 分页
 	if f.PageSize <= 0 {
 		f.PageSize = 50
 	}
 	if f.Page <= 0 {
 		f.Page = 1
 	}
-	total := len(out)
+	fromJoins := `FROM whitebox_findings f
+		JOIN scan_batches b ON b.id=f.batch_id
+		JOIN libraries l ON l.id=b.library_id
+		LEFT JOIN issue_families fam ON fam.id=f.family_id
+		WHERE ` + cond
+	scanRows := func(rows *sql.Rows) ([]Finding, error) {
+		out := []Finding{}
+		for rows.Next() {
+			var f2 Finding
+			if err := rows.Scan(&f2.ID, &f2.BatchID, &f2.FindingKey, &f2.Title, &f2.ProblemType, &f2.ChecklistCategory,
+				&f2.File, &f2.Line, &f2.Symbol, &f2.Description,
+				&f2.NeedsReview, &f2.FamilyID, &f2.FamilyTitle,
+				&f2.DevVerdict, &f2.DevProblemType, &f2.DevSeverity, &f2.DevNote, &f2.DevConfirmedBy, &f2.DevConfirmedAt,
+				&f2.TestVerdict, &f2.TestNote, &f2.TestConfirmedBy, &f2.TestConfirmedAt, &f2.LibraryName, &f2.FrameworkVersion, &f2.BranchName,
+				&f2.DevOwner, &f2.TestOwner, &f2.UpdatedAt); err != nil {
+				return nil, err
+			}
+			out = append(out, f2)
+		}
+		return out, rows.Err()
+	}
+	derive := func(out []Finding) error {
+		if len(out) == 0 {
+			return nil
+		}
+		ids := make([]string, len(out))
+		for i := range out {
+			ids[i] = out[i].ID
+		}
+		chains, err := s.loadChainsBatch(ctx, ids)
+		if err != nil {
+			return err
+		}
+		for i := range out {
+			c := chains[out[i].ID]
+			if c == nil {
+				c = &findingChain{}
+			}
+			out[i].DerivedStatus = deriveFindingStatus(out[i].DevVerdict, out[i].TestVerdict,
+				c.GroupStatuses, c.VerifyTotal, c.VerifyPass, c.LatestPRStatus, c.LatestUpstreamRes)
+		}
+		return nil
+	}
+	selectCols := `SELECT f.id,f.batch_id,f.finding_key,f.title,COALESCE(f.problem_type,''),COALESCE(f.checklist_category,''),
+	       COALESCE(f.file,''),COALESCE(f.line,0),COALESCE(f.symbol,''),COALESCE(f.description,''),
+	       COALESCE(f.needs_review,0),COALESCE(f.family_id,''),COALESCE(fam.title,''),
+	       COALESCE(f.dev_verdict,'待确认'),COALESCE(f.dev_problem_type,''),COALESCE(f.dev_severity,''),
+	       COALESCE(f.dev_note,''),COALESCE(f.dev_confirmed_by,''),COALESCE(f.dev_confirmed_at,0),
+	       COALESCE(f.test_verdict,'待确认'),COALESCE(f.test_note,''),COALESCE(f.test_confirmed_by,''),COALESCE(f.test_confirmed_at,0),
+	       COALESCE(l.name,''),COALESCE(b.framework_version,''),COALESCE(b.branch_name,''),
+	       COALESCE(l.dev_owner,''),COALESCE(l.test_owner,''),COALESCE(f.updated_at,0) `
+	order := ` ORDER BY ` + sortCol + ` ` + dir + `, f.finding_key`
+
+	if len(f.Derived) == 0 {
+		// 快路径：COUNT + 分页下推
+		var total int
+		if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) `+fromJoins, args...).Scan(&total); err != nil {
+			return nil, err
+		}
+		qargs := append(append([]any{}, args...), f.PageSize, (f.Page-1)*f.PageSize)
+		rows, err := s.DB.QueryContext(ctx, selectCols+fromJoins+order+` LIMIT ? OFFSET ?`, qargs...)
+		if err != nil {
+			return nil, err
+		}
+		out, err := scanRows(rows)
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+		if err := derive(out); err != nil {
+			return nil, err
+		}
+		return &PagedFindings{Total: total, Items: out}, nil
+	}
+
+	// 慢路径（有综合状态筛选）：全量派生后内存过滤分页
+	rows, err := s.DB.QueryContext(ctx, selectCols+fromJoins+order, args...)
+	if err != nil {
+		return nil, err
+	}
+	out, err := scanRows(rows)
+	rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	if err := derive(out); err != nil {
+		return nil, err
+	}
+	set := map[string]bool{}
+	for _, v := range f.Derived {
+		set[v] = true
+	}
+	filtered := []Finding{}
+	for _, x := range out {
+		if set[x.DerivedStatus] {
+			filtered = append(filtered, x)
+		}
+	}
+	total := len(filtered)
 	start := (f.Page - 1) * f.PageSize
 	if start > total {
 		start = total
@@ -744,5 +778,5 @@ func (s *Store) ListAllFindings(ctx context.Context, f FindingFilter) (*PagedFin
 	if end > total {
 		end = total
 	}
-	return &PagedFindings{Total: total, Items: out[start:end]}, nil
+	return &PagedFindings{Total: total, Items: filtered[start:end]}, nil
 }

@@ -165,3 +165,4 @@ issue_families（问题族：cross_versions 由族内批次自动计算）+ upst
 - 迁移 append 时注意数组升序（误插 0003 到 0002 前过）；`git log` 的 `^ref` 与路径顺序同上。
 - 外网访问必须 `https://<ip>:8081`（http:// 打 8081 会报「Client sent an HTTP request to an HTTPS server」；TLS 自签，浏览器需过证书警告）。
 - GitCode 的 PR 只有 open/closed/merged 三态：closed 多为重发替代 ≠ 被拒；「被拒」是平台纯人工语义。
+

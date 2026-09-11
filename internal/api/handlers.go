@@ -152,6 +152,16 @@ func (s *Server) listBatches(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, out)
 }
 
+// listAllBatches GET /api/batches（跨库批次一次返回带库名/类型，替代前端按库扇出请求）。
+func (s *Server) listAllBatches(w http.ResponseWriter, r *http.Request) {
+	out, err := s.st.ListAllBatches(r.Context())
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, out)
+}
+
 func (s *Server) createBatch(w http.ResponseWriter, r *http.Request) {
 	who := auth.FromContext(r.Context())
 	var in store.BatchInput

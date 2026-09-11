@@ -643,13 +643,13 @@ async function pageDash() {
   renderIntoS(_s, '<div class="empty">加载中…</div>');
   try {
     const [stats, libs] = await Promise.all([api('/api/stats'), api('/api/libraries')]);
-    // 每库并发拉进度 + 批次列表（「进入批次」需要批次 id）
-    // 一次拉全库进度（消灭每库两请求的 N+1）
+    // 每库进度 + 批次列表各一次聚合请求（消灭每库扇出的 N+1）
     const [progAll, batchArr] = await Promise.all([
       api('/api/libraries-progress'),
-      Promise.all(libs.map((l) => api(`/api/libraries/${l.id}/batches`))),
+      api('/api/batches'),
     ]);
-    const batchesMap = Object.fromEntries(libs.map((l, i) => [l.id, batchArr[i]]));
+    const batchesMap = {};
+    batchArr.forEach((b) => (batchesMap[b.library_id] = batchesMap[b.library_id] || []).push(b));
     const exMap = Object.fromEntries(libs.map((l) => [l.id, { prog: progAll[l.id] || {}, batches: batchesMap[l.id] || [] }]));
     PG.libs = libs; PG.prog = exMap;
     // 待确认口径按角色：dev 看开发列、test 看测试列、admin 并列展示
@@ -2114,16 +2114,13 @@ async function pageFamilies() {
     PG.famLib = PG.famLib ?? '';
     PG.famType = PG.famType ?? '';
     PG.famCross = PG.famCross ?? '';
-    // 默认全部库：并发拉取各库族列表，按库分组展示（库内共性优先；全部视图按库名排序）
+    // 默认全部库：服务端一次聚合（族带 library_name/library_type），库内共性优先
     let fams = [];
     if (PG.famLib) {
       fams = await api(`/api/libraries/${PG.famLib}/families`);
     } else {
-      const per = await Promise.all(libs.filter((l) => !PG.famType || l.project_type === PG.famType).map(async (l) => {
-        try { return (await api(`/api/libraries/${l.id}/families`)).map((f) => ({ ...f, library_name: l.name })); }
-        catch { return []; }
-      }));
-      fams = per.flat();
+      fams = await api('/api/families');
+      if (PG.famType) fams = fams.filter((f) => f.library_type === PG.famType);
     }
     if (PG.famCross === 'cross') fams = fams.filter((f) => f.is_cross_version);
     if (PG.famCross === 'single') fams = fams.filter((f) => !f.is_cross_version);
@@ -2139,12 +2136,13 @@ async function pageFamilies() {
           ${f.is_cross_version ? tag('t-purple', '跨版本共性 ' + (f.cross_versions || []).join('/')) : tag('t-gray', '单版本')}
           <span class="mono">${f.finding_count} 条</span>
           ${f.note ? `<span class="mono" style="font-weight:400">${esc(f.note)}</span>` : ''}
-          ${(f.linked_groups || []).length ? `<span style="font-size:12px">修复组：${f.linked_groups.map((g2) => `<span class="link" onclick="go('#/fixgroup/${g2.id}')">${esc(g2.title)}</span>${g2.source === 'pr' ? tag('t-purple', 'PR') : ''} ${statusTag(g2.status)}`).join(' ') || ''}</span>` : ''}
           <div class="spacer"></div>
           ${canDev() ? `<button class="btn btn-sm" onclick="openAddMember('${f.id}','${f.library_id}')">添加成员</button>
           <button class="btn btn-sm" onclick="editFamily('${f.id}','${esc(f.title)}','${esc(f.note || '')}')">改名</button>
           <button class="btn btn-sm" onclick="delFamily('${f.id}','${esc(f.title)}')">删族</button>` : ''}
         </div>
+        ${(f.linked_groups || []).length ? `<div style="padding:8px 14px;border-bottom:1px solid var(--line);font-size:12px;color:var(--sub)">修复组：
+          ${f.linked_groups.map((g2) => `<div style="margin:3px 0 0 1em"><span class="link" onclick="go('#/fixgroup/${g2.id}')">${esc(g2.title)}</span> ${g2.source === 'pr' ? tag('t-purple', 'PR') : ''} ${statusTag(g2.status)}</div>`).join('')}</div>` : ''}
         <div class="card-b" style="padding:0">
         ${tableHTML('families', FAM_MEMBER_COLUMNS, (f.members || []).map((m) => ({ ...m, _fid: f.id })), null)}
         </div>
@@ -2166,7 +2164,7 @@ async function pageFamilies() {
           ${canDev() && PG.famLib ? '<button class="btn btn-sm btn-pri" id="aiMergeBtn" onclick="aiMergeFamilies()">AI 归族（本库）</button>' : ''}
         </div>
       </div>
-      ${cards || '<div class="card"><div class="empty">该库暂无问题族（可在问题详情页「挂入问题族」创建，或等规则自动归族）</div></div>'}`);
+      ${cards || '<div class="card"><div class="empty">该库暂无问题族</div></div>'}`);
   } catch (err) { pageError(err); }
 }
 function editFamily(id, title, note) {
@@ -2256,12 +2254,8 @@ async function delFamily(id, title) {
 // ==================== 8. 验证测试集 #/testsuites ====================
 PG.tsBatch = PG.tsBatch || '';
 async function allBatches() {
-  // 全部批次：库列表 → 每库批次汇总
-  const libs = await api('/api/libraries');
-  const per = await Promise.all(libs.map((l) => api(`/api/libraries/${l.id}/batches`)));
-  const out = [];
-  libs.forEach((l, i) => per[i].forEach((b) => out.push({ ...b, library_name: l.name, library_type: l.project_type })));
-  return out;
+  // 全部批次：服务端一次聚合返回（含 library_name/library_type）
+  return await api('/api/batches');
 }
 // TS_COLUMNS 验证测试集用例列定义（行内编辑器 colspan 取可见列数）
 const TS_COLUMNS = [
@@ -2365,11 +2359,11 @@ const PR_COLUMNS = [
   { key: 'author', label: '作者', sortable: true, sortVal: (p) => p.pr_author || '', render: (p) => esc(aliasName(p.pr_author)) },
   { key: 'library', label: '库 / 目标分支', sortable: true, sortVal: (p) => p.library_name, render: (p) => `${esc(p.library_name)}<div class="mono" style="font-size:11px">${esc(p.target_branch || '')}</div>` },
   { key: 'group', label: '关联修复组', render: (p) => p.fix_group_id
-    ? `<span class="link mono" onclick="event.stopPropagation();go('#/fixgroup/${p.fix_group_id}')">${esc(p.fix_group_title || p.fix_group_id.slice(0, 8))}</span>` : '<span class="mono">—</span>' },
+    ? `<span class="link" onclick="event.stopPropagation();go('#/fixgroup/${p.fix_group_id}')">${esc(p.fix_group_title || p.fix_group_id.slice(0, 8))}</span>` : '<span class="mono">—</span>' },
   { key: 'status', label: '状态', sortable: true, sortVal: (p) => p.status, render: (p) => prStatusTag(p.status) },
   { key: 'upstream', label: '原库测试', render: (p) => upstreamResultTag(p.upstream_test_result) + (p.upstream_test_note ? `<div style="font-size:12px;color:var(--sub)" title="${esc(p.upstream_test_note)}">${esc(p.upstream_test_note.slice(0, 30))}</div>` : '') + confirmSub(p.updated_by, p.upstream_test_at) },
   { key: 'submitted_at', label: '录入', sortable: true, sortVal: (p) => p.submitted_at, cls: 'mono muted', render: (p) => fmtTimeBr(p.submitted_at) + (p.submitted_by ? `<div style="font-size:11px">${esc(p.submitted_by)}</div>` : '') },
-  { key: '_act', label: '', always: true, cls: 'mono', render: (p) => `<button class="btn btn-sm" onclick="event.stopPropagation();openPRUpdate('${p.id}')">更新</button>
+  { key: '_act', label: '', always: true, render: (p) => `<button class="btn btn-sm" onclick="event.stopPropagation();openPRUpdate('${p.id}')">更新</button>
     ${canDev() ? `<button class="btn btn-sm" onclick="event.stopPropagation();delPR('${p.id}')">删</button>` : ''}` },
 ];
 LISTCOLS.prs = { label: '目标库 PR', columns: PR_COLUMNS.filter((c) => c.key !== '_act') };
@@ -2640,7 +2634,7 @@ const ADMLIB_COLUMNS = [
   { key: 'tags', label: '标签', render: (l) => tagsHTML(l.tags) },
   { key: 'owners', label: '负责人', sortable: true, sortVal: (l) => l.dev_owner || '', render: (l) => ownerCell(l.dev_owner, l.test_owner) },
   { key: 'batch_count', label: '批次', sortable: true, sortVal: (l) => l.batch_count || 0, cls: 'mono', render: (l) => String(l.batch_count) },
-  { key: '_act', label: '', always: true, cls: 'mono', render: (l) => `
+  { key: '_act', label: '', always: true, render: (l) => `
     <button class="btn btn-sm" onclick="openEditLib('${l.id}')">编辑</button>
     <button class="btn btn-sm" onclick="delLib('${l.id}','${esc(l.name)}')">删除</button>` },
 ];

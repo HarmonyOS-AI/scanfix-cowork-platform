@@ -177,6 +177,50 @@ var migrations = []migration{
 			return err
 		},
 	},
+	{
+		// 清理问题族建族套话备注（规则自动建族/AI 归族建族）：来源已由 created_by 记录，
+		// 每条族卡重复展示无信息量，新建族已不再写入（aggregate/families.go、family_handlers.go）。
+		ID: "0010_family_note_cleanup",
+		Up: func(ctx context.Context, d *sql.DB) error {
+			_, err := d.ExecContext(ctx, `UPDATE issue_families SET note=NULL
+				WHERE note IN ('规则自动建族（file+symbol+标题相似）','AI 归族建族')`)
+			return err
+		},
+	},
+	{
+		// 修复存量被截断的自动建族标题：建族时曾截断到 60 字符（已取消），
+		// 若族标题是某成员问题标题的前缀，则回填该成员的完整标题（取最长匹配，幂等）。
+		ID: "0011_family_title_restore",
+		Up: func(ctx context.Context, d *sql.DB) error {
+			_, err := d.ExecContext(ctx, `UPDATE issue_families SET title = (
+				SELECT w.title FROM whitebox_findings w
+				WHERE w.family_id = issue_families.id AND w.deleted_at IS NULL
+				  AND substr(w.title, 1, length(issue_families.title)) = issue_families.title
+				ORDER BY length(w.title) DESC LIMIT 1)
+			WHERE created_by = 'auto' AND deleted_at IS NULL AND EXISTS (
+				SELECT 1 FROM whitebox_findings w
+				WHERE w.family_id = issue_families.id AND w.deleted_at IS NULL
+				  AND length(w.title) > length(issue_families.title)
+				  AND substr(w.title, 1, length(issue_families.title)) = issue_families.title)`)
+			return err
+		},
+	},
+	{
+		// 性能：补修复组相关高频过滤/关联列索引（ListFixGroups 相关子查询、链路查询都打在这几列上，此前全表扫描）。
+		ID: "0012_fixgroup_indexes",
+		Up: func(ctx context.Context, d *sql.DB) error {
+			for _, q := range []string{
+				`CREATE INDEX IF NOT EXISTS ix_fix_commits_group ON fix_commits(fix_group_id) WHERE deleted_at IS NULL`,
+				`CREATE INDEX IF NOT EXISTS ix_upstream_prs_group ON upstream_prs(fix_group_id) WHERE deleted_at IS NULL`,
+				`CREATE INDEX IF NOT EXISTS ix_fix_groups_lib ON fix_groups(library_id) WHERE deleted_at IS NULL`,
+			} {
+				if _, err := d.ExecContext(ctx, q); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	},
 }
 
 // runMigrations 按 schema_migrations 台账幂等重放未应用的迁移；迁移前对当前库做 VACUUM INTO 快照。

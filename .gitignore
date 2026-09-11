@@ -23,6 +23,7 @@
 
 # CodeBuddy 本地工作区（内含 SSH 私钥/生产配置，绝不提交！）
 /.codebuddy/
+/todo
 
 # Node 误生成（本项目无 Node 依赖）
 /package-lock.json

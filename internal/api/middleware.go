@@ -1,6 +1,7 @@
 package api
 
 import (
+	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -67,9 +68,52 @@ func (w *statusRecorder) Flush() {
 	}
 }
 
-// chain 组合中间件：安全响应头 -> requestID -> 访问日志 -> panic 兜底 -> 业务 handler。
+// chain 组合中间件：安全响应头 -> requestID -> 访问日志 -> gzip -> panic 兜底 -> 业务 handler。
 func (s *Server) chain(h http.Handler) http.Handler {
-	return securityHeaders(s.withRequestID(s.accessLog(s.recoverPanic(h))))
+	return securityHeaders(s.withRequestID(s.accessLog(gzipMiddleware(s.recoverPanic(h)))))
+}
+
+// gzipResponseWriter 惰性切换压缩输出：204/304 等无体响应不带 Content-Encoding。
+type gzipResponseWriter struct {
+	http.ResponseWriter
+	gz *gzip.Writer
+	on bool
+}
+
+func (w *gzipResponseWriter) WriteHeader(code int) {
+	if code == http.StatusNoContent || code == http.StatusNotModified {
+		w.ResponseWriter.WriteHeader(code)
+		return
+	}
+	w.Header().Set("Content-Encoding", "gzip")
+	w.Header().Add("Vary", "Accept-Encoding")
+	w.Header().Del("Content-Length")
+	w.on = true
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *gzipResponseWriter) Write(b []byte) (int, error) {
+	if !w.on {
+		w.WriteHeader(http.StatusOK)
+	}
+	return w.gz.Write(b)
+}
+
+// gzipMiddleware 对声明 Accept-Encoding: gzip 的客户端压缩响应（app.js/API JSON 是体积大头）。
+func gzipMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		gz, err := gzip.NewWriterLevel(w, gzip.DefaultCompression)
+		if err != nil {
+			next.ServeHTTP(w, r)
+			return
+		}
+		defer gz.Close()
+		next.ServeHTTP(&gzipResponseWriter{ResponseWriter: w, gz: gz}, r)
+	})
 }
 
 // securityHeaders 基础安全响应头（SPA 内联脚本多，严格 CSP 暂不上）。

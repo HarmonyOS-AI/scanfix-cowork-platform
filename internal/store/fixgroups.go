@@ -109,6 +109,11 @@ func (s *Store) ListFixGroups(ctx context.Context, libraryID, status string) ([]
 		cond += ` AND g.status=?`
 		args = append(args, status)
 	}
+	return s.queryFixGroups(ctx, cond, args)
+}
+
+// queryFixGroups 修复组查询共用实现（列表与单组详情同口径，单组直查避免拉全量再内存找）。
+func (s *Store) queryFixGroups(ctx context.Context, cond string, args []any) ([]FixGroup, error) {
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT g.id,g.library_id,COALESCE(lib.name,''),g.title,COALESCE(g.status,''),
 		       COALESCE(g.dev_confirmed_by,''),COALESCE(g.dev_confirmed_at,0),
@@ -148,20 +153,14 @@ func (s *Store) ListFixGroups(ctx context.Context, libraryID, status string) ([]
 
 // GetFixGroup 组详情：组 + commits + 组级 links（commit 级覆盖随 commits 的 override 返回）。
 func (s *Store) GetFixGroup(ctx context.Context, id string) (*FixGroup, error) {
-	list, err := s.ListFixGroups(ctx, "", "")
+	list, err := s.queryFixGroups(ctx, `g.deleted_at IS NULL AND g.id=?`, []any{id})
 	if err != nil {
 		return nil, err
 	}
-	var g *FixGroup
-	for i := range list {
-		if list[i].ID == id {
-			g = &list[i]
-			break
-		}
-	}
-	if g == nil {
+	if len(list) == 0 {
 		return nil, nil
 	}
+	g := &list[0]
 	// commits（含批次分支）
 	crows, err := s.DB.QueryContext(ctx, `
 		SELECT c.id,c.fix_group_id,c.batch_id,COALESCE(b.branch_name,''),

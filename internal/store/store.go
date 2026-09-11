@@ -281,6 +281,40 @@ func (s *Store) ListBatches(ctx context.Context, libraryID string) ([]ScanBatch,
 	return out, rows.Err()
 }
 
+// ScanBatchWithLib 带库名/库类型的批次（跨库汇总视图用）。
+type ScanBatchWithLib struct {
+	ScanBatch
+	LibraryName string `json:"library_name"`
+	LibraryType string `json:"library_type"`
+}
+
+// ListAllBatches 全库批次一次查（替代前端按库扇出 N 次单库批次请求）。
+func (s *Store) ListAllBatches(ctx context.Context) ([]ScanBatchWithLib, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT b.id,b.library_id,b.branch_name,COALESCE(b.framework_version,''),COALESCE(b.batch_date,''),
+		       COALESCE(b.base_branch,''),COALESCE(b.head_sha,''),COALESCE(b.baseline_sha,''),
+		       COALESCE(b.last_synced_at,0),COALESCE(b.sync_status,'pending'),COALESCE(b.sync_error,''),
+		       COALESCE(b.created_by,''),b.created_at,
+		       COALESCE(l.name,''),COALESCE(l.project_type,'')
+		FROM scan_batches b JOIN libraries l ON l.id=b.library_id
+		WHERE b.deleted_at IS NULL AND l.deleted_at IS NULL ORDER BY b.created_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ScanBatchWithLib{}
+	for rows.Next() {
+		var b ScanBatchWithLib
+		if err := rows.Scan(&b.ID, &b.LibraryID, &b.BranchName, &b.FrameworkVersion, &b.BatchDate,
+			&b.BaseBranch, &b.HeadSHA, &b.BaselineSHA, &b.LastSyncedAt, &b.SyncStatus, &b.SyncError,
+			&b.CreatedBy, &b.CreatedAt, &b.LibraryName, &b.LibraryType); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) GetBatch(ctx context.Context, id string) (*ScanBatch, error) {
 	row := s.DB.QueryRowContext(ctx,
 		`SELECT `+batchCols+` FROM scan_batches WHERE id=? AND deleted_at IS NULL`, id)

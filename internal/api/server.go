@@ -2,10 +2,16 @@
 package api
 
 import (
+	"crypto/sha1"
+	"encoding/hex"
 	"encoding/json"
 	"io/fs"
+	"mime"
 	"net/http"
+	"path"
 	"strconv"
+	"strings"
+	"sync"
 	"time"
 
 	"scanfix/internal/aggregate"
@@ -59,6 +65,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/libraries/{id}", s.auth(s.updateLibrary, true))
 	mux.HandleFunc("DELETE /api/libraries/{id}", s.auth(s.deleteLibrary, true))
 	mux.HandleFunc("GET /api/libraries/{id}/batches", s.auth(s.listBatches, false))
+	mux.HandleFunc("GET /api/batches", s.auth(s.listAllBatches, false))
 
 	// 扫描批次
 	mux.HandleFunc("POST /api/libraries/{id}/batches", s.auth(s.createBatch, true))
@@ -118,6 +125,7 @@ func (s *Server) Handler() http.Handler {
 
 	// 问题族（人工建族/挂族/摘族，写操作 dev/admin）
 	mux.HandleFunc("GET /api/libraries/{id}/families", s.auth(s.listFamilies, false))
+	mux.HandleFunc("GET /api/families", s.auth(s.listAllFamilies, false))
 	mux.HandleFunc("POST /api/libraries/{id}/families", s.auth(s.createFamily, false))
 	mux.HandleFunc("POST /api/libraries/{id}/families/ai-merge", s.auth(s.aiMergeFamilies, false))
 	mux.HandleFunc("PUT /api/families/{id}", s.auth(s.updateFamily, false))
@@ -175,25 +183,57 @@ func (s *Server) auth(next http.HandlerFunc, adminOnly bool) http.HandlerFunc {
 }
 
 // spa 服务内嵌前端：命中文件则返回，否则回退 index.html。
+// embed 文件 ModTime 为零，http.FileServer 发不出 Last-Modified，浏览器每次都全量重传；
+// 这里自行读字节（embed 常驻内存，成本低）算内容 ETag，配合 no-cache 让刷新/重开页面走 304。
 func (s *Server) spa() http.Handler {
-	fileServer := http.FileServer(http.FS(s.webFS))
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		p := r.URL.Path
-		if p == "/" {
-			p = "/index.html"
+	type cachedFile struct {
+		data  []byte
+		etag  string
+		ctype string
+	}
+	var mu sync.Mutex
+	cache := map[string]*cachedFile{} // 进程内不变（embed），缓存安全
+	load := func(name string) *cachedFile {
+		mu.Lock()
+		defer mu.Unlock()
+		if cf, ok := cache[name]; ok {
+			return cf
 		}
-		if _, err := fs.Stat(s.webFS, p[1:]); err != nil {
-			// 未命中静态文件 -> 返回 index.html（前端路由）
-			b, e := fs.ReadFile(s.webFS, "index.html")
-			if e != nil {
+		b, err := fs.ReadFile(s.webFS, name)
+		if err != nil {
+			return nil
+		}
+		sum := sha1.Sum(b)
+		ctype := mime.TypeByExtension(path.Ext(name))
+		if ctype == "" {
+			ctype = "application/octet-stream"
+		}
+		cf := &cachedFile{data: b, etag: `"` + hex.EncodeToString(sum[:8]) + `"`, ctype: ctype}
+		cache[name] = cf
+		return cf
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := strings.TrimPrefix(r.URL.Path, "/")
+		if p == "" {
+			p = "index.html"
+		}
+		cf := load(p)
+		if cf == nil {
+			// 未命中静态文件 -> 回退 index.html（前端路由）
+			if cf = load("index.html"); cf == nil {
 				http.NotFound(w, r)
 				return
 			}
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			_, _ = w.Write(b)
+		}
+		h := w.Header()
+		h.Set("Content-Type", cf.ctype)
+		h.Set("ETag", cf.etag)
+		h.Set("Cache-Control", "no-cache") // 每次都来校验，ETag 命中则 304 不传体
+		if r.Header.Get("If-None-Match") == cf.etag {
+			w.WriteHeader(http.StatusNotModified)
 			return
 		}
-		fileServer.ServeHTTP(w, r)
+		_, _ = w.Write(cf.data)
 	})
 }
 

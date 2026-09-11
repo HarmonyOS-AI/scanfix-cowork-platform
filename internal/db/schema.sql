@@ -202,6 +202,7 @@ CREATE TABLE IF NOT EXISTS fix_groups (
   updated_at         INTEGER NOT NULL DEFAULT (strftime('%s','now')),
   deleted_at         INTEGER
 );
+CREATE INDEX IF NOT EXISTS ix_fix_groups_lib ON fix_groups(library_id) WHERE deleted_at IS NULL;
 -- 注：uq_fix_groups_pr 唯一索引不在此建（老库启动时 schema 先于迁移执行，列还不存在会炸）；
 -- 由迁移 0005 在建列后创建（IF NOT EXISTS，新库同样覆盖到）。
 
@@ -222,6 +223,7 @@ CREATE TABLE IF NOT EXISTS fix_commits (
   deleted_at     INTEGER
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_fix_commits ON fix_commits(batch_id, sha) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS ix_fix_commits_group ON fix_commits(fix_group_id) WHERE deleted_at IS NULL;
 
 -- 关联（修复组/commit ↔ 四类条目）
 CREATE TABLE IF NOT EXISTS fix_links (
@@ -292,6 +294,7 @@ CREATE TABLE IF NOT EXISTS upstream_prs (
   deleted_at            INTEGER
 );
 CREATE INDEX IF NOT EXISTS ix_upstream_prs_lib ON upstream_prs(library_id) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS ix_upstream_prs_group ON upstream_prs(fix_group_id) WHERE deleted_at IS NULL;
 
 -- 审计日志（失败不影响主流程；统计归因不依赖本表）
 CREATE TABLE IF NOT EXISTS audit_log (

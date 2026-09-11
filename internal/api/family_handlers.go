@@ -10,6 +10,7 @@ import (
 
 	"scanfix/internal/auth"
 	"scanfix/internal/precheck"
+	"scanfix/internal/store"
 )
 
 // listFamilies GET /api/libraries/{id}/families
@@ -18,6 +19,29 @@ func (s *Server) listFamilies(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
+	}
+	writeJSON(w, 200, out)
+}
+
+// listAllFamilies GET /api/families（跨库问题族一次返回，替代前端按库扇出 25 次请求）。
+func (s *Server) listAllFamilies(w http.ResponseWriter, r *http.Request) {
+	libs, err := s.st.ListLibraries(r.Context())
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	out := []store.IssueFamily{}
+	for _, l := range libs {
+		fams, err := s.st.ListFamilies(r.Context(), l.ID)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		for i := range fams {
+			fams[i].LibraryName = l.Name
+			fams[i].LibraryType = l.ProjectType
+		}
+		out = append(out, fams...)
 	}
 	writeJSON(w, 200, out)
 }
@@ -239,7 +263,7 @@ func (s *Server) aiMergeFamilies(w http.ResponseWriter, r *http.Request) {
 			if title == "" {
 				continue
 			}
-			fam, err := s.st.CreateFamily(r.Context(), libraryID, title, "AI 归族建族", id.Username)
+			fam, err := s.st.CreateFamily(r.Context(), libraryID, title, "", id.Username)
 			if err != nil {
 				skipped = append(skipped, a.FindingKey+"(建族失败)")
 				continue

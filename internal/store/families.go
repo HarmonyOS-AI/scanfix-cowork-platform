@@ -34,6 +34,9 @@ type IssueFamily struct {
 	LinkedGroups   []FamilyGroup  `json:"linked_groups,omitempty"` // 经成员问题的组级 links 反查（PR/扫描组）
 	CreatedBy      string         `json:"created_by"`
 	CreatedAt      int64          `json:"created_at"`
+	// 跨库汇总视图附加字段（ListFamilies 单库调用时为空）
+	LibraryName string `json:"library_name,omitempty"`
+	LibraryType string `json:"library_type,omitempty"`
 }
 
 // FamilyGroup 族关联的修复组（列表页「关联修复组」行用）。
@@ -76,59 +79,49 @@ func (s *Store) ListFamilies(ctx context.Context, libraryID string) ([]IssueFami
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	// 装配成员详情（批次标签 + 综合状态）：先收集全部成员，再批量派生（避免逐条链式查询）
+	// 装配成员详情（批次标签 + 综合状态）：一次批量查出全部族的成员（避免逐族 N+1），再批量派生
 	type memberRow struct {
 		famIdx int
 		m      FamilyMember
 	}
 	memberRows := []memberRow{}
-	for i := range out {
+	verdicts := make(map[string][2]string)
+	if len(out) > 0 {
+		famIDs := make([]string, len(out))
+		famIdx := make(map[string]int, len(out))
+		for i := range out {
+			famIDs[i] = out[i].ID
+			famIdx[out[i].ID] = i
+			out[i].Members = []FamilyMember{}
+		}
 		mrows, err := s.DB.QueryContext(ctx, `
-			SELECT f.id,f.finding_key,f.title,f.batch_id, b.branch_name,
+			SELECT f.family_id,f.id,f.finding_key,f.title,f.batch_id, b.branch_name,
 			       COALESCE(f.dev_verdict,'待确认'),COALESCE(f.test_verdict,'待确认')
 			FROM whitebox_findings f JOIN scan_batches b ON b.id=f.batch_id AND b.deleted_at IS NULL
-			WHERE f.family_id=? AND f.deleted_at IS NULL ORDER BY b.framework_version, f.finding_key`, out[i].ID)
+			WHERE f.family_id IN (SELECT value FROM json_each(?)) AND f.deleted_at IS NULL
+			ORDER BY f.family_id, b.framework_version, f.finding_key`, toJSON(famIDs))
 		if err != nil {
 			return nil, err
 		}
-		out[i].Members = []FamilyMember{}
 		for mrows.Next() {
+			var fid, devV, testV string
 			var m FamilyMember
-			var devV, testV string
-			if err := mrows.Scan(&m.ID, &m.FindingKey, &m.Title, &m.BatchID, &m.BatchLabel, &devV, &testV); err != nil {
+			if err := mrows.Scan(&fid, &m.ID, &m.FindingKey, &m.Title, &m.BatchID, &m.BatchLabel, &devV, &testV); err != nil {
 				mrows.Close()
 				return nil, err
 			}
+			i := famIdx[fid]
 			out[i].Members = append(out[i].Members, m)
 			memberRows = append(memberRows, memberRow{famIdx: i, m: m})
-			// 暂存判定值供派生（map 同序）
-			_ = devV
-			_ = testV
+			verdicts[m.ID] = [2]string{devV, testV}
 		}
 		mrows.Close()
 	}
 	if len(memberRows) > 0 {
 		ids := make([]string, len(memberRows))
-		verdicts := make(map[string][2]string, len(memberRows))
 		for j, mr := range memberRows {
 			ids[j] = mr.m.ID
 		}
-		// verdicts 需要重新读（上面循环扫过即可，这里按 id 一次查）
-		vrows, err := s.DB.QueryContext(ctx, `
-			SELECT id,COALESCE(dev_verdict,'待确认'),COALESCE(test_verdict,'待确认')
-			FROM whitebox_findings WHERE id IN (SELECT value FROM json_each(?))`, toJSON(ids))
-		if err != nil {
-			return nil, err
-		}
-		for vrows.Next() {
-			var id, dv, tv string
-			if err := vrows.Scan(&id, &dv, &tv); err != nil {
-				vrows.Close()
-				return nil, err
-			}
-			verdicts[id] = [2]string{dv, tv}
-		}
-		vrows.Close()
 		chains, err := s.loadChainsBatch(ctx, ids)
 		if err != nil {
 			return nil, err

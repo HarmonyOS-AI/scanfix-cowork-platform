@@ -30,12 +30,9 @@ func (a *Aggregator) AutoAssignFamilies(ctx context.Context, libraryID, batchID 
 			}
 			famID := sib.FamilyID
 			if famID == "" {
-				// 命中无族同类：建族并先挂同类
-				title := f.Title
-				if len([]rune(title)) > 60 {
-					title = string([]rune(title)[:60])
-				}
-				fam, err := a.st.CreateFamily(ctx, libraryID, title, "规则自动建族（file+symbol+标题相似）", "auto")
+				// 命中无族同类：建族并先挂同类（created_by=auto 已标记来源，备注留空——每条族卡都写套话没有必要）
+				// 族标题取问题原文标题，不截断（TEXT 列无长度限制，族卡标题可换行展示）
+				fam, err := a.st.CreateFamily(ctx, libraryID, f.Title, "", "auto")
 				if err != nil {
 					return assigned, err
 				}
@@ -43,7 +40,7 @@ func (a *Aggregator) AutoAssignFamilies(ctx context.Context, libraryID, batchID 
 				if err := a.st.AttachFinding(ctx, famID, sib.ID); err != nil {
 					return assigned, err
 				}
-				slog.Info("规则自动建族", "library", libraryID, "family", famID, "title", title)
+				slog.Info("规则自动建族", "library", libraryID, "family", famID, "title", f.Title)
 			}
 			if err := a.st.AttachFinding(ctx, famID, f.ID); err != nil {
 				return assigned, err
