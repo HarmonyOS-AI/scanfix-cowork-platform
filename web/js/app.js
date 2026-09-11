@@ -527,14 +527,17 @@ async function logout() {
   location.hash = '';
   showLogin();
 }
-// getStats：/api/stats 5s 缓存（工作台与导航角标同源，避免一进页面打两次）；
+// getStats：/api/stats 5s 缓存 + 在途请求合并（工作台与导航角标同源，避免一进页面打两次）；
 // force=true 用于确认/删组等变更操作后绕过缓存。
-PG._statsCache = { at: 0, data: null };
+PG._statsCache = { at: 0, data: null, inflight: null };
 async function getStats(force) {
-  if (!force && Date.now() - PG._statsCache.at < 5000 && PG._statsCache.data) return PG._statsCache.data;
-  const d = await api('/api/stats');
-  PG._statsCache = { at: Date.now(), data: d };
-  return d;
+  const c = PG._statsCache;
+  if (!force && c.data && Date.now() - c.at < 5000) return c.data;
+  if (!force && c.inflight) return c.inflight;
+  c.inflight = api('/api/stats')
+    .then((d) => { c.at = Date.now(); c.data = d; return d; })
+    .finally(() => { c.inflight = null; });
+  return c.inflight;
 }
 // 侧栏「修复组待确认」角标
 async function refreshNavBadge(force) {
@@ -841,10 +844,10 @@ async function pageBatch(batchId) {
   renderIntoS(_s, '<div class="empty">加载中…</div>');
   try {
     const b = await api(`/api/batches/${batchId}`);
-    const lib = await api(`/api/libraries/${b.library_id}`);
-    const libBatches = await api(`/api/libraries/${b.library_id}/batches`);
-    // 四个标签页数据并发拉取（badge 需要计数）
-    const [findings, demos, bbs, gbs] = await Promise.all([
+    // 库信息 + 批次切换器 + 四个标签页数据全部只依赖 batchId/b.library_id，一轮并发
+    const [lib, libBatches, findings, demos, bbs, gbs] = await Promise.all([
+      api(`/api/libraries/${b.library_id}`),
+      api(`/api/libraries/${b.library_id}/batches`),
       api(`/api/batches/${batchId}/findings`),
       api(`/api/batches/${batchId}/cases?tab=demo`),
       api(`/api/batches/${batchId}/cases?tab=blackbox`),
@@ -1427,22 +1430,22 @@ async function pageCase(typ, id) {
   try {
     const c = await api(`/api/cases/${typ}/${id}`);
     PG.caseDetail = c; PG.caseType = typ;
-    // 归属上下文（库/类型/分支，与问题详情同口径）
-    let caseBatch = null, caseLib = null;
-    try { caseBatch = await api(`/api/batches/${c.batch_id}`); } catch {}
-    if (caseBatch) { try { caseLib = await api(`/api/libraries/${caseBatch.library_id}`); } catch {} }
+    // 批次上下文与用例列表只依赖 c.batch_id，并发拉取（库信息依赖批次，最后补一轮）
+    const batchP = api(`/api/batches/${c.batch_id}`).catch(() => null);
     // 上一条/下一条：同类型同批次用例列表内导航（缓存批次变了自动重取）
     const typeCache = { demo: 'demos', blackbox: 'bbs', graybox: 'gbs' }[typ];
+    let listP = null;
     if (PG.caseListBatch !== c.batch_id || PG.caseListType !== typ || !PG.caseList) {
       if (PG.caseListBatch === c.batch_id && typeCache && PG[typeCache]) {
         PG.caseList = PG[typeCache]; // 复用批次页缓存
       } else {
-        try {
-          PG.caseList = await api(`/api/batches/${c.batch_id}/cases?tab=${typ}`);
-        } catch { PG.caseList = []; }
+        listP = api(`/api/batches/${c.batch_id}/cases?tab=${typ}`).catch(() => []);
       }
       PG.caseListBatch = c.batch_id; PG.caseListType = typ;
     }
+    const caseBatch = await batchP;
+    const caseLib = caseBatch ? await api(`/api/libraries/${caseBatch.library_id}`).catch(() => null) : null;
+    if (listP) PG.caseList = await listP;
     const nav = PG.caseList || [];
     const idx = nav.findIndex((x) => x.id === id);
     const prev = idx > 0 ? nav[idx - 1] : null;
@@ -1736,9 +1739,11 @@ async function pageFixGroup(id) {
     const d = await api(`/api/fix-groups/${id}`);
     const g = d.group;
     PG.fg = g; PG.fgOverrides = d.commit_overrides || {};
-    const [cand, libPrs] = await Promise.all([
+    const [cand, libPrs, prCommits] = await Promise.all([
       api(`/api/libraries/${g.library_id}/link-candidates`),
       api(`/api/upstream-prs?library_id=${g.library_id}`).catch(() => []),
+      // PR 组：commit 清单独走代理端点（fix_commits 无行）
+      g.source === 'pr' ? api(`/api/fix-groups/${g.id}/pr-commits`).catch(() => []) : Promise.resolve(null),
     ]);
     PG.fgPrs = (libPrs || []).filter((p) => p.fix_group_id === g.id);
     // 已选关联：{target_type: [{target_id, target_key, source}]}
@@ -1747,11 +1752,7 @@ async function pageFixGroup(id) {
       (PG.fgLinks[l.target_type] = PG.fgLinks[l.target_type] || []).push(l);
     });
     PG.fgStatus = g.status === '修复完成' ? '修复完成' : '修复中';
-    // PR 组：commit 清单独走代理端点（fix_commits 无行）
-    PG.fgPrCommits = null;
-    if (g.source === 'pr') {
-      PG.fgPrCommits = await api(`/api/fix-groups/${g.id}/pr-commits`).catch(() => []);
-    }
+    PG.fgPrCommits = prCommits;
     // AI 理由：target_key → reason（chips tooltip 展示）
     PG.fgAiReasons = {};
     try {
@@ -2118,18 +2119,14 @@ async function pageFamilies() {
   setNav('families'); setCrumb('问题族');
   renderIntoS(_s, '<div class="empty">加载中…</div>');
   try {
-    const libs = await api('/api/libraries');
     PG.famLib = PG.famLib ?? '';
     PG.famType = PG.famType ?? '';
     PG.famCross = PG.famCross ?? '';
-    // 默认全部库：服务端一次聚合（族带 library_name/library_type），库内共性优先
-    let fams = [];
-    if (PG.famLib) {
-      fams = await api(`/api/libraries/${PG.famLib}/families`);
-    } else {
-      fams = await api('/api/families');
-      if (PG.famType) fams = fams.filter((f) => f.library_type === PG.famType);
-    }
+    // 默认全部库：服务端一次聚合（族带 library_name/library_type），库内共性优先；libs 与 fams 并发
+    const famP = PG.famLib ? api(`/api/libraries/${PG.famLib}/families`) : api('/api/families');
+    const [libs, fams0] = await Promise.all([api('/api/libraries'), famP]);
+    let fams = fams0;
+    if (!PG.famLib && PG.famType) fams = fams.filter((f) => f.library_type === PG.famType);
     if (PG.famCross === 'cross') fams = fams.filter((f) => f.is_cross_version);
     if (PG.famCross === 'single') fams = fams.filter((f) => !f.is_cross_version);
     if (PG.famQ) {
@@ -2293,17 +2290,21 @@ async function pageTestSuites() {
   setNav('testsuites'); setCrumb('验证测试集');
   renderIntoS(_s, '<div class="empty">加载中…</div>');
   try {
-    const batches = await allBatches();
-    // 各批次测试集条数（批量接口，一次请求）
-    const counts = await api('/api/test-suites/counts').catch(() => ({}));
+    const [batches, counts] = await Promise.all([
+      allBatches(),
+      api('/api/test-suites/counts').catch(() => ({})), // 各批次测试集条数（批量接口，一次请求）
+    ]);
     PG.tsType = PG.tsType ?? '';
     const viewBatches = batches.filter((b) => !PG.tsType || b.library_type === PG.tsType);
     if (!PG.tsBatch || !viewBatches.some((b) => b.id === PG.tsBatch)) {
       const withData = viewBatches.find((b) => counts[b.id] > 0);
       PG.tsBatch = withData ? withData.id : (viewBatches[0] && viewBatches[0].id);
     }
-    const suites = PG.tsBatch ? await api(`/api/batches/${PG.tsBatch}/test-suites`) : [];
-    try { PG.tsLib = (await api(`/api/batches/${PG.tsBatch}`)).library_id; } catch {}
+    const [suites, tsBatchInfo] = await Promise.all([
+      PG.tsBatch ? api(`/api/batches/${PG.tsBatch}/test-suites`) : Promise.resolve([]),
+      PG.tsBatch ? api(`/api/batches/${PG.tsBatch}`).catch(() => null) : Promise.resolve(null),
+    ]);
+    PG.tsLib = tsBatchInfo ? tsBatchInfo.library_id : '';
     PG.suiteCases = suites.flatMap((s) => s.cases || []);
     const tf = PG.tsFilter;
     if (!Array.isArray(tf.result)) tf.result = tf.result ? [tf.result] : []; // 兼容旧单值
@@ -2651,8 +2652,7 @@ async function pageAdmin() {
   setNav('admin'); setCrumb('库与批次 · 同步');
   renderIntoS(_s, '<div class="empty">加载中…</div>');
   try {
-    const st = await api('/api/sync/status');
-    const [batches, groups, libs] = await Promise.all([allBatches(), api('/api/fix-groups'), api('/api/libraries')]);
+    const [st, batches, groups, libs] = await Promise.all([api('/api/sync/status'), allBatches(), api('/api/fix-groups'), api('/api/libraries')]);
     const precheckFailed = groups.filter((g) => g.ai_precheck_status === 'failed');
     // 库管理表格筛选（类型 + 关键字）
     const alf = PG.admLibFilter || (PG.admLibFilter = { type: '', q: '', sort: '', desc: false });
