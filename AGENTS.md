@@ -68,7 +68,7 @@ docs/                     scanfix-design.md（设计依据）、scanfix-prototyp
 - `go run ./cmd/server -config config.json` 启动（先 `cp config.example.json config.json`；本地 `tls_enabled=false`）。预置 admin/dev1/test1，密码均 123456，访问 http://localhost:8081。
 - `./scripts/seed-demo.sh` 注入本地演示数据（固定 UUID + INSERT OR IGNORE，幂等；2 库/3 批次/四类条目/修复组/测试集/PR 各若干，覆盖各种确认状态）。**仅限本地，勿用于生产**。
 - `go vet ./... && go build ./...`、`go test ./...` 冒烟（无测试用例，作编译级检查）。
-- `./build-linux.sh` 交叉编译（CGO_ENABLED=0，linux/amd64）→ `scanfix-linux-x86_64`；`--push --restart` 编译+推送+重启远端 systemd 服务（自动过迁移门禁；`--skip-migration-gate` 跳过）。**推送须显式 `SERVER=203.0.113.10`**（脚本内默认值仍是老 IP 203.0.113.11）。SSH 私钥/生产配置放 `.codebuddy/scanfix/`（`sshconfig/deploy-key.pem` + 生产 config.json）。
+- `./build-linux.sh` 交叉编译（CGO_ENABLED=0，linux/amd64）→ `scanfix-linux-x86_64`；`--push --restart` 编译+推送+重启远端 systemd 服务（自动过迁移门禁；`--skip-migration-gate` 跳过）。默认 SERVER=203.0.113.10（新机；老机 203.0.113.11 已停用，勿推）。SSH 私钥/生产配置放 `.codebuddy/scanfix/`（`sshconfig/deploy-key.pem` + 生产 config.json）。
 - `--push-config` 推配置、`--push-db`/`--pull-db` 仅限播种/灾备，禁止日常改库；`--status` 只读查看远端。
 - 远端运维注意：scp 后属主是 root，必须 `chown` 对齐 admin，否则 WAL 报 readonly；远端 sqlite3 3.26 不支持 VACUUM INTO，`--pull-db` 走「停服→连同 -wal/-shm 拉回→本地折叠」。
 
@@ -101,51 +101,38 @@ issue_families（问题族：cross_versions 由族内批次自动计算）+ upst
 - 删库/删批单事务级联软删全部子表（`store.cascadeDeleteBatches`）。
 - 白盒问题的 L0/L1/L2 等级 = 开发确认时人工选的 `dev_severity`（Finding JSON 本身无等级字段，只有 evidence_level/checklist_category）；黑盒用例的 level L0/L1 才是扫描产物自带。
 
-## 当前进度（一期 6 项 + 二期 3 项全部完成；2026-09-04 持续迭代中）
+## 当前进度（一期 6 项 + 二期 3 项全部完成，持续迭代中）
 
-**一期（MVP）6 项全部完成**：① gitfetch 同步器（mirror + 基线定位 + 三级判定 + 调度）② 五类解析器 + `store/ingest.go` 自然键 upsert（人工确认保留、needs_review）③ aggregate 修复组聚合（同作者+72h+标题/文件相似，增量归组 + `POST /api/admin/reaggregate`）④ precheck AI 预审（pi 多后端、异步 job、串行+debounce、JSON 容错、失败降级）⑤ 前端 hash 路由 SPA（照原型）⑥ 测试集解析+测试验证、PR 管理、问题族闭环。
+**一期（MVP）**：① gitfetch 同步器（mirror+基线定位+三级判定+调度）② 五类解析器 + `store/ingest.go` 自然键 upsert（人工确认保留、needs_review）③ aggregate 修复组聚合 ④ precheck AI 预审（pi 多后端、异步 job）⑤ 前端 hash 路由 SPA ⑥ 测试集+PR 管理+问题族闭环。
+**二期**：问题族规则自动关联（`aggregate/families.go`）、PR 白名单自动拉取（`internal/prsync`）、Excel 导出（`store/export.go`，白盒 20 列/黑盒 21 列契约）。
+**三轮集中审查修复**：安全/状态机/并发/可靠性/前端 → 生命周期/UX 走查 → 元素级交互图谱评审。
 
-**二期 3 项亦完成**：问题族规则自动关联（`aggregate/families.go`，解析后自动执行）、PR 白名单自动拉取（`internal/prsync` + `sync.pr_auto_pull`，人工录入保留）、Excel 导出（`store/export.go` + `api/export_handlers.go`，白盒 20 列/黑盒 21 列契约）。
+**2026-09 迭代要点**（细节见 git log 与 `.codebuddy/memory/` 日期日志；此处只留影响后续开发的结论）：
+- **预审引擎**：pi agent CLI 替换 opencode（`pi -p` 非交互），双 provider kimi-for-coding 主 / volceapi 备（`opencode.backends` fallback/roundrobin 可配）。
+- **PR 驱动修复组**（spec `docs/pr-driven-fixgroups.md`）：迁移 0005 加 source/pr_* 列（**索引只能在迁移里建**——schema 先于迁移执行）；`sync.commit_scan` 老 commit 扫描默认关、`sync.pr_grouping` 默认开；PR 组 diff 走 GitCode files API（patch 双形态，`PRFile.PatchText()` 兼容）；PR merged→组修复完成、closed→修复中；`POST /api/admin/regroup-prs` 重排存量 PR 组。
+- **同步**：修复 commit 作者白名单 `sync.commit_author_whitelist`；全分支增量收集 `sync.all_branches` 默认开。
+- **人员别名映射**：`user_aliases`（迁移 0006）GitCode login/git author → 平台用户名，admin 页在线配置；作者列/统计归并全走 `aliasName`。
+- **库标签**：`libraries.tags`（迁移 0007）逗号分隔，工作台/总表/修复组/PR 均可筛选。
+- **确认字段对齐**：迁移 0004（问题加 dev_root_cause/dev_ref_links）、0008（三类用例补齐同四字段，转出 case_found 继承）；问题类型枚举在线可配（迁移 0009 `app_settings` 表 + admin 卡片，确认面板全走动态枚举）。
+- **筛选体系**：列定义驱动（`tableHTML` + 每页 `*_COLUMNS`）+ 列配置页 `#/listconf`（localStorage）+ 多选下拉 `msHTML`（按钮应用制+回车）+ 表头排序（总表走后端 `findingSorts` 白名单）+ 分页器；导出跟随筛选（与 `/api/findings` 同参 `parseFindingFilter`）。
+- **交互定调**：确认交互全站页面内联（详情页右侧吸顶面板 + 上一条/下一条），弹窗只留表单/管理类；蓝色 `.link`=详情入口，表格行不可点；批次=分支统一展示 branch_name。
+- **跨框架**：RN/Flutter/SDK 通用——prsync base 分支合成兜底仅对 RN 生效（其他靠登记时人工标 base_branch）；灰盒解析 JSON 优先（`graybox-cases.json`）md 表格兜底；框架版本 datalist 候选按库类型区分。
+- **性能（09-11）**：GetFixGroup 按 id 直查；迁移 0012 补 fix_commits/upstream_prs/fix_groups 关联索引；ListFamilies 消 N+1；问题总表 SQL 分页下推；HTTP gzip + 静态资源内容 ETag/304；`/api/batches`、`/api/families` 聚合端点收敛前端扇出；全站页面请求链并发化 + `/api/stats` 5s 缓存在途合并。
+- **问题族（09-11）**：建族不写套话备注（迁移 0010 清理存量）；自动建族标题不截断（迁移 0011 回填存量）。
+- **PR 状态（09-11）**：移除人工「被拒」，对齐 GitCode 三态（迁移 0013）；回退=原库测试不通过自动重开组，PR 被拒由开发手动「重开」。
+- **UX 评审**：100 条问题清单在 `todo/20260911.md`（P0 三条已修：#25 转问题默认选中、#30 被拒预告、#86 口径——其中 #30 即被拒移除）。
 
-**三轮集中审查修复完成**：六路审查（安全/状态机/并发/可靠性/前端 24 项）→ 生命周期/UX 走查（可靠性 3 项+交互 10 项）→ 元素级交互图谱评审（断点清零+约 30 处）。
+**遗留待办**：commit_author_whitelist 待用户提供我方 git author 清单配生产；feature-gap（暂缓）；待确认通知提醒；图片附件+灯箱（可移植 autofix attachments）；PR 驱动修复组 M4 灰度观察；UX 清单 `todo/20260911.md` 剩余 97 条按批修。
 
-**2026-09-03/04 集中迭代（已上生产 203.0.113.10）**：pi agent 替换 opencode（双 provider kimi 主 volceapi 备）；PR 作者白名单 + 滚动窗口 + 作者命中放开分支限制 + closed→已关闭纠偏（迁移到 0003）；修复 commit 作者白名单（`sync.commit_author_whitelist`）；全分支增量收集（`sync.all_branches`，修复分支/基分支直推也入池）；批次=分支展示层统一；问题族专页 + AI 归族 + 族成员管理；确认交互全站内联（吸顶确认面板，弹窗移除）；问题/用例详情上一条/下一条；commit/PR 链接化跳转 GitCode；全实体 CRUD 补齐（删组/删 PR/改族名/编辑库批次）；预审批量重试；性能优化（`loadChainsBatch` 消除 N+1，funnel 生产 1123ms→51ms；`AllLibraryProgress` 全库进度单请求）；统一委派负责人 + 工作台字段筛选；全局问题总表（`GET /api/findings`）；按人产出统计（`GET /api/stats/members`）。
+**前端约定（2026-09-09 定，09-11 补字体回退）**：
+- **字体栈**：正文 `"Segoe UI",-apple-system,"Helvetica Neue",Arial,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif`；等宽 `ui-monospace,Menlo,Consolas,monospace` **末尾必须接正文中文字体回退**（mono 里的中文如「无待确认」无等宽字形，否则回退浏览器默认字体跨机不一致）；`pre,code` 同样。按钮列不要挂 `.mono`（按钮 font-family:inherit 会继承等宽栈）。
+- **批次删除**：入口在 admin「同步状态」表每行（级联软删 `cascadeDeleteBatches`），批次详情页头部也有（admin）。
+- **链接约定**：蓝色 `.link` = 详情页入口；表格行本身不可点（误触+文本选择问题）。左侧导航 sticky 吸顶。
+- **JS 字符串嵌 onclick**：用 `jsStr()`（先 JS 转义再 esc），直接 `esc()` 的 `&#39;` 会被属性解码还原断句。
+- **问题/用例详情归属行**：库名（跳批次）+ 库类型 tag + 来源线 tag + 版本·分支；后端 `GetIssue` 联表带出。
+- **多卡片表格列宽对齐**（问题族成员表）：`table-layout:fixed`（`LISTCOLS[x].tableCls='fixed-tbl'`）+ 各列 `thStyle` 显式宽度 + `table{width:100%}`，缺任一都会退回按内容自适应。
 
-**2026-09-07/08 筛选体系全量对齐姊妹工程**：前端列表全部改为**列定义驱动**（`tableHTML` + 每页 `*_COLUMNS`，整行可点 rowAttrs）+ **列配置页 `#/listconf`**（localStorage 显隐+顺序，12 个列表注册进 `LISTCOLS`）+ **多选下拉 `msHTML`**（枚举多值，「筛选」按钮应用制 + 输入框回车）+ **表头排序**（总表走后端 `findingSorts` 白名单，其余页 `applyClientSort` 客户端）+ **分页器**（每页 20/50/100/200）+ filterbar 控件全部带小 label。责任人/确认人/时间全站可见（`ownerCell` 堆叠、`confirmSub` 小字、更新时间列）。问题总表后端多值筛选（`derived_status/severity/verdict` 逗号分隔 IN，`verdict=待确认` 含 NULL 口径修复）+ 负责人筛选 + **导出跟随筛选**（`/api/export/whitebox.xlsx` 与 `/api/findings` 同参数 `parseFindingFilter`）。工作台统一委派从弹窗改为**行勾选 + 工具栏**（指派开发/测试 + 批量删除二次确认，admin）。问题类型全站中文（崩溃/功能异常/用例发现），case_found 详情带来源用例反链（`GetIssue` 反查三表 `derived_finding_id`）。问题总表「框架版本」筛选按实际流程改为「问题族」（none/any/cross）。问题确认面板对齐姊妹工程字段：开发侧加**根因分析 + 相关资料**（迁移 0004 `dev_root_cause/dev_ref_links`，保存/撤销/详情只读展示/导出不动），资料链接可点击（`refLinksHTML`）。
 
-**2026-09-09 PR 驱动修复组 M1+M2 完成**（spec：`docs/pr-driven-fixgroups.md`，先写 spec 并对照代码核验后实施）：`fix_groups` 加 `source/pr_url/pr_number/pr_base_branch/pr_commit_count`（迁移 0005，**索引只能在迁移里建**——schema 先于迁移执行）；prsync 白名单 PR 自动建/并组（同 pr_url 去重 → 过渡期 sha 命中存量扫描组挂接 → 标题相似并 PR 组 → 新建），PR merged→组「修复完成」、closed→回退「修复中」；`sync.commit_scan` 老 B 仓 commit 扫描总开关（默认关）、`sync.pr_grouping` 建组开关（默认开）。M2 预审升级：PR 组 diff 走 GitCode files API（**patch 字段双形态**——字符串或 `{"diff":...}` 对象，`PRFile.PatchText()` 兼容）、prompt 加候选问题族上下文（输出契约加 `family_id`/`new_family_title`，仅预选/提示不自动生效）、建组后经 SyncAll 事件自动触发预审、重试接口兼容无 commit 的 PR 组。真实数据实测：32 个 PR 组生成；PR#37（MMKV）预审输出 7 条高置信 links（跨 crash/malfunction 线同缺陷双关联）落 `source='ai'` 预选。注意：白名单作者的 docs/release PR 也会成组（预期内，人工删组处理）。M3 前端：修复组列表来源列+筛选（PR/扫描）、详情页 PR 卡片+commit 清单代理端点（5min 缓存）、族卡片「关联修复组」行（反查成员组级 links）；修复组详情 editable 对 PR 组放行（无 commit 也可确认/预审）。人员别名映射（`user_aliases` 表，迁移 0006）：GitCode login/git author → 平台用户名，admin 页「账户映射」卡片在线配置（4 端点 admin 写/登录读）；修复组+PR 作者列映射显示（aliasName「中文名（login）」）、统计 StatsMembers 加 PR 作者维度并按别名归并、前端登录后 loadAliases 缓存。坑：go:embed 改前端/脚本忘了 write 导致运行时 ReferenceError——验证失败先重启服务再查控制台。
-
-**2026-09-09 体验修复 P0 + 灰盒 JSON 解析 P1**：导航 sticky 吸顶；列表整行可点回退为仅编号/标题蓝色链接（约定：蓝色 link=详情入口）；问题详情加归属行（库名跳批次 + 库类型 + 来源线 tag + 版本·分支，`GetIssue` 联表带出）。灰盒解析器改 **JSON 优先**（`.ohos-scan/graybox-cases.json`，classes[]→cases[]，raw 存单条 JSON 快照含 trigger/expected/failure）**md 表格兜底**（老库不变）；真实产物实测 fluttertpc_image_preview 解析出 42 条。flutter/sdk 四库（image_preview/pdf_viewer/pull_to_refresh/aki）产物结构与 RN 同构可零改动接入（待 B 仓分支就位后注册）。
-
-**2026-09-10 库标签筛选推广**：标签筛选（多选下拉）除工作台外，已加到问题总表（后端 `tags` CSV 参数，`(,||tags||',') LIKE` 逗号边界匹配，导出跟随）、修复组、PR（客户端 libHasTag）。
-
-**2026-09-09 库标签（对齐姊妹工程）**：`libraries.tags`（迁移 0007，逗号分隔）——注册/编辑库弹窗录入，工作台+admin 库管理加「标签」列（tagsHTML pill），工作台标签多选筛选。人员别名映射见上节（S1-S4）。
-
-**2026-09-10 登记批次表单完善**：框架版本 select 改 **datalist 候选 + 自由输入**（分支命名不统一兜底），候选按库类型区分（RN：0.61/0.72/0.77/0.82/0.84/master；Flutter：3.7/3.22/3.27/3.32/3.35/master；SDK：填库自身版本号），选库后显示仓类型 tag 并刷新候选；编辑批次弹窗同口径。同日生产接入 5 个 flutter 库（record/pdf_render/http_proxy/gallery_saver/open_filex，目标仓 EXAMPLE-Flutter/*，标签 flutter高优先级）并同步解析成功（record 83 白盒问题等）。
-
-**2026-09-10 关联点清扫（举一反三）**：commit 作者显示全部走 aliasName（问题详情 fix tab + 修复组详情 commit 卡两处同构，之前漏了）；用例详情页补归属行（库名跳批次 + 库类型 + 用例类 tag + 版本·分支，与问题详情同口径；前端取批次→库两跳）；修复组列表 hint 文案更新为双来源（PR 驱动/扫描聚合存量）。
-
-**2026-09-10 跨框架适配清扫（flutter/rn/sdk 通用）**：RN 硬编码残留修复——prsync base 分支合成兜底（`br_rnoh+版本`）仅对 RN 库生效（flutter/sdk 分支命名无统一约定，不猜，靠登记时 base_branch 人工标注）；前端示例文案去 RN 化。核查过无需改的：五类解析器走 `.ohos-scan/` 同构产物（框架无关，flutter 库实测已解析）；bugdemo 解析的 `bug_demo/data/*.ts` 是 VOD-SCAN 的 RN demo 约定（flutter demo 无此目录则安全留空）；修复 commit 产物目录清单 8 项是 VOD-SCAN 约定（框架无关）；预审 prompt 文案已是「鸿蒙化三方库」中性表述。
-
-**2026-09-10 统计按人产出拆四类条目**：`StatsMembers` 的用例执行数从「三表合并的 cases_dev/test」拆为白盒用例 demo（demo_dev/test）+ 黑盒（bb_dev/test）+ 灰盒（gb_dev/test），统计页表头四线分列（白盒问题/白盒用例/黑盒用例/灰盒用例 各开/测两列）+ 排序口径同步。
-
-**2026-09-10 修复组/工作台/族卡片补强**：① PR 组作者列从关联 PR 聚合（`ListFixGroups` 作者子查询 fix_commits → upstream_prs 兜底）+ aliasName 映射显示；② prsync 并组从「归一化包含」升级为 `aggregate.TitleSimilar`（编辑距离≥0.7，跨版本后缀（RN 0.72）/（0.82）也能并上——此前互相包含规则并不了）；③ PR 组详情加「组内 PR（按目标分支）」卡（分支/状态/作者映射/链接），commit 组仍显旧「关联 PR」块；④ 工作台用例列拆四类（白盒问题确认 + 白盒用例/黑盒/灰盒 各开/测，`LibraryProgress`/`AllLibraryProgress` 加 demo/bb/gb 分表计数字段，Case* 合计保留兼容）；⑤ 族卡片标题截断修复（`.card-h` flex-wrap + b min-width:0）。
-
-**2026-09-10 PR 组重排**：`POST /api/admin/regroup-prs`（admin）+ 修复组页「重排 PR 组」按钮——存量 PR 组按创建时间升序逐组与先创建的相似组并组（`store.MergeGroupInto`：links 随迁去重、PR 随迁、代表 PR 信息刷新、源组软删、人工确认保留在目标组）。并组相似度：TitleSimilar 0.7 + 剥版本注记（`0.72/master/72分支` 等）后 0.6 宽松二比（单测含跨版本正例+不相关负例）。
-
-**2026-09-10 用例确认字段对齐白盒（迁移 0008）**：三类用例表（whitebox_demos/blackbox_cases/graybox_cases）加 `dev_ptype/dev_severity/dev_root_cause/dev_ref_links`，用例详情开发执行面板补齐 问题类型/等级/根因分析/相关资料（与白盒问题确认面板同款），转出 case_found 问题时四字段继承；测试侧维持 结果+备注（白盒测试侧同口径）。
-
-**2026-09-10 问题类型枚举在线可配（迁移 0009）**：新增 `app_settings` 键值表；`GET /api/meta/problem-types`（登录读）+ `PUT /api/admin/problem-types`（admin 写）；admin 页「问题类型枚举」卡片（加/删，删除不影响存量展示）；白盒问题 + 三类用例的确认面板下拉全部走动态枚举（`ptypeSelectHTML`，存量自定义值自动并入选项不丢）。「用例发现」已从人工选项移除（回归系统来源标记）。同批：PR 组重排 `POST /api/admin/regroup-prs` + 用例确认字段对齐（迁移 0008）。
-
-**遗留待办**：commit_author_whitelist 等用户提供我方 git author 清单后配生产；feature-gap（暂缓）；待确认通知提醒；图片附件+灯箱（可移植 autofix attachments）、审计清理（姊妹工程盘点 P1/P2）；PR 驱动修复组 M4（生产灰度：`commit_scan=false` 已默认，观察一周 PR 组建组质量）；`build-linux.sh` 的 SERVER 默认值仍是老 IP（推送时须 `SERVER=203.0.113.10` 显式指定）。
-
-**前端约定（2026-09-09 定）**：
-- **字体栈**：正文字体统一 `"Segoe UI",-apple-system,"Helvetica Neue",Arial,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif`（Windows 落 Segoe UI/YaHei、mac 落 SF/PingFang，消除跨机差异）；等宽统一 `ui-monospace,Menlo,Consolas,monospace`（补 Consolas 覆盖 Windows）。中文渲染仍随平台原生字体，要完全统一需内嵌 webfont（思源黑体子集 MB 级，暂不做）。
-- **批次删除**：入口在 admin「同步状态」表每行（级联软删四类条目/测试集/修复 commit，`cascadeDeleteBatches`），批次详情页头部也有删除按钮（admin）。
-- **链接约定**：蓝色 `.link` = 详情页入口（编号/标题列）；表格行本身不可点（2026-09-09 从整行可点退回，误触+文本选择问题）。左侧导航 `.side` sticky 吸顶（top:0, 100vh, 自滚）。
-- **问题详情归属行**：库名（跳批次）+ 库类型 tag + 来源线 tag（白盒·崩溃线/白盒·功能异常线/用例转出）+ 版本·分支；后端 `GetIssue` JOIN libraries/scan_batches 带出（复用内嵌 Finding 的 library_name/branch_name/framework_version 字段）。
-- **字体兜底**：除 body/表单继承外，`pre,code` 也要显式等宽栈（`pre.raw` 曾漏声明吃浏览器默认，跨机不一致的根因）。
-- **多卡片表格列宽对齐**（问题族成员表）：`table-layout:fixed`（列定义注册表 `LISTCOLS[x].tableCls='fixed-tbl'`）+ 各列 `thStyle` 显式宽度 + `table{width:100%}`，缺任一都会退回按内容自适应。
 
 ## 坑点（踩过的）
 
