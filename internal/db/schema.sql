@@ -307,6 +307,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
   created_at  INTEGER NOT NULL DEFAULT (strftime('%s','now'))
 );
 CREATE INDEX IF NOT EXISTS ix_audit_created ON audit_log(created_at);
+CREATE INDEX IF NOT EXISTS ix_audit_entity ON audit_log(entity_type, entity_id);
 
 -- 迁移台账（runMigrations 使用）
 CREATE TABLE IF NOT EXISTS schema_migrations (

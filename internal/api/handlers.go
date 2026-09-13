@@ -356,12 +356,29 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, out)
 }
 
+// auditLog GET /api/admin/audit-log?limit=&sort=&desc=（admin）。
 func (s *Server) auditLog(w http.ResponseWriter, r *http.Request) {
-	limit := intQuery(r, "limit", 100)
-	out, err := s.st.AuditLog(r.Context(), limit)
+	out, err := s.st.AuditLog(r.Context(), intQuery(r, "limit", 200), r.URL.Query().Get("sort"), r.URL.Query().Get("desc") != "0")
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
 	writeJSON(w, 200, out)
+}
+
+// purgeAuditLog DELETE /api/admin/audit-log?before=<Unix 秒>（admin）。物理删除该时刻之前的全部审计记录；清理动作本身写入一条审计。
+func (s *Server) purgeAuditLog(w http.ResponseWriter, r *http.Request) {
+	before := int64(intQuery(r, "before", 0))
+	if before <= 0 {
+		writeErr(w, 400, "before 必填且需为正的 Unix 秒时间戳")
+		return
+	}
+	n, err := s.st.PurgeAuditBefore(r.Context(), before)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	id := auth.FromContext(r.Context())
+	s.st.Audit(r.Context(), id.Username, "purge", "audit_log", "", map[string]any{"before": before, "deleted": n})
+	writeJSON(w, 200, map[string]int64{"deleted": n})
 }

@@ -230,6 +230,14 @@ var migrations = []migration{
 			return err
 		},
 	},
+	{
+		// 审计日志按实体反查索引（对齐姊妹工程，按库/问题维度查操作史用）。
+		ID: "0014_audit_entity_index",
+		Up: func(ctx context.Context, d *sql.DB) error {
+			_, err := d.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS ix_audit_entity ON audit_log(entity_type, entity_id)`)
+			return err
+		},
+	},
 }
 
 // runMigrations 按 schema_migrations 台账幂等重放未应用的迁移；迁移前对当前库做 VACUUM INTO 快照。

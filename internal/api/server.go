@@ -156,6 +156,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/admin/backups", s.auth(s.runBackup, true))
 	mux.HandleFunc("GET /api/admin/backups/{name}", s.auth(s.downloadBackup, true))
 	mux.HandleFunc("GET /api/admin/audit-log", s.auth(s.auditLog, true))
+	mux.HandleFunc("DELETE /api/admin/audit-log", s.auth(s.purgeAuditLog, true))
 
 	// 静态前端（SPA 回退到 index.html）
 	mux.Handle("/", s.spa())

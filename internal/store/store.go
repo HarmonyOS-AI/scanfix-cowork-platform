@@ -666,13 +666,29 @@ type AuditRow struct {
 	CreatedAt  int64  `json:"created_at"`
 }
 
-func (s *Store) AuditLog(ctx context.Context, limit int) ([]AuditRow, error) {
-	if limit <= 0 || limit > 500 {
-		limit = 100
+// auditSortable 审计列表排序白名单。
+var auditSortable = map[string]string{
+	"created_at": "created_at", "username": "username", "action": "action",
+	"entity_type": "entity_type", "entity_id": "entity_id",
+}
+
+// AuditLog 审计列表（排序白名单，默认 created_at DESC）。
+func (s *Store) AuditLog(ctx context.Context, limit int, sort string, desc bool) ([]AuditRow, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 200
+	}
+	col, ok := auditSortable[sort]
+	if !ok {
+		col = "created_at"
+		desc = true
+	}
+	dir := "ASC"
+	if desc {
+		dir = "DESC"
 	}
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT id,COALESCE(username,''),COALESCE(action,''),COALESCE(entity_type,''),COALESCE(entity_id,''),COALESCE(detail,''),created_at
-		FROM audit_log ORDER BY created_at DESC LIMIT ?`, limit)
+		FROM audit_log ORDER BY `+col+` `+dir+`, id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -686,6 +702,16 @@ func (s *Store) AuditLog(ctx context.Context, limit int) ([]AuditRow, error) {
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// PurgeAuditBefore 物理删除 created_at < before(Unix 秒)的审计记录，返回删除条数。
+func (s *Store) PurgeAuditBefore(ctx context.Context, before int64) (int64, error) {
+	res, err := s.DB.ExecContext(ctx, `DELETE FROM audit_log WHERE created_at < ?`, before)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
 }
 
 func deref(p *string) string {

@@ -501,6 +501,7 @@ function showMain() {
   document.getElementById('avatar').textContent = [...me.username][0].toUpperCase();
   document.getElementById('navAdmin').classList.toggle('hidden', !isAdmin());
   document.getElementById('navAdminGroup').classList.toggle('hidden', !isAdmin());
+  document.getElementById('navAudit').classList.toggle('hidden', !isAdmin());
   refreshNavBadge();
   route();
 }
@@ -593,6 +594,10 @@ function route() {
     case 'listconf': return pageListConf();
     case 'admin':
       if (isAdmin()) return pageAdmin();
+      renderInto(errHint('需要管理员权限'));
+      return;
+    case 'audit':
+      if (isAdmin()) return pageAudit();
       renderInto(errHint('需要管理员权限'));
       return;
     default: return pageDash();
@@ -2750,12 +2755,10 @@ async function pageAdmin() {
         </table>
         <div style="padding:8px 12px;font-size:12px;color:var(--sub)">映射只影响展示与统计口径；PR 白名单仍在 config（sync.pr_author_whitelist），不在此配置。</div>
         </div>
-      </div>
-      <div id="adminExtras"></div>`);
+      </div>`);
     if (_s !== PG._seq) return;
     bindSort(document.getElementById('syncTableBox'), sf, pageAdmin);
     bindSort(document.getElementById('admLibBox'), alf, pageAdmin);
-    adminExtras();
   } catch (err) { pageError(err); }
 }
 // 库编辑弹窗（复用注册表单字段，预填）
@@ -2839,12 +2842,70 @@ async function resetBaseline(bid) {
   } catch (err) { alert(err.message); }
 }
 // 审计/备份卡数据加载（admin 页底部两块）
-async function adminExtras() {
+// 审计中文化：动作/实体英文枚举 → 中文；detail JSON → 键值摘要（常见键中文化）
+const AUDIT_ACTION_CN = {
+  create: '新建', update: '更新', delete: '删除', purge: '物理清理',
+  dev_confirm: '开发确认', test_confirm: '测试确认', dev_verify: '开发自验', test_verify: '测试验证',
+  confirm: '确认组', reopen: '重开组', precheck: 'AI 预审', precheck_retry_all: '批量重试预审',
+  set_links: '设置关联', add_link: '关联条目', remove_link: '取消关联', move_commit: '移出/并入 commit',
+  regroup_prs: '重排 PR 组', assign_owners: '指派负责人', sync_run: '手动同步', reaggregate: '重聚合', reset_baseline: '重置基线',
+  to_issue: '用例转/关联问题', attach: '挂入族', detach: '摘出族', ai_merge: 'AI 归族',
+  create_alias: '新增账户映射', update_alias: '更新账户映射', delete_alias: '删除账户映射', set_problem_types: '配置问题类型',
+};
+const AUDIT_ENTITY_CN = {
+  library: '库', scan_batch: '批次', whitebox_finding: '白盒问题',
+  case_demo: '白盒用例', case_blackbox: '黑盒用例', case_graybox: '灰盒用例',
+  fix_group: '修复组', fix_commit: 'commit', issue_family: '问题族', upstream_pr: '目标库 PR',
+  test_suite_case: '测试集用例', user_alias: '账户映射', app_settings: '平台设置', audit_log: '审计日志',
+};
+// detail 常见键中文化 + 值截断，输出「键=值 · 键=值」摘要
+const AUDIT_KEY_CN = {
+  status: '状态', verdict: '判定', note: '备注', title: '标题', branch_name: '分支', name: '名称',
+  dev_owner: '开发负责人', test_owner: '测试负责人', result: '结果', root_cause: '根因', severity: '等级',
+  problem_type: '问题类型', tags: '标签', before: '时间点', deleted: '删除条数', merged: '并入组数', count: '数量',
+  family_id: '族', fix_group_id: '修复组', links: '关联', pr_url: 'PR', types: '类型枚举',
+};
+function fmtAuditDetail(detail) {
+  if (!detail) return '—';
   try {
-    const [logs, bks] = await Promise.all([api('/api/admin/audit-log?limit=50'), api('/api/admin/backups')]);
-    const el = document.getElementById('adminExtras');
-    if (!el) return;
-    el.innerHTML = `
+    const o = JSON.parse(detail);
+    if (o === null || typeof o !== 'object') return String(o);
+    const parts = Object.entries(o).filter(([, v]) => v !== null && v !== '' && v !== undefined).map(([k, v]) => {
+      const key = AUDIT_KEY_CN[k] || k;
+      let val = typeof v === 'object' ? (Array.isArray(v) ? `${v.length} 项` : '…') : String(v);
+      if (val.length > 40) val = val.slice(0, 40) + '…';
+      return `${key}=${val}`;
+    });
+    return parts.join(' · ') || '—';
+  } catch { return detail.length > 80 ? detail.slice(0, 80) + '…' : detail; }
+}
+// AUDIT_COLUMNS 审计日志列定义（对齐姊妹工程：时间/操作人/动作/实体/ID/详情，全中文可读）
+const AUDIT_COLUMNS = [
+  { key: 'created_at', label: '时间', sortable: true, sortVal: (a) => a.created_at, cls: 'mono', render: (a) => fmtTimeBr(a.created_at) },
+  { key: 'username', label: '操作人', sortable: true, sortVal: (a) => a.username, render: (a) => esc(a.username) },
+  { key: 'action', label: '动作', sortable: true, sortVal: (a) => a.action, render: (a) => tag('t-pri', AUDIT_ACTION_CN[a.action] || a.action) },
+  { key: 'entity_type', label: '对象', sortable: true, sortVal: (a) => a.entity_type, render: (a) => esc(AUDIT_ENTITY_CN[a.entity_type] || a.entity_type || '—') },
+  { key: 'entity_id', label: 'ID', cls: 'mono', title: (a) => a.entity_id || '', render: (a) => esc((a.entity_id || '').slice(0, 8) || '—') },
+  { key: 'detail', label: '内容', cls: 'desc-cell', title: (a) => a.detail || '', render: (a) => `<div class="clamp2" style="font-size:12px;color:var(--sub)">${esc(fmtAuditDetail(a.detail))}</div>` },
+];
+LISTCOLS.audit_log = { label: '审计日志', columns: AUDIT_COLUMNS };
+PG.auditQ = PG.auditQ || { sort: 'created_at', desc: true };
+// ---------- 审计与备份 #/audit（admin） ----------
+async function pageAudit() {
+  const _s = PG._seq;
+  setNav('audit'); setCrumb('审计与备份');
+  renderIntoS(_s, '<div class="empty">加载中…</div>');
+  try {
+    const [logs, bks] = await Promise.all([
+      api(`/api/admin/audit-log?limit=200&sort=${PG.auditQ.sort}&desc=${PG.auditQ.desc ? 1 : 0}`),
+      api('/api/admin/backups'),
+    ]);
+    renderIntoS(_s, `
+      <div class="card">
+        <div class="card-h"><b>审计日志（最近 200 条）</b><div class="spacer"></div>
+          <button class="btn btn-sm" style="color:var(--bad)" onclick="purgeAuditPrompt()">清理旧日志…</button></div>
+        <div class="card-b" style="padding:0" id="auditBox">${tableHTML('audit_log', AUDIT_COLUMNS, logs || [], PG.auditQ)}</div>
+      </div>
       <div class="card">
         <div class="card-h"><b>备份</b><div class="spacer"></div>
           <button class="btn btn-sm" onclick="runBackupNow()">立即备份</button></div>
@@ -2854,21 +2915,37 @@ async function adminExtras() {
             <td class="mono">${fmtTime(k.created_at || k.time)}</td>
             <td><a class="btn btn-sm" href="/api/admin/backups/${esc(k.name)}">下载</a></td></tr>`).join('') || emptyRow(4)}
         </table></div>
-      </div>
-      <div class="card">
-        <div class="card-h"><b>审计日志（近 50 条）</b></div>
-        <div class="card-b" style="padding:0"><table>
-          <tr><th>时间</th><th>账号</th><th>动作</th><th>对象</th></tr>
-          ${(logs || []).map((a) => `<tr><td class="mono">${fmtTime(a.created_at)}</td><td>${esc(a.username)}</td>
-            <td class="mono">${esc(a.action)}</td><td class="mono">${esc(a.entity_type)} ${esc((a.entity_id || '').slice(0, 8))}</td></tr>`).join('') || emptyRow(4)}
-        </table></div>
-      </div>`;
-  } catch {}
+      </div>`);
+    if (_s !== PG._seq) return;
+    bindSort(document.getElementById('auditBox'), PG.auditQ, pageAudit);
+  } catch (err) { pageError(err); }
+}
+// purgeAuditPrompt：弹窗输入日期，物理删除该日期之前的全部审计记录（不可恢复；清理动作本身也会写一条审计）
+function purgeAuditPrompt() {
+  openModal(`
+    <div class="modal-h"><b style="color:var(--bad)">清理审计日志</b><div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
+    <div class="modal-b">
+      <div class="hint red">物理删除指定日期<b>之前</b>的全部审计记录（不可恢复）。本次清理操作本身会写入一条审计记录。</div>
+      <div class="f-row"><label>删除此日期之前的记录</label><input type="date" id="purgeBefore"></div>
+    </div>
+    <div class="modal-f"><button class="btn" onclick="closeModal()">取消</button>
+      <button class="btn btn-pri" style="background:var(--bad)" onclick="submitPurgeAudit()">删除</button></div>`);
+}
+async function submitPurgeAudit() {
+  const v = document.getElementById('purgeBefore').value;
+  if (!v) return alert('请选择日期');
+  const before = Math.floor(new Date(v + 'T00:00:00').getTime() / 1000);
+  try {
+    const r = await apiDel(`/api/admin/audit-log?before=${before}`);
+    closeModal();
+    alert(`已删除 ${r.deleted} 条审计记录`);
+    pageAudit();
+  } catch (err) { alert(err.message); }
 }
 async function runBackupNow() {
   try {
     await apiPost('/api/admin/backups');
-    adminExtras();
+    pageAudit();
   } catch (err) { alert(err.message); }
 }
 async function retryAllPrecheck() {
