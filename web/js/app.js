@@ -280,11 +280,13 @@ const FW_VERSIONS = {
   flutter: ['3.7', '3.22', '3.27', '3.32', '3.35', 'master'],   // Flutter-OH 版本系
   sdk: [],                                                      // 原生 SDK：填库自身版本号
 };
-// fwVerInput 框架版本输入（datalist 候选 + 自由输入）
+// fwVerInput 框架版本输入（候选 chips 点击填充 + 自由输入；datalist 有值时会过滤候选，弃用）
 function fwVerInput(id, libType, cur) {
   const opts = (FW_VERSIONS[libType] || []);
-  return `<input type="text" id="${id}" list="${id}_list" value="${esc(cur || '')}" placeholder="${libType === 'sdk' ? '库自身版本号，如 1.2.0' : '选择或输入'}">
-    <datalist id="${id}_list">${opts.map((v) => `<option value="${v}">`).join('')}</datalist>`;
+  const hint = { rn: 'RNOH 框架版本，如 0.72', flutter: 'Flutter SDK 版本，如 3.27', sdk: '库自身版本号，如 1.2.0' }[libType] || '框架版本';
+  return `<input type="text" id="${id}" value="${esc(cur || '')}" placeholder="${hint}，可自由输入">
+    ${opts.length ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">${opts.map((v) =>
+      `<span class="tag t-gray" style="cursor:pointer" onclick="document.getElementById('${id}').value='${v}'">${v}</span>`).join('')}</div>` : ''}`;
 }
 
 // tagsHTML：库标签（逗号分隔 → pill 组）
@@ -2724,7 +2726,7 @@ async function pageAdmin() {
           <div class="f-row"><label>基础分支（可选，原仓合入目标）</label><input type="text" id="nb_base" placeholder="如 br_rnoh0.72 / master"></div>
           <div class="f-row"><label>产物路径（可选，多包仓包目录）</label><input type="text" id="nb_pp" placeholder="如 packages/share_plus，空=仓根自动探测"></div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
-            <div class="f-row"><label>框架版本（人工标注）</label><span id="nb_ver_box">${fwVerInput('nb_ver', 'rn', '')}</span></div>
+            <div class="f-row"><label>框架版本（这次扫描针对的框架版本）</label><span id="nb_ver_box">${fwVerInput('nb_ver', 'rn', '')}</span></div>
             <div class="f-row"><label>批次日期（人工标注）</label><input type="text" id="nb_date" placeholder="0829"></div>
           </div>
           <button class="btn btn-pri" onclick="submitAddBatch()">登记并首次同步</button>
@@ -2812,7 +2814,7 @@ async function openEditBatch(id) {
     <div class="modal-b">
       <div class="f-row"><label>扫描分支名</label><input type="text" id="eb_branch" value="${esc(b.branch_name)}"></div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
-        <div class="f-row"><label>框架版本</label>${fwVerInput('eb_ver', PG.editBatchLibType || 'rn', b.framework_version)}</div>
+        <div class="f-row"><label>框架版本（这次扫描针对的框架版本）</label>${fwVerInput('eb_ver', PG.editBatchLibType || 'rn', b.framework_version)}</div>
         <div class="f-row"><label>批次日期</label><input type="text" id="eb_date" value="${esc(b.batch_date || '')}"></div>
       </div>
       <div class="f-row"><label>基础分支（可选）</label><input type="text" id="eb_base" value="${esc(b.base_branch || '')}"></div>
