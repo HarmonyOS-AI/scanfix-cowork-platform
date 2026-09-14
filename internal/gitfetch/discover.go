@@ -83,7 +83,7 @@ func Discover(ctx context.Context, st *store.Store, gm *Manager, token, org stri
 		repoLevel := []string{}
 		for _, br := range dated {
 			if typ == "sdk" {
-				if pkg := splitMasterPkgBranch(br, r.Path); pkg != "" {
+				if pkg := splitPkgBranch(br, r.Path, branches); pkg != "" {
 					pkgBranches[pkg] = append(pkgBranches[pkg], br)
 					continue
 				}
@@ -135,12 +135,12 @@ func Discover(ctx context.Context, st *store.Store, gm *Manager, token, org stri
 		}
 		for _, br := range filterDatedBranches(branches) {
 			// 子库（多包拆分）只收本包的分支——同仓多子库共享 mirror，全分支可见，须按包名过滤
-			if l.Pkg != "" && splitMasterPkgBranch(br, "") != l.Pkg {
+			if l.Pkg != "" && splitPkgBranch(br, "", nil) != l.Pkg {
 				continue
 			}
 			// SDK 仓级库的 master_<包>_<日期> 分支归属子库（没有则先建子库）
 			if l.Pkg == "" && l.ProjectType == "sdk" {
-				if pkg := splitMasterPkgBranch(br, l.Name); pkg != "" {
+				if pkg := splitPkgBranch(br, l.Name, branches); pkg != "" {
 					subID, subCreated, err := st.AutoRegisterLibrary(ctx, pkg, l.PrivateRepoURL, l.UpstreamRepoURL, l.ProjectType, l.Tags, pkg)
 					if err != nil {
 						slog.Error("自动登记子库失败", "library", l.Name, "pkg", pkg, "err", err.Error())
@@ -343,19 +343,33 @@ func inferBaseBranch(branch string, all []string) string {
 	return ""
 }
 
-// masterPkgRe SDK 多包仓（samples 型）分支：master_<包名>_<MMDD>。
-var masterPkgRe = regexp.MustCompile(`^master_([A-Za-z0-9][A-Za-z0-9.]*?)_(\d{4})$`)
+// pkgBranchRe SDK 多包仓（samples 型）分支：<基分支>_<包名>_<MMDD>。
+var pkgBranchRe = regexp.MustCompile(`^([A-Za-z0-9.]+?)_([A-Za-z0-9][A-Za-z0-9.]*)_(\d{4})$`)
 
-// splitMasterPkgBranch 从 master_<包>_<日期> 分支提取包名；包名与仓名相同或非多包形态返回 ""。
-func splitMasterPkgBranch(branch, repoName string) string {
-	m := masterPkgRe.FindStringSubmatch(branch)
-	if m == nil || !validMMDD(m[2]) {
+// splitPkgBranch 从 <基分支>_<包名>_<日期> 分支提取包名（不写死 master：dev/main 等基分支同样适配）。
+// 基分支须是仓里真实存在的分支（all 已知分支列表验证，防误拆）；包名与仓名相同则不是多包形态。
+// all 为空时（子库自检）跳过基分支验证。
+func splitPkgBranch(branch, repoName string, all []string) string {
+	m := pkgBranchRe.FindStringSubmatch(branch)
+	if m == nil || !validMMDD(m[3]) {
 		return ""
 	}
-	if strings.EqualFold(m[1], repoName) {
+	if strings.EqualFold(m[2], repoName) {
 		return ""
 	}
-	return m[1]
+	if len(all) > 0 {
+		ok := false
+		for _, b := range all {
+			if strings.EqualFold(b, m[1]) {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return ""
+		}
+	}
+	return m[2]
 }
 
 // validMMDD 校验 4 位月日（01-12 / 01-31）。
