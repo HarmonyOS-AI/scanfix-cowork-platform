@@ -134,6 +134,10 @@ func Discover(ctx context.Context, st *store.Store, gm *Manager, token, org stri
 			continue
 		}
 		for _, br := range filterDatedBranches(branches) {
+			// 子库（多包拆分）只收本包的分支——同仓多子库共享 mirror，全分支可见，须按包名过滤
+			if l.Pkg != "" && splitMasterPkgBranch(br, "") != l.Pkg {
+				continue
+			}
 			// SDK 仓级库的 master_<包>_<日期> 分支归属子库（没有则先建子库）
 			if l.Pkg == "" && l.ProjectType == "sdk" {
 				if pkg := splitMasterPkgBranch(br, l.Name); pkg != "" {
