@@ -19,9 +19,8 @@ CREATE TABLE IF NOT EXISTS libraries (
   updated_at        INTEGER NOT NULL DEFAULT (strftime('%s','now')),
   deleted_at        INTEGER
 );
--- 注：唯一索引不在此建（老库启动时 schema 先于迁移执行，pkg 列还不存在会炸）；
--- 由迁移 0017 建 uq_libraries_repo_pkg 并 DROP 旧的 uq_libraries_private。
-CREATE UNIQUE INDEX IF NOT EXISTS uq_libraries_private ON libraries(private_repo_url) WHERE deleted_at IS NULL;
+-- 注：libraries 唯一索引不在此建（老库 schema 先于迁移执行，pkg 列不存在会炸；
+-- 且多包子库同仓 URL 并存后单列唯一索引已不成立）。由迁移 0017 建 uq_libraries_repo_pkg。
 
 -- 扫描批次（= 库 × 私仓扫描分支；框架版本/批次日期由 admin 登记时人工标注，不做分支名解析）
 CREATE TABLE IF NOT EXISTS scan_batches (
