@@ -82,8 +82,8 @@ func Discover(ctx context.Context, st *store.Store, gm *Manager, token, org stri
 		pkgBranches := map[string][]string{}
 		repoLevel := []string{}
 		for _, br := range dated {
-			if typ == "sdk" {
-				if pkg := splitPkgBranch(br, r.Path, branches); pkg != "" {
+			if typ == "sdk" || typ == "flutter" {
+				if pkg, _ := branchPkg(br, r.Path, branches); pkg != "" {
 					pkgBranches[pkg] = append(pkgBranches[pkg], br)
 					continue
 				}
@@ -106,7 +106,8 @@ func Discover(ctx context.Context, st *store.Store, gm *Manager, token, org stri
 					map[string]string{"name": name, "pkg": pkg, "private_repo_url": privateURL, "upstream_repo_url": upstream, "project_type": typ})
 			}
 			for _, br := range brs {
-				ok, err := st.AutoRegisterBatch(ctx, id, br, inferVersion(br, typ), batchDateOf(br), inferBaseBranch(br, branches), pkg)
+				_, pp := branchPkg(br, r.Path, branches)
+				ok, err := st.AutoRegisterBatch(ctx, id, br, inferVersion(br, typ), batchDateOf(br), inferBaseBranch(br, branches), pp)
 				if err != nil {
 					slog.Error("自动登记批次失败", "library", name, "branch", br, "err", err.Error())
 					continue
@@ -135,12 +136,15 @@ func Discover(ctx context.Context, st *store.Store, gm *Manager, token, org stri
 		}
 		for _, br := range filterDatedBranches(branches) {
 			// 子库（多包拆分）只收本包的分支——同仓多子库共享 mirror，全分支可见，须按包名过滤
-			if l.Pkg != "" && splitPkgBranch(br, "", nil) != l.Pkg {
-				continue
+			if l.Pkg != "" {
+				pkg, _ := branchPkg(br, "", nil)
+				if pkg != l.Pkg {
+					continue
+				}
 			}
-			// SDK 仓级库的 master_<包>_<日期> 分支归属子库（没有则先建子库）
-			if l.Pkg == "" && l.ProjectType == "sdk" {
-				if pkg := splitPkgBranch(br, l.Name, branches); pkg != "" {
+			// 仓级库（sdk/flutter）的多包分支归属子库（没有则先建子库）
+			if l.Pkg == "" && (l.ProjectType == "sdk" || l.ProjectType == "flutter") {
+				if pkg, pp := branchPkg(br, l.Name, branches); pkg != "" {
 					subID, subCreated, err := st.AutoRegisterLibrary(ctx, pkg, l.PrivateRepoURL, l.UpstreamRepoURL, l.ProjectType, l.Tags, pkg)
 					if err != nil {
 						slog.Error("自动登记子库失败", "library", l.Name, "pkg", pkg, "err", err.Error())
@@ -150,7 +154,7 @@ func Discover(ctx context.Context, st *store.Store, gm *Manager, token, org stri
 						newLibs++
 						slog.Info("自动发现子库", "library", pkg, "repo", l.Name)
 					}
-					ok, err := st.AutoRegisterBatch(ctx, subID, br, inferVersion(br, l.ProjectType), batchDateOf(br), inferBaseBranch(br, branches), pkg)
+					ok, err := st.AutoRegisterBatch(ctx, subID, br, inferVersion(br, l.ProjectType), batchDateOf(br), inferBaseBranch(br, branches), pp)
 					if err == nil && ok {
 						newBatches++
 					}
@@ -345,6 +349,25 @@ func inferBaseBranch(branch string, all []string) string {
 
 // pkgBranchRe SDK 多包仓（samples 型）分支：<基分支>_<包名>_<MMDD>。
 var pkgBranchRe = regexp.MustCompile(`^([A-Za-z0-9.]+?)_([A-Za-z0-9][A-Za-z0-9.]*)_(\d{4})$`)
+
+// flutterPkgRe flutter 多包仓分支：br_<包>-v<包版本>_ohos[_dev][_<包>]_<MMDD>
+// （br_connectivity_plus-v7.0.0_ohos_connectivity_plus_0911 / br_share_plus-v12.0.1_ohos_0907）。
+var flutterPkgRe = regexp.MustCompile(`^br_([a-z0-9]+(?:_[a-z0-9]+)*)-v[\d.]+_ohos(?:_dev)?(?:_[a-z0-9_]+)?_(\d{4})$`)
+
+// branchPkg 分支归属包名（多包仓拆子库用）：返回 (包名, 产物路径)，非多包形态返回 ("","")。
+// 两种形态：master 形态（SDK samples 型，<基分支>_<包>_<日期>，基分支需真实存在）→ 产物在 包名/；
+// flutter 形态（br_<包>-v<版>_ohos…_<日期>）→ 产物在 packages/<包>/。
+func branchPkg(branch, repoName string, all []string) (string, string) {
+	if pkg := splitPkgBranch(branch, repoName, all); pkg != "" {
+		return pkg, pkg
+	}
+	if m := flutterPkgRe.FindStringSubmatch(branch); m != nil && validMMDD(m[2]) {
+		if !strings.EqualFold(m[1], repoName) {
+			return m[1], "packages/" + m[1]
+		}
+	}
+	return "", ""
+}
 
 // splitPkgBranch 从 <基分支>_<包名>_<日期> 分支提取包名（不写死 master：dev/main 等基分支同样适配）。
 // 基分支须是仓里真实存在的分支（all 已知分支列表验证，防误拆）；包名与仓名相同则不是多包形态。
