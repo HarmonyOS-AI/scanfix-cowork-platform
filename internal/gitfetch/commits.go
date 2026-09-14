@@ -30,9 +30,14 @@ var artifactFiles = map[string]bool{".gitattributes": true, ".gitignore": true}
 
 // BaselineSHA 找「产物基线 commit」：分支上最后一次变更产物目录的 commit。
 // 无产物提交时返回 ("", nil)。基线一经入库不前移（防 VOD-SCAN 补推产物漏收修复）。
-func (m *Mirror) BaselineSHA(ctx context.Context, mng *Manager, branch string) (string, error) {
-	out, err := mng.run(ctx, "", "-C", m.Dir, "log", "-1", "--format=%H", branch,
-		"--", ".ohos-scan/", "outputs/", "bug_demo/", "example_scan/", "ohos_graybox/", "signed-hap/", "fixed-hap/")
+// productPrefix 为多包仓的包目录前缀（如 packages/share_plus/；空=仓根）。
+func (m *Mirror) BaselineSHA(ctx context.Context, mng *Manager, branch, productPrefix string) (string, error) {
+	dirs := []string{}
+	for _, d := range []string{".ohos-scan/", "outputs/", "bug_demo/", "example_scan/", "ohos_graybox/", "signed-hap/", "fixed-hap/"} {
+		dirs = append(dirs, productPrefix+d)
+	}
+	args := append([]string{"-C", m.Dir, "log", "-1", "--format=%H", branch, "--"}, dirs...)
+	out, err := mng.run(ctx, "", args...)
 	if err != nil {
 		return "", err
 	}
@@ -169,7 +174,8 @@ func isArtifactPath(p string) bool {
 		return true
 	}
 	for _, d := range artifactDirs {
-		if strings.HasPrefix(p, d) {
+		// HasPrefix 覆盖仓根；Contains 覆盖多包仓（packages/<pkg>/.ohos-scan/ 等）
+		if strings.HasPrefix(p, d) || strings.Contains(p, "/"+d) {
 			return true
 		}
 	}

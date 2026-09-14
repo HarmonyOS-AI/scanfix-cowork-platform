@@ -253,6 +253,17 @@ var migrations = []migration{
 			return nil
 		},
 	},
+	{
+		// 多包仓（monorepo）支持：批次产物根前缀（packages/<pkg> 或 <包名>/，空=仓根）。
+		// 同步时自动探测（根无 .ohos-scan 时按目录搜索），也可登记时人工指定。
+		ID: "0016_batch_product_path",
+		Up: func(ctx context.Context, d *sql.DB) error {
+			if _, err := d.ExecContext(ctx, `ALTER TABLE scan_batches ADD COLUMN product_path TEXT`); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+				return err
+			}
+			return nil
+		},
+	},
 }
 
 // runMigrations 按 schema_migrations 台账幂等重放未应用的迁移；迁移前对当前库做 VACUUM INTO 快照。

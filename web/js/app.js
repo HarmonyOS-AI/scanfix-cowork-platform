@@ -884,6 +884,7 @@ async function pageBatch(batchId) {
           <div class="k">扫描仓（私仓）</div><div class="mono">${esc(lib.private_repo_url)}</div>
           <div class="k">目标仓</div><div class="mono">${esc(lib.upstream_repo_url)}</div>
           <div class="k">开发 / 测试</div><div>${esc(lib.dev_owner || '—')} / ${esc(lib.test_owner || '—')}</div>
+          <div class="k">基础分支 / 产物路径</div><div class="mono">${esc(b.base_branch || '—')} / ${esc(b.product_path || '仓根')}</div>
           <div class="k">基线 / 同步状态</div><div class="mono">${sha8(b.baseline_sha)} · ${{ok:'正常',failed:'失败',syncing:'同步中',pending:'待同步'}[b.sync_status] || esc(b.sync_status || '待同步')}</div>
         </div>
       </div></div>
@@ -2720,6 +2721,8 @@ async function pageAdmin() {
               document.getElementById('nb_ver_box').innerHTML = fwVerInput('nb_ver', t, '');
             })}</div>
           <div class="f-row"><label>私仓分支名</label><input type="text" id="nb_branch" placeholder="如 br_rnoh0.72_0829 / master_0908"></div>
+          <div class="f-row"><label>基础分支（可选，原仓合入目标）</label><input type="text" id="nb_base" placeholder="如 br_rnoh0.72 / master"></div>
+          <div class="f-row"><label>产物路径（可选，多包仓包目录）</label><input type="text" id="nb_pp" placeholder="如 packages/share_plus，空=仓根自动探测"></div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
             <div class="f-row"><label>框架版本（人工标注）</label><span id="nb_ver_box">${fwVerInput('nb_ver', 'rn', '')}</span></div>
             <div class="f-row"><label>批次日期（人工标注）</label><input type="text" id="nb_date" placeholder="0829"></div>
@@ -2813,6 +2816,7 @@ async function openEditBatch(id) {
         <div class="f-row"><label>批次日期</label><input type="text" id="eb_date" value="${esc(b.batch_date || '')}"></div>
       </div>
       <div class="f-row"><label>基础分支（可选）</label><input type="text" id="eb_base" value="${esc(b.base_branch || '')}"></div>
+      <div class="f-row"><label>产物路径（多包仓填包目录，如 packages/share_plus；空=仓根，同步时自动探测）</label><input type="text" id="eb_pp" value="${esc(b.product_path || '')}"></div>
     </div>
     <div class="modal-f"><button class="btn" onclick="closeModal()">取消</button>
       <button class="btn btn-pri" onclick="submitEditBatch('${id}')">保存</button></div>`);
@@ -2824,6 +2828,7 @@ async function submitEditBatch(id) {
       framework_version: document.getElementById('eb_ver').value,
       batch_date: document.getElementById('eb_date').value.trim(),
       base_branch: document.getElementById('eb_base').value.trim(),
+      product_path: document.getElementById('eb_pp').value.trim(),
     });
     closeModal(); pageAdmin();
   } catch (err) { alert(err.message); }
@@ -3003,6 +3008,7 @@ async function submitAddBatch() {
   try {
     const b = await apiPost(`/api/libraries/${libId}/batches`, {
       branch_name: v('nb_branch'), framework_version: document.getElementById('nb_ver').value, batch_date: v('nb_date'),
+      base_branch: v('nb_base'), product_path: v('nb_pp'),
     });
     go(`#/batch/${b.id}`);
   } catch (err) { alert(err.message); }

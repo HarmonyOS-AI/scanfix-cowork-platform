@@ -2,7 +2,10 @@
 // ① GitCode 组织仓列表 → 未登记仓先查分支：有日期分支（结尾 MMDD）才自动登记为库并把日期分支登记为批次
 //   （无日期分支的仓未被扫描过，不登记不 clone，避免噪音仓浪费 mirror 存储）；
 // ② 已登记库的 mirror 全分支 → 新出现的日期分支自动登记为批次。
-// upstream 取 fork 父仓，类型按前缀推；自动登记均标记待人工确认（admin 编辑保存即确认），数据照常同步解析。
+// upstream 取 fork 父仓；类型按上游组织定（EXAMPLE-RN→rn、EXAMPLE-Flutter→flutter、EXAMPLE-Application*→sdk，父仓未知退回仓名前缀）；
+// 基础分支按「剥日期段→逐级剥尾段→验证真实存在」推断（多包仓 br_<pkg>-v<ver>_ohos 等命名适配）；
+// 框架版本按类型规则解析（rnohX.Y / 裸 X.Y / master；v 前缀或含 _ohos 的是库自身版本号，仅 SDK 库采用）；
+// 自动登记均标记待人工确认（admin 编辑保存即确认），数据照常同步解析；未确认的自动批次每轮回填修正 版本/基础分支。
 package gitfetch
 
 import (
@@ -29,8 +32,8 @@ type orgRepo struct {
 // datedBranchRe 匹配结尾的 MMDD 日期段（br_rnoh0.72_0824 / master_0908 / br_3.27-0909 等）。
 var datedBranchRe = regexp.MustCompile(`[ _-](\d{4})$`)
 
-// versionRe 分支名里的框架版本号（0.72 / 3.27 等）。
-var versionRe = regexp.MustCompile(`\d+\.\d+`)
+// versionRe 分支名里的框架版本号（0.72 / 3.27 / v4.7.0，支持补丁位；v 前缀剥离）。
+var versionRe = regexp.MustCompile(`v?(\d+\.\d+(?:\.\d+)?)`)
 
 // Discover 自动发现注册。返回新登记库数、新登记批次数。
 func Discover(ctx context.Context, st *store.Store, gm *Manager, token, org string) (int, int, error) {
@@ -72,7 +75,11 @@ func Discover(ctx context.Context, st *store.Store, gm *Manager, token, org stri
 		if r.Parent != nil && r.Parent.FullName != "" {
 			upstream = "https://gitcode.com/" + r.Parent.FullName
 		}
-		typ, tags := inferTypeTags(r.Path)
+		parentOrg := ""
+		if r.Parent != nil {
+			parentOrg = strings.SplitN(r.Parent.FullName, "/", 2)[0]
+		}
+		typ, tags := inferTypeTags(parentOrg, r.Path)
 		id, created, err := st.AutoRegisterLibrary(ctx, r.Path, privateURL, upstream, typ, tags)
 		if err != nil {
 			slog.Error("自动登记库失败", "repo", r.Path, "err", err.Error())
@@ -85,7 +92,7 @@ func Discover(ctx context.Context, st *store.Store, gm *Manager, token, org stri
 				map[string]string{"name": r.Path, "private_repo_url": privateURL, "upstream_repo_url": upstream, "project_type": typ})
 		}
 		for _, br := range dated {
-			ok, err := st.AutoRegisterBatch(ctx, id, br, inferVersion(br), batchDateOf(br))
+			ok, err := st.AutoRegisterBatch(ctx, id, br, inferVersion(br, typ), batchDateOf(br), inferBaseBranch(br, branches))
 			if err != nil {
 				slog.Error("自动登记批次失败", "library", r.Path, "branch", br, "err", err.Error())
 				continue
@@ -108,7 +115,7 @@ func Discover(ctx context.Context, st *store.Store, gm *Manager, token, org stri
 			continue
 		}
 		for _, br := range filterDatedBranches(branches) {
-			created, err := st.AutoRegisterBatch(ctx, l.ID, br, inferVersion(br), batchDateOf(br))
+			created, err := st.AutoRegisterBatch(ctx, l.ID, br, inferVersion(br, l.ProjectType), batchDateOf(br), inferBaseBranch(br, branches))
 			if err != nil {
 				slog.Error("自动登记批次失败", "library", l.Name, "branch", br, "err", err.Error())
 				continue
@@ -117,6 +124,22 @@ func Discover(ctx context.Context, st *store.Store, gm *Manager, token, org stri
 				newBatches++
 				slog.Info("自动发现新批次", "library", l.Name, "branch", br)
 				st.Audit(ctx, "auto", "auto_register", "scan_batch", l.ID, map[string]string{"library": l.Name, "branch_name": br})
+			}
+		}
+		// 回填：未确认的自动批次按最新规则重算 版本/基础分支（人工确认过的不再动）
+		existing, err := st.ListBatches(ctx, l.ID)
+		if err != nil {
+			continue
+		}
+		for _, eb := range existing {
+			if !eb.AutoRegistered {
+				continue
+			}
+			v, base := inferVersion(eb.BranchName, l.ProjectType), inferBaseBranch(eb.BranchName, branches)
+			if v != eb.FrameworkVersion || (base != "" && base != eb.BaseBranch) {
+				if err := st.BackfillAutoBatchMeta(ctx, eb.ID, v, base); err != nil {
+					slog.Error("自动批次回填失败", "batch", eb.BranchName, "err", err.Error())
+				}
 			}
 		}
 	}
@@ -203,8 +226,17 @@ func listRepoBranches(ctx context.Context, token, owner, repo string) ([]string,
 	}
 }
 
-// inferTypeTags 按仓名前缀推断库类型与标签（rntpc_→rn / fluttertpc_/flutter_→flutter / 其余→sdk）。
-func inferTypeTags(name string) (typ, tags string) {
+// inferTypeTags 库类型与标签：优先按上游组织（EXAMPLE-RN→rn / EXAMPLE-Flutter→flutter / EXAMPLE-Application*→sdk），
+// 父仓未知（非 fork 或 API 未返回 parent）退回仓名前缀（rntpc_→rn / fluttertpc_/flutter_→flutter / 其余→sdk）。
+func inferTypeTags(parentOrg, name string) (typ, tags string) {
+	switch {
+	case parentOrg == "EXAMPLE-RN":
+		return "rn", ""
+	case parentOrg == "EXAMPLE-Flutter":
+		return "flutter", "flutter高优先级"
+	case strings.HasPrefix(parentOrg, "EXAMPLE-Application"):
+		return "sdk", "SDK高优先级"
+	}
 	switch {
 	case strings.HasPrefix(name, "rntpc_"):
 		return "rn", ""
@@ -215,12 +247,58 @@ func inferTypeTags(name string) (typ, tags string) {
 	}
 }
 
-// inferVersion 分支名尽力解析框架版本（首个 x.y 数字段；master 前缀归 master；解析不出留空待人工标注）。
-func inferVersion(branch string) string {
+// rnohVerRe RN 的 RNOH 框架版本段（br_rnoh0.72_0824 → 0.72）。
+var rnohVerRe = regexp.MustCompile(`rnoh(\d+\.\d+)`)
+
+// bareVerRe 裸版本号分支（br_3.27-0909 / 0.72_0823dev_0824 → 3.27 / 0.72）。v 前缀或含 _ohos 的不匹配（那是库自身版本号）。
+var bareVerRe = regexp.MustCompile(`^(?:br_)?(\d+\.\d+(?:\.\d+)?)[-_]`)
+
+// inferVersion 分支名尽力解析框架版本，按库类型区分：
+// - master 前缀 → master（主干扫描）
+// - rnohX.Y 段 → X.Y（RN 框架版本）
+// - 裸版本号开头（br_3.27-0909 等）→ X.Y（Flutter SDK 版本 / RN 裸版本分支）
+// - v 前缀/含 _ohos 的版本段是**库自身版本号**（多包仓分支命名 br_<pkg>-v<ver>_ohos）：仅 SDK 库采用，flutter/rn 留空待人工标注
+func inferVersion(branch, libType string) string {
 	if strings.HasPrefix(branch, "master") {
 		return "master"
 	}
-	return versionRe.FindString(branch)
+	if m := rnohVerRe.FindStringSubmatch(branch); m != nil {
+		return m[1]
+	}
+	if m := bareVerRe.FindStringSubmatch(branch); m != nil {
+		return m[1]
+	}
+	if libType == "sdk" {
+		if m := versionRe.FindStringSubmatch(branch); m != nil {
+			return m[1]
+		}
+	}
+	return ""
+}
+
+// inferBaseBranch 推断基础分支（原仓 A 侧，PR 合入目标）：剥掉结尾日期段后**验证候选分支真实存在**；
+// master 前缀兜底 master（如 master_GSYVideoPlayer_0910 → master）。验证不过留空待人工标注。
+func inferBaseBranch(branch string, all []string) string {
+	set := map[string]bool{}
+	for _, b := range all {
+		set[b] = true
+	}
+	// 剥掉日期段后逐级剥尾段（_ 或 - 分隔），第一个真实存在的即基础分支。
+	// 覆盖多包仓命名：br_connectivity_plus-v7.0.0_ohos_connectivity_plus_0911 → br_connectivity_plus-v7.0.0_ohos；
+	// master_GSYVideoPlayer_0910 → master；br_3.27-0909 → br_3.27。
+	cand := datedBranchRe.ReplaceAllString(branch, "")
+	for cand != "" {
+		cand = strings.TrimRight(cand, "_- ")
+		if set[cand] {
+			return cand
+		}
+		i := strings.LastIndexAny(cand, "_-")
+		if i < 0 {
+			break
+		}
+		cand = cand[:i]
+	}
+	return ""
 }
 
 // validMMDD 校验 4 位月日（01-12 / 01-31）。

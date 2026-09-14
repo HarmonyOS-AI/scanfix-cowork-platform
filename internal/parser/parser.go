@@ -7,36 +7,55 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"scanfix/internal/gitfetch"
 	"scanfix/internal/store"
 )
 
 // reader 封装分支上的文件读取（git show / ls-tree）。
+// productPrefix：多包仓的产物根前缀（如 packages/share_plus/，空=仓根）；
+// show 入参/ls 返回值都保持仓根相对口径（ls 返回时剥掉前缀），解析器逻辑对多包透明。
 type reader struct {
 	ctx    context.Context
 	gm     *gitfetch.Manager
 	m      *gitfetch.Mirror
 	branch string
+	prefix string
 }
 
-func newReader(ctx context.Context, gm *gitfetch.Manager, m *gitfetch.Mirror, branch string) *reader {
-	return &reader{ctx: ctx, gm: gm, m: m, branch: branch}
+func newReader(ctx context.Context, gm *gitfetch.Manager, m *gitfetch.Mirror, branch, productPath string) *reader {
+	p := ""
+	if productPath != "" {
+		p = strings.TrimSuffix(productPath, "/") + "/"
+	}
+	return &reader{ctx: ctx, gm: gm, m: m, branch: branch, prefix: p}
 }
 
 // show 读分支上某文件；不存在返回 (nil, false, nil)。
 func (r *reader) show(path string) ([]byte, bool, error) {
-	return r.m.Show(r.ctx, r.gm, r.branch, path)
+	return r.m.Show(r.ctx, r.gm, r.branch, r.prefix+path)
 }
 
-// ls 列出 prefix 目录下全部文件相对路径（递归）；目录不存在返回空。
+// ls 列出 prefix 目录下全部文件相对路径（递归，剥掉产物前缀）；目录不存在返回空。
 func (r *reader) ls(prefix string) ([]string, error) {
-	return r.m.LsTree(r.ctx, r.gm, r.branch, prefix)
+	files, err := r.m.LsTree(r.ctx, r.gm, r.branch, r.prefix+prefix)
+	if err != nil {
+		return nil, err
+	}
+	if r.prefix == "" {
+		return files, nil
+	}
+	out := make([]string, 0, len(files))
+	for _, f := range files {
+		out = append(out, strings.TrimPrefix(f, r.prefix))
+	}
+	return out, nil
 }
 
 // ParseBatch 编排五类产物解析并入库。单类失败记日志继续其他类，最后返回首个错误。
 func ParseBatch(ctx context.Context, st *store.Store, gm *gitfetch.Manager, m *gitfetch.Mirror, b store.ScanBatch) error {
-	r := newReader(ctx, gm, m, b.BranchName)
+	r := newReader(ctx, gm, m, b.BranchName, b.ProductPath)
 	var firstErr error
 	fail := func(kind string, err error) {
 		if err == nil {

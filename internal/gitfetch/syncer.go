@@ -303,6 +303,55 @@ func findBatch(batches []store.ScanBatch, id string) store.ScanBatch {
 	return store.ScanBatch{ID: id}
 }
 
+// detectProductPath 多包仓（monorepo）产物路径探测：
+// 根有 .ohos-scan → ""（单包仓）；否则在顶层目录和 packages/ 子目录中找含 .ohos-scan 的包目录，
+// 优先选目录名出现在分支名里的（br_share_plus-v12.0.1_ohos_0907 → packages/share_plus、
+// master_GSYVideoPlayer_0910 → GSYVideoPlayer）。返回不带尾斜杠的前缀，探测不到返回 ""。
+func (s *Syncer) detectProductPath(ctx context.Context, m *Mirror, branch string) string {
+	hasScan := func(prefix string) bool {
+		files, err := m.LsTree(ctx, s.gm, branch, prefix+"/.ohos-scan")
+		return err == nil && len(files) > 0
+	}
+	// 仓根有产物 → 单包仓，空前缀
+	if files, err := m.LsTree(ctx, s.gm, branch, ".ohos-scan"); err == nil && len(files) > 0 {
+		return ""
+	}
+	tops, err := m.LsTreeDirs(ctx, s.gm, branch, "")
+	if err != nil {
+		return ""
+	}
+	cands := []string{}
+	for _, d := range tops {
+		if strings.HasPrefix(d, ".") {
+			continue
+		}
+		if d == "packages" {
+			continue // 子目录单独展开
+		}
+		cands = append(cands, d)
+	}
+	subs, err := m.LsTreeDirs(ctx, s.gm, branch, "packages")
+	if err == nil {
+		for _, d := range subs {
+			cands = append(cands, "packages/"+d)
+		}
+	}
+	// 两遍：先选目录名出现在分支名中的，再选任意含产物的
+	branchLow := strings.ToLower(branch)
+	for _, prefer := range []bool{true, false} {
+		for _, c := range cands {
+			name := c[strings.LastIndex(c, "/")+1:]
+			if prefer != strings.Contains(branchLow, strings.ToLower(name)) {
+				continue
+			}
+			if hasScan(c) {
+				return c
+			}
+		}
+	}
+	return ""
+}
+
 func (s *Syncer) failBatches(ctx context.Context, batches []store.ScanBatch, err error) error {
 	for _, b := range batches {
 		_ = s.st.SetBatchSyncResult(ctx, b.ID, "", "", 0, err)
@@ -325,6 +374,20 @@ func (s *Syncer) syncBatch(ctx context.Context, lib store.Library, m *Mirror, b 
 		s.finish(ctx, b, "", "", 0, errString("分支不存在: "+b.BranchName))
 		return
 	}
+	// 多包仓产物路径探测：批次未标 product_path 时自动探测（根无 .ohos-scan 则在包目录中找），探测到即落库
+	if b.ProductPath == "" {
+		if pp := s.detectProductPath(ctx, m, b.BranchName); pp != "" {
+			if err := s.st.SetBatchProductPath(ctx, b.ID, pp); err != nil {
+				slog.Error("产物路径落库失败", "batch", b.ID, "err", err.Error())
+			}
+			b.ProductPath = pp
+			slog.Info("探测到多包仓产物路径", "batch", b.BranchName, "product_path", pp)
+		}
+	}
+	productPrefix := ""
+	if b.ProductPath != "" {
+		productPrefix = strings.TrimSuffix(b.ProductPath, "/") + "/"
+	}
 	// head 未变且此前成功过：无需重扫 commit（产物解析钩子仍跑，幂等 upsert 由解析器保证）。
 	if head == b.HeadSHA && b.SyncStatus == "ok" {
 		var parseErr error
@@ -345,7 +408,7 @@ func (s *Syncer) syncBatch(ctx context.Context, lib store.Library, m *Mirror, b 
 
 	baseline := b.BaselineSHA
 	if baseline == "" {
-		if baseline, err = m.BaselineSHA(ctx, s.gm, b.BranchName); err != nil {
+		if baseline, err = m.BaselineSHA(ctx, s.gm, b.BranchName, productPrefix); err != nil {
 			s.finish(ctx, b, head, "", 0, err)
 			return
 		}

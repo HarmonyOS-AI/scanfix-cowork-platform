@@ -237,6 +237,7 @@ type ScanBatch struct {
 	FrameworkVersion string `json:"framework_version"`
 	BatchDate        string `json:"batch_date"`
 	BaseBranch       string `json:"base_branch"`
+	ProductPath      string `json:"product_path"` // 产物根前缀（多包仓包目录，空=仓根）
 	HeadSHA          string `json:"head_sha"`
 	BaselineSHA      string `json:"baseline_sha"`
 	LastSyncedAt     int64  `json:"last_synced_at"`
@@ -252,19 +253,20 @@ type BatchInput struct {
 	FrameworkVersion *string `json:"framework_version"`
 	BatchDate        *string `json:"batch_date"`
 	BaseBranch       *string `json:"base_branch"`
+	ProductPath      *string `json:"product_path"`
 }
 
 const batchCols = `id,library_id,branch_name,COALESCE(framework_version,''),COALESCE(batch_date,''),
 	COALESCE(base_branch,''),COALESCE(head_sha,''),COALESCE(baseline_sha,''),
 	COALESCE(last_synced_at,0),COALESCE(sync_status,'pending'),COALESCE(sync_error,''),
-	COALESCE(created_by,''),created_at,COALESCE(auto_registered,0)`
+	COALESCE(created_by,''),created_at,COALESCE(auto_registered,0),COALESCE(product_path,'')`
 
 func scanBatch(sc interface{ Scan(...any) error }) (*ScanBatch, error) {
 	var b ScanBatch
 	var autoReg int
 	if err := sc.Scan(&b.ID, &b.LibraryID, &b.BranchName, &b.FrameworkVersion, &b.BatchDate,
 		&b.BaseBranch, &b.HeadSHA, &b.BaselineSHA, &b.LastSyncedAt, &b.SyncStatus, &b.SyncError,
-		&b.CreatedBy, &b.CreatedAt, &autoReg); err != nil {
+		&b.CreatedBy, &b.CreatedAt, &autoReg, &b.ProductPath); err != nil {
 		return nil, err
 	}
 	b.AutoRegistered = autoReg != 0
@@ -302,7 +304,7 @@ func (s *Store) ListAllBatches(ctx context.Context) ([]ScanBatchWithLib, error) 
 		SELECT b.id,b.library_id,b.branch_name,COALESCE(b.framework_version,''),COALESCE(b.batch_date,''),
 		       COALESCE(b.base_branch,''),COALESCE(b.head_sha,''),COALESCE(b.baseline_sha,''),
 		       COALESCE(b.last_synced_at,0),COALESCE(b.sync_status,'pending'),COALESCE(b.sync_error,''),
-		       COALESCE(b.created_by,''),b.created_at,COALESCE(b.auto_registered,0),
+		       COALESCE(b.created_by,''),b.created_at,COALESCE(b.auto_registered,0),COALESCE(b.product_path,''),
 		       COALESCE(l.name,''),COALESCE(l.project_type,'')
 		FROM scan_batches b JOIN libraries l ON l.id=b.library_id
 		WHERE b.deleted_at IS NULL AND l.deleted_at IS NULL ORDER BY b.created_at DESC`)
@@ -316,7 +318,7 @@ func (s *Store) ListAllBatches(ctx context.Context) ([]ScanBatchWithLib, error) 
 		var autoReg int
 		if err := rows.Scan(&b.ID, &b.LibraryID, &b.BranchName, &b.FrameworkVersion, &b.BatchDate,
 			&b.BaseBranch, &b.HeadSHA, &b.BaselineSHA, &b.LastSyncedAt, &b.SyncStatus, &b.SyncError,
-			&b.CreatedBy, &b.CreatedAt, &autoReg, &b.LibraryName, &b.LibraryType); err != nil {
+			&b.CreatedBy, &b.CreatedAt, &autoReg, &b.ProductPath, &b.LibraryName, &b.LibraryType); err != nil {
 			return nil, err
 		}
 		b.AutoRegistered = autoReg != 0
@@ -347,9 +349,9 @@ func (s *Store) CreateBatch(ctx context.Context, libraryID string, in BatchInput
 	}
 	id := newID()
 	if _, err := s.DB.ExecContext(ctx, `
-		INSERT INTO scan_batches(id,library_id,branch_name,framework_version,batch_date,base_branch,created_by,sync_status)
-		VALUES(?,?,?,?,?,?,?,'pending')`,
-		id, libraryID, *in.BranchName, nz(deref(in.FrameworkVersion)), nz(deref(in.BatchDate)), nz(deref(in.BaseBranch)), nz(createdBy)); err != nil {
+		INSERT INTO scan_batches(id,library_id,branch_name,framework_version,batch_date,base_branch,product_path,created_by,sync_status)
+		VALUES(?,?,?,?,?,?,?,?,'pending')`,
+		id, libraryID, *in.BranchName, nz(deref(in.FrameworkVersion)), nz(deref(in.BatchDate)), nz(deref(in.BaseBranch)), nz(deref(in.ProductPath)), nz(createdBy)); err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
 			return nil, fmt.Errorf("该库已登记同名分支")
 		}
@@ -378,9 +380,12 @@ func (s *Store) UpdateBatch(ctx context.Context, id string, in BatchInput) (*Sca
 	if in.BaseBranch != nil {
 		cur.BaseBranch = *in.BaseBranch
 	}
+	if in.ProductPath != nil {
+		cur.ProductPath = *in.ProductPath
+	}
 	if _, err := s.DB.ExecContext(ctx, `
-		UPDATE scan_batches SET branch_name=?,framework_version=?,batch_date=?,base_branch=?,auto_registered=0 WHERE id=?`,
-		cur.BranchName, nz(cur.FrameworkVersion), nz(cur.BatchDate), nz(cur.BaseBranch), id); err != nil {
+		UPDATE scan_batches SET branch_name=?,framework_version=?,batch_date=?,base_branch=?,product_path=?,auto_registered=0 WHERE id=?`,
+		cur.BranchName, nz(cur.FrameworkVersion), nz(cur.BatchDate), nz(cur.BaseBranch), nz(cur.ProductPath), id); err != nil {
 		return nil, err
 	}
 	return s.GetBatch(ctx, id)
@@ -749,8 +754,14 @@ func (s *Store) AutoRegisterLibrary(ctx context.Context, name, privateURL, upstr
 	return id, true, nil
 }
 
-// AutoRegisterBatch 自动发现注册批次（best-effort 标注版本/日期，待人工确认）。已存在同分支则跳过。
-func (s *Store) AutoRegisterBatch(ctx context.Context, libraryID, branch, frameworkVersion, batchDate string) (bool, error) {
+// SetBatchProductPath 落库自动探测的产物根前缀（不清 auto_registered）。
+func (s *Store) SetBatchProductPath(ctx context.Context, batchID, productPath string) error {
+	_, err := s.DB.ExecContext(ctx, `UPDATE scan_batches SET product_path=? WHERE id=?`, nz(productPath), batchID)
+	return err
+}
+
+// AutoRegisterBatch 自动发现注册批次（best-effort 标注版本/日期/基础分支，待人工确认）。已存在同分支则跳过。
+func (s *Store) AutoRegisterBatch(ctx context.Context, libraryID, branch, frameworkVersion, batchDate, baseBranch string) (bool, error) {
 	var exist string
 	err := s.DB.QueryRowContext(ctx,
 		`SELECT id FROM scan_batches WHERE library_id=? AND branch_name=? AND deleted_at IS NULL`, libraryID, branch).Scan(&exist)
@@ -761,15 +772,24 @@ func (s *Store) AutoRegisterBatch(ctx context.Context, libraryID, branch, framew
 		return false, err
 	}
 	if _, err := s.DB.ExecContext(ctx, `
-		INSERT INTO scan_batches(id,library_id,branch_name,framework_version,batch_date,created_by,sync_status,auto_registered)
-		VALUES(?,?,?,?,?,'auto','pending',1)`,
-		newID(), libraryID, branch, nz(frameworkVersion), nz(batchDate)); err != nil {
+		INSERT INTO scan_batches(id,library_id,branch_name,framework_version,batch_date,base_branch,created_by,sync_status,auto_registered)
+		VALUES(?,?,?,?,?,?,'auto','pending',1)`,
+		newID(), libraryID, branch, nz(frameworkVersion), nz(batchDate), nz(baseBranch)); err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
 			return false, nil
 		}
 		return false, err
 	}
 	return true, nil
+}
+
+// BackfillAutoBatchMeta 回填未确认自动批次的版本/基础分支（规则修正后重算；仅 auto_registered=1 的行，人工确认过的不动）。
+func (s *Store) BackfillAutoBatchMeta(ctx context.Context, batchID, frameworkVersion, baseBranch string) error {
+	_, err := s.DB.ExecContext(ctx, `
+		UPDATE scan_batches SET framework_version=?, base_branch=COALESCE(NULLIF(?,''),base_branch)
+		WHERE id=? AND auto_registered=1 AND deleted_at IS NULL`,
+		nz(frameworkVersion), baseBranch, batchID)
+	return err
 }
 
 func deref(p *string) string {

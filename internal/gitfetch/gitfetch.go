@@ -186,6 +186,25 @@ func (m *Mirror) Show(ctx context.Context, mng *Manager, branch, path string) ([
 	return out, true, nil
 }
 
+// LsTreeDirs 列出分支上 prefix 目录的直接子项名（非递归，含目录；用于多包仓产物路径探测）。
+func (m *Mirror) LsTreeDirs(ctx context.Context, mng *Manager, branch, prefix string) ([]string, error) {
+	args := []string{"-C", m.Dir, "ls-tree", "--name-only", branch}
+	if prefix != "" {
+		args = append(args, "--", strings.TrimSuffix(prefix, "/")+"/")
+	}
+	out, err := mng.run(ctx, "", args...)
+	if err != nil {
+		return nil, err
+	}
+	dirs := []string{}
+	for _, line := range strings.Split(string(out), "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			dirs = append(dirs, line)
+		}
+	}
+	return dirs, nil
+}
+
 // LsTree 列出分支上 prefix 目录下的全部文件相对路径（递归）。
 func (m *Mirror) LsTree(ctx context.Context, mng *Manager, branch, prefix string) ([]string, error) {
 	args := []string{"-C", m.Dir, "ls-tree", "-r", "--name-only", branch}
