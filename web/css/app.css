@@ -28,6 +28,7 @@ button,select,input,textarea{font-family:inherit}
 .card-h b{min-width:0;overflow-wrap:break-word;font-size:15px}
 .card-b{padding:16px 18px}
 table{width:100%;border-collapse:collapse;font-size:13px}
+.tbl-wrap{overflow-x:auto}/* 表格横向滚动容器（列多/窄屏时不撑破页面） */
 th{background:#fafbfc;color:var(--sub);font-weight:500;text-align:left;padding:9px 12px;border-bottom:1px solid var(--line);white-space:nowrap}
 td{padding:10px 12px;border-bottom:1px solid #f0f1f3;vertical-align:middle}
 tr:hover td{background:#fafbfc}
@@ -148,6 +149,9 @@ th[data-sort]:hover{color:var(--pri)}
 .fun-bar{height:22px;background:linear-gradient(90deg,var(--pri),#60a5fa);border-radius:4px;color:#fff;font-size:12px;display:flex;align-items:center;padding:0 8px;min-width:56px}
 .fun-pct{font-size:11px;color:var(--sub)}
 .link{color:var(--pri);cursor:pointer}
+/* 批次 tag 列宽约束（防长分支名撑破表格；table-layout:auto 下列宽由内容驱动） */
+.btags{display:flex;flex-wrap:wrap;gap:4px;max-width:280px}
+.btag{max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .link:hover{text-decoration:underline}
 .hidden{display:none!important}
 .empty{padding:20px;text-align:center;color:var(--sub);font-size:13px}
