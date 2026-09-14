@@ -332,9 +332,8 @@ func (s *Syncer) detectProductPath(ctx context.Context, m *Mirror, branch string
 	}
 	subs, err := m.LsTreeDirs(ctx, s.gm, branch, "packages")
 	if err == nil {
-		for _, d := range subs {
-			cands = append(cands, "packages/"+d)
-		}
+		// ls-tree -- packages/ 返回的子项已带 packages/ 前缀，直接用
+		cands = append(cands, subs...)
 	}
 	// 两遍：先选目录名出现在分支名中的，再选任意含产物的
 	branchLow := strings.ToLower(branch)
