@@ -2628,32 +2628,22 @@ function syncStatusTag(s, err) {
   if (s === 'running' || s === 'syncing') return tag('t-pri', '同步中');
   return tag('t-gray', s || '待同步');
 }
-// SYNC_COLUMNS 同步状态表列定义
-const SYNC_COLUMNS = [
-  { key: 'library', label: '库 / 批次', sortable: true, sortVal: (b) => b.library_name, render: (b) => `<span class="link" onclick="event.stopPropagation();go('#/batch/${b.id}')">${esc(b.library_name)}</span>` },
-  { key: 'branch', label: '分支', sortable: true, sortVal: (b) => b.branch_name, cls: 'mono', render: (b) => esc(b.branch_name) + (b.auto_registered ? ' ' + tag('t-warn', '自动发现·待确认') : '') },
-  { key: 'last_synced_at', label: '上次同步', sortable: true, sortVal: (b) => b.last_synced_at || 0, cls: 'mono muted', render: (b) => fmtTimeBr(b.last_synced_at) },
-  { key: 'sync_status', label: '状态', render: (b) => syncStatusTag(b.sync_status) },
-  { key: 'sync_error', label: '错误', cls: 'mono', thStyle: 'max-width:300px', title: (b) => b.sync_error || '', render: (b) => `<div style="max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(b.sync_error || '—')}</div>` },
-  { key: '_act', label: '', always: true, render: (b) => `
-    <button class="btn btn-sm" onclick="openEditBatch('${b.id}')">编辑</button>
-    <button class="btn btn-sm" onclick="delBatch('${b.id}','${jsStr(b.branch_name)}')">删除</button>
-    ${b.sync_status === 'failed' ? `<button class="btn btn-sm" onclick="resetBaseline('${b.id}')">重置基线</button>` : ''}` },
-];
-LISTCOLS.admin_sync = { label: 'admin · 同步状态', columns: SYNC_COLUMNS.filter((c) => c.key !== '_act') };
-// ADMLIB_COLUMNS 库管理表列定义
-const ADMLIB_COLUMNS = [
+PG.admExpand = PG.admExpand || {};
+// ADM_COLUMNS 库管理合并表（库行可展开批次子表；原同步状态表/库管理表合并为一个）
+const ADM_COLUMNS = [
+  { key: '_exp', label: '', always: true, thStyle: 'width:28px', render: (l) => `<span style="cursor:pointer;color:var(--sub)">${PG.admExpand[l.id] ? '▾' : '▸'}</span>` },
   { key: 'name', label: '库', sortable: true, sortVal: (l) => l.name, render: (l) => `<b>${esc(l.name)}</b> ${l.auto_registered ? tag('t-warn', '自动发现·待确认') : ''}<div class="mono" style="font-size:11px">${esc((l.private_repo_url || '').replace(/^https?:\/\//, ''))}</div>` },
   { key: 'type', label: '类型', sortable: true, sortVal: (l) => l.project_type || '', render: (l) => l.project_type ? tag('t-pri', l.project_type.toUpperCase()) : '—' },
   { key: 'tags', label: '标签', render: (l) => tagsHTML(l.tags) },
   { key: 'owners', label: '负责人', sortable: true, sortVal: (l) => l.dev_owner || '', render: (l) => ownerCell(l.dev_owner, l.test_owner) },
-  { key: 'batch_count', label: '批次', sortable: true, sortVal: (l) => l.batch_count || 0, cls: 'mono', render: (l) => String(l.batch_count) },
+  { key: 'batches', label: '批次（同步）', sortable: true, sortVal: (l) => l._bs.length, render: (l) => l._bs.length
+    ? `<span class="mono">${l._bs.length} 批</span> ${syncStatusTag(l._sync)}${l._failed ? ' ' + tag('t-bad', l._failed + ' 失败') : ''}` : '<span class="mono">无批次</span>' },
+  { key: 'last_sync', label: '上次同步', sortable: true, sortVal: (l) => l._lastSync || 0, cls: 'mono muted', render: (l) => fmtTimeBr(l._lastSync) },
   { key: '_act', label: '', always: true, render: (l) => `
-    <button class="btn btn-sm" onclick="openEditLib('${l.id}')">编辑</button>
-    <button class="btn btn-sm" onclick="delLib('${l.id}','${jsStr(l.name)}')">删除</button>` },
+    <button class="btn btn-sm" onclick="event.stopPropagation();openEditLib('${l.id}')">编辑</button>
+    <button class="btn btn-sm" onclick="event.stopPropagation();delLib('${l.id}','${jsStr(l.name)}')">删除</button>` },
 ];
-LISTCOLS.admin_libs = { label: 'admin · 库管理', columns: ADMLIB_COLUMNS.filter((c) => c.key !== '_act') };
-PG.admSyncFilter = PG.admSyncFilter || { q: '', status: '', sort: 'last_synced_at', desc: true };
+LISTCOLS.admin_libs = { label: 'admin · 库管理（含批次同步）', columns: ADM_COLUMNS.filter((c) => !c.always) };
 async function pageAdmin() {
   const _s = PG._seq;
   setNav('admin'); setCrumb('库与批次 · 同步');
@@ -2663,50 +2653,76 @@ async function pageAdmin() {
     const precheckFailed = groups.filter((g) => g.ai_precheck_status === 'failed');
     // 自动发现待确认计数（库 + 批次）
     const pendingAuto = libs.filter((l) => l.auto_registered).length + batches.filter((b) => b.auto_registered).length;
-    // 库管理表格筛选（类型 + 关键字）
-    const alf = PG.admLibFilter || (PG.admLibFilter = { type: '', q: '', sort: '', desc: false });
+    // 库维度聚合批次同步信息
+    const bsByLib = {};
+    batches.forEach((b) => (bsByLib[b.library_id] = bsByLib[b.library_id] || []).push(b));
+    const worst = ['failed', 'syncing', 'pending', 'ok'];
+    libs.forEach((l) => {
+      l._bs = bsByLib[l.id] || [];
+      l._lastSync = Math.max(0, ...l._bs.map((b) => b.last_synced_at || 0));
+      l._sync = worst.find((w) => l._bs.some((b) => b.sync_status === w)) || (l._bs.length ? 'ok' : '');
+      l._failed = l._bs.filter((b) => b.sync_status === 'failed').length;
+    });
+    // 筛选（类型 + 同步状态 + 关键字）
+    const alf = PG.admLibFilter || (PG.admLibFilter = { type: '', status: '', q: '', sort: '', desc: false });
     const viewLibs = libs.filter((l) =>
       (!alf.type || l.project_type === alf.type) &&
-      (!alf.q || (l.name + ' ' + (l.private_repo_url || '') + ' ' + (l.dev_owner || '') + ' ' + (l.test_owner || '')).toLowerCase().includes(alf.q.toLowerCase())));
-    // 同步状态表筛选（状态 + 关键字）
-    const sf = PG.admSyncFilter;
-    const viewBatches = batches.filter((b) =>
-      (!sf.status || b.sync_status === sf.status) &&
-      (!sf.q || (b.library_name + ' ' + (b.branch_name || '')).toLowerCase().includes(sf.q.toLowerCase())));
+      (!alf.status || l._bs.some((b) => b.sync_status === alf.status)) &&
+      (!alf.q || (l.name + ' ' + (l.private_repo_url || '') + ' ' + (l.dev_owner || '') + ' ' + (l.test_owner || '') +
+        ' ' + l._bs.map((b) => b.branch_name).join(' ')).toLowerCase().includes(alf.q.toLowerCase())));
+    // 库行渲染（含展开批次子行）
+    const cols = arrangedCols('admin_libs', ADM_COLUMNS);
+    const thRow = cols.map((c) => {
+      if (!c.sortable) return `<th style="${c.thStyle || ''}">${esc(c.label)}</th>`;
+      const arrow = alf.sort === c.key ? (alf.desc ? ' ▾' : ' ▴') : '';
+      return `<th data-sort="${c.key}" style="${c.thStyle || ''}">${esc(c.label)}${arrow}</th>`;
+    }).join('');
+    const batchRow = (b) => `<tr style="background:var(--gray-bg)">
+      <td class="mono" colspan="2" style="padding-left:34px"><span class="link" onclick="go('#/batch/${b.id}')">${esc(b.branch_name)}</span>
+        ${b.auto_registered ? ' ' + tag('t-warn', '自动发现·待确认') : ''}</td>
+      <td class="mono" style="font-size:11px">${esc(b.framework_version || '—')} · ${esc(b.batch_date || '—')}${b.product_path ? ' · ' + esc(b.product_path) : ''}</td>
+      <td class="mono">${fmtTime(b.last_synced_at)}</td>
+      <td>${syncStatusTag(b.sync_status)}</td>
+      <td class="mono" style="font-size:11px;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(b.sync_error || '')}">${esc(b.sync_error || '—')}</td>
+      <td style="white-space:nowrap">
+        <button class="btn btn-sm" onclick="openEditBatch('${b.id}')">编辑</button>
+        <button class="btn btn-sm" onclick="delBatch('${b.id}','${jsStr(b.branch_name)}')">删除</button>
+        ${b.sync_status === 'failed' ? `<button class="btn btn-sm" onclick="resetBaseline('${b.id}')">重置基线</button>` : ''}</td>
+    </tr>`;
+    const rows = applyClientSort(viewLibs, ADM_COLUMNS, alf).map((l) => {
+      let h = `<tr style="cursor:pointer" onclick="PG.admExpand['${l.id}']=!PG.admExpand['${l.id}'];pageAdmin()">${cols.map((c) =>
+        `<td class="${c.cls || ''}">${c.render(l)}</td>`).join('')}</tr>`;
+      if (PG.admExpand[l.id]) {
+        const bRows = l._bs.filter((b) => !alf.status || b.sync_status === alf.status);
+        h += `<tr><td colspan="${cols.length}" style="padding:0"><table style="width:100%">
+          <tr style="background:var(--gray-bg)"><th colspan="2">分支</th><th>版本 · 日期 · 产物路径</th><th>上次同步</th><th>状态</th><th>错误</th><th></th></tr>
+          ${bRows.map(batchRow).join('') || '<tr><td class="empty" colspan="7">无批次（可点下方登记）</td></tr>'}</table></td></tr>`;
+      }
+      return h;
+    }).join('');
     renderIntoS(_s, `
       ${pendingAuto ? `<div class="hint">有 <b>${pendingAuto}</b> 条自动发现注册的库/批次待人工确认（行内黄色标记；编辑保存即确认，确认前数据照常同步解析）。</div>` : ''}
+      ${st.last_error ? errHint('上次同步错误：' + st.last_error) : ''}
+      ${precheckFailed.length ? `<div class="hint" style="display:flex;align-items:center">⚠ AI 预审 ${precheckFailed.length} 组失败（${precheckFailed.map((g) => esc(g.title)).join('、')}）：可批量重试或逐组在详情页重试。
+        <div class="spacer"></div><button class="btn btn-sm btn-pri" onclick="retryAllPrecheck()">重试全部失败预审</button></div>` : ''}
       <div class="card">
-        <div class="card-h"><b>同步状态</b>
-          <span class="mono">${st.running ? '同步中…' : '空闲'} · 间隔 ${esc(st.interval || '')} · 上次 ${fmtTime(st.last_run_at)}</span>
+        <div class="card-h"><b>库管理</b>
+          <span class="mono" style="font-weight:400">${st.running ? '同步中…' : '空闲'} · 间隔 ${esc(st.interval || '')} · 上次 ${fmtTime(st.last_run_at)} · ${viewLibs.length} / ${libs.length} 库</span>
           <div class="spacer"></div>
+          <button class="btn btn-sm" onclick="openAddLib()">+ 注册库</button>
           <button class="btn btn-sm btn-pri" onclick="runSync()">立即同步</button>
         </div>
         <div class="card-b" style="padding:0">
           <div style="padding:10px 12px 0">
-            ${st.last_error ? errHint('上次同步错误：' + st.last_error) : ''}
-            ${precheckFailed.length ? `<div class="hint" style="display:flex;align-items:center">⚠ AI 预审 ${precheckFailed.length} 组失败（${precheckFailed.map((g) => esc(g.title)).join('、')}）：可批量重试或逐组在详情页重试。
-              <div class="spacer"></div><button class="btn btn-sm btn-pri" onclick="retryAllPrecheck()">重试全部失败预审</button></div>` : ''}
             <div class="filter-bar">
-              ${fItem('状态', `<select style="width:auto" onchange="PG.admSyncFilter.status=this.value;pageAdmin()">
-                <option value="">全部</option>${[['ok', '正常'], ['syncing', '同步中'], ['failed', '失败'], ['pending', '待同步']].map(([v, t]) => `<option value="${v}" ${v === sf.status ? 'selected' : ''}>${t}</option>`).join('')}</select>`)}
-              ${fItem('关键字', `<input type="text" placeholder="库名/分支" style="width:160px" value="${esc(sf.q)}"
-                onkeydown="if(event.key==='Enter'){PG.admSyncFilter.q=this.value;pageAdmin()}">`)}
-              <div class="f-actions"><button class="btn btn-sm" onclick="PG.admSyncFilter={q:'',status:'',sort:sf.sort,desc:sf.desc};pageAdmin()">清空</button></div>
+              ${fItem('类型', `<select style="width:auto" onchange="PG.admLibFilter.type=this.value;pageAdmin()">${libTypeOpts(alf.type)}</select>`)}
+              ${fItem('同步状态', `<select style="width:auto" onchange="PG.admLibFilter.status=this.value;pageAdmin()">
+                <option value="">全部</option>${[['ok', '正常'], ['syncing', '同步中'], ['failed', '失败'], ['pending', '待同步']].map(([v, t]) => `<option value="${v}" ${v === alf.status ? 'selected' : ''}>${t}</option>`).join('')}</select>`)}
+              ${fItem('关键字', `<input type="text" placeholder="库名/地址/负责人/分支" style="width:180px" value="${esc(alf.q)}" id="admLibQ">`)}
+              <div class="f-actions"><button class="btn btn-sm" onclick="PG.admLibFilter={type:'',status:'',q:'',sort:'',desc:false};pageAdmin()">清空</button></div>
             </div>
           </div>
-          <div id="syncTableBox">${tableHTML('admin_sync', SYNC_COLUMNS, applyClientSort(viewBatches, SYNC_COLUMNS, sf), sf)}</div>
-        </div>
-      </div>
-      <div class="card">
-        <div class="card-h"><b>库管理</b>
-          <select style="width:auto" onchange="PG.admLibFilter.type=this.value;pageAdmin()">${libTypeOpts(alf.type)}</select>
-          <input type="text" id="admLibQ" placeholder="搜索库名/地址/负责人（回车）" style="width:180px" value="${esc(alf.q)}"
-            onkeydown="if(event.key==='Enter'){PG.admLibFilter.q=this.value;pageAdmin()}">
-          <button class="btn btn-sm" onclick="PG.admLibFilter={type:'',q:'',sort:'',desc:false};pageAdmin()">清空</button>
-          <div class="spacer"></div>
-          <button class="btn btn-sm" onclick="openAddLib()">+ 注册库</button></div>
-        <div class="card-b" style="padding:0" id="admLibBox">
-        ${tableHTML('admin_libs', ADMLIB_COLUMNS, applyClientSort(viewLibs, ADMLIB_COLUMNS, alf), alf)}
+          <div id="admLibBox"><table><tr>${thRow}</tr>${rows || `<tr><td colspan="${cols.length}" class="empty">暂无数据</td></tr>`}</table></div>
         </div>
       </div>
       <div class="card">
@@ -2764,8 +2780,8 @@ async function pageAdmin() {
         </div>
       </div>`);
     if (_s !== PG._seq) return;
-    bindSort(document.getElementById('syncTableBox'), sf, pageAdmin);
     bindSort(document.getElementById('admLibBox'), alf, pageAdmin);
+    bindEnter(['admLibQ'], () => { PG.admLibFilter.q = document.getElementById('admLibQ').value; pageAdmin(); });
   } catch (err) { pageError(err); }
 }
 // 库编辑弹窗（复用注册表单字段，预填）
