@@ -129,8 +129,8 @@ th[data-sort]:hover{color:var(--pri)}
 .fixed-tbl{table-layout:fixed}
 .fixed-tbl td{overflow:hidden}
 /* 列配置页 */
-.cfg-list{margin-bottom:20px}
-.cfg-rows{display:grid;grid-template-columns:1fr 1fr;column-gap:32px}/* 两列布局：行高紧凑、勾选与排序按钮相邻 */
+.cfg-lists{columns:2;column-gap:40px}/* 配置块整体两列（多列流：先左列填满再续右列，块内单列） */
+.cfg-list{margin-bottom:20px;break-inside:avoid}/* 块不跨列断开 */
 .cfg-row{display:flex;gap:8px;align-items:center;padding:6px 0;border-bottom:1px solid var(--line);font-size:13px}
 .muted{color:var(--sub)}
 .subttl{font-size:13px;font-weight:600;color:var(--sub);margin:14px 0 8px;display:flex;gap:8px;align-items:center}
