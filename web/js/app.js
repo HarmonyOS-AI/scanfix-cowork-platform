@@ -562,8 +562,12 @@ function renderInto(html, seq) {
   // seq 代次检查：慢页面的旧响应不覆盖新页面（路由竞态防护）
   if (seq !== undefined && seq !== PG._seq) return;
   document.getElementById('content').innerHTML = html;
-  window.scrollTo(0, PG._keepScroll || 0);
-  PG._keepScroll = 0;
+  // _keepScroll 为 null 表示本次渲染不动滚动位置（页内重渲：展开/筛选/排序）；
+  // route() 跳页时置 0 回顶、同页重载置当前位置
+  if (PG._keepScroll != null) {
+    window.scrollTo(0, PG._keepScroll);
+    PG._keepScroll = null;
+  }
 }
 // renderIntoS(seq, html) 代次守卫版
 function renderIntoS(seq, html) { renderInto(html, seq); }
@@ -2644,15 +2648,25 @@ const ADM_COLUMNS = [
     <button class="btn btn-sm" onclick="event.stopPropagation();delLib('${l.id}','${jsStr(l.name)}')">删除</button>` },
 ];
 LISTCOLS.admin_libs = { label: 'admin · 库管理（含批次同步）', columns: ADM_COLUMNS.filter((c) => !c.always) };
+// pageAdmin 取数缓存（PG.admSt/admLibs/admGroups）后渲染；展开/筛选/排序只走 renderAdmin() 纯重渲染，不重拉数据不跳滚动。
 async function pageAdmin() {
   const _s = PG._seq;
   setNav('admin'); setCrumb('库与批次 · 同步');
   renderIntoS(_s, '<div class="empty">加载中…</div>');
   try {
     const [st, batches, groups, libs] = await Promise.all([api('/api/sync/status'), allBatches(), api('/api/fix-groups'), api('/api/libraries')]);
+    PG.admSt = st; PG.admGroups = groups; PG.admLibs = libs; PG.admBatches = batches;
+    renderAdmin(_s);
+  } catch (err) { pageError(err); }
+}
+// renderAdmin 纯渲染（数据已在 PG；供展开/筛选/排序复用）
+function renderAdmin(_s) {
+  _s = _s || PG._seq;
+  PG._keepScroll = window.scrollY; // 页内重渲保持滚动位置
+  try {
+    const st = PG.admSt, libs = PG.admLibs, groups = PG.admGroups, batches = PG.admBatches;
     const precheckFailed = groups.filter((g) => g.ai_precheck_status === 'failed');
     // 自动发现待确认计数（库 + 批次）
-    const pendingAuto = libs.filter((l) => l.auto_registered).length + batches.filter((b) => b.auto_registered).length;
     // 库维度聚合批次同步信息
     const bsByLib = {};
     batches.forEach((b) => (bsByLib[b.library_id] = bsByLib[b.library_id] || []).push(b));
@@ -2663,6 +2677,7 @@ async function pageAdmin() {
       l._sync = worst.find((w) => l._bs.some((b) => b.sync_status === w)) || (l._bs.length ? 'ok' : '');
       l._failed = l._bs.filter((b) => b.sync_status === 'failed').length;
     });
+    const pendingAuto = libs.filter((l) => l.auto_registered).length + libs.reduce((n, l) => n + l._bs.filter((b) => b.auto_registered).length, 0);
     // 筛选（类型 + 同步状态 + 关键字）
     const alf = PG.admLibFilter || (PG.admLibFilter = { type: '', status: '', q: '', sort: '', desc: false });
     const viewLibs = libs.filter((l) =>
@@ -2690,7 +2705,7 @@ async function pageAdmin() {
         ${b.sync_status === 'failed' ? `<button class="btn btn-sm" onclick="resetBaseline('${b.id}')">重置基线</button>` : ''}</td>
     </tr>`;
     const rows = applyClientSort(viewLibs, ADM_COLUMNS, alf).map((l) => {
-      let h = `<tr style="cursor:pointer" onclick="PG.admExpand['${l.id}']=!PG.admExpand['${l.id}'];pageAdmin()">${cols.map((c) =>
+      let h = `<tr style="cursor:pointer" onclick="PG.admExpand['${l.id}']=!PG.admExpand['${l.id}'];renderAdmin()">${cols.map((c) =>
         `<td class="${c.cls || ''}">${c.render(l)}</td>`).join('')}</tr>`;
       if (PG.admExpand[l.id]) {
         const bRows = l._bs.filter((b) => !alf.status || b.sync_status === alf.status);
@@ -2715,11 +2730,11 @@ async function pageAdmin() {
         <div class="card-b" style="padding:0">
           <div style="padding:10px 12px 0">
             <div class="filter-bar">
-              ${fItem('类型', `<select style="width:auto" onchange="PG.admLibFilter.type=this.value;pageAdmin()">${libTypeOpts(alf.type)}</select>`)}
-              ${fItem('同步状态', `<select style="width:auto" onchange="PG.admLibFilter.status=this.value;pageAdmin()">
+              ${fItem('类型', `<select style="width:auto" onchange="PG.admLibFilter.type=this.value;renderAdmin()">${libTypeOpts(alf.type)}</select>`)}
+              ${fItem('同步状态', `<select style="width:auto" onchange="PG.admLibFilter.status=this.value;renderAdmin()">
                 <option value="">全部</option>${[['ok', '正常'], ['syncing', '同步中'], ['failed', '失败'], ['pending', '待同步']].map(([v, t]) => `<option value="${v}" ${v === alf.status ? 'selected' : ''}>${t}</option>`).join('')}</select>`)}
               ${fItem('关键字', `<input type="text" placeholder="库名/地址/负责人/分支" style="width:180px" value="${esc(alf.q)}" id="admLibQ">`)}
-              <div class="f-actions"><button class="btn btn-sm" onclick="PG.admLibFilter={type:'',status:'',q:'',sort:'',desc:false};pageAdmin()">清空</button></div>
+              <div class="f-actions"><button class="btn btn-sm" onclick="PG.admLibFilter={type:'',status:'',q:'',sort:'',desc:false};renderAdmin()">清空</button></div>
             </div>
           </div>
           <div id="admLibBox"><table><tr>${thRow}</tr>${rows || `<tr><td colspan="${cols.length}" class="empty">暂无数据</td></tr>`}</table></div>
@@ -2780,8 +2795,8 @@ async function pageAdmin() {
         </div>
       </div>`);
     if (_s !== PG._seq) return;
-    bindSort(document.getElementById('admLibBox'), alf, pageAdmin);
-    bindEnter(['admLibQ'], () => { PG.admLibFilter.q = document.getElementById('admLibQ').value; pageAdmin(); });
+    bindSort(document.getElementById('admLibBox'), alf, renderAdmin);
+    bindEnter(['admLibQ'], () => { PG.admLibFilter.q = document.getElementById('admLibQ').value; renderAdmin(); });
   } catch (err) { pageError(err); }
 }
 // 库编辑弹窗（复用注册表单字段，预填）
