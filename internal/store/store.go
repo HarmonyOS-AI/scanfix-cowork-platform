@@ -63,7 +63,8 @@ type Library struct {
 	CreatedBy       string `json:"created_by"`
 	CreatedAt       int64  `json:"created_at"`
 	UpdatedAt       int64  `json:"updated_at"`
-	BatchCount      int    `json:"batch_count"` // 列表附带：未删批次数
+	BatchCount      int    `json:"batch_count"`      // 列表附带：未删批次数
+	AutoRegistered  bool   `json:"auto_registered"`  // 自动发现待人工确认（编辑保存即确认）
 }
 
 type LibraryInput struct {
@@ -80,7 +81,7 @@ func (s *Store) ListLibraries(ctx context.Context) ([]Library, error) {
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT l.id,l.name,l.private_repo_url,l.upstream_repo_url,COALESCE(l.project_type,''),
 		       COALESCE(l.tags,''),COALESCE(l.dev_owner,''),COALESCE(l.test_owner,''),COALESCE(l.created_by,''),
-		       l.created_at,l.updated_at,
+		       l.created_at,l.updated_at,COALESCE(l.auto_registered,0),
 		       (SELECT COUNT(*) FROM scan_batches b WHERE b.library_id=l.id AND b.deleted_at IS NULL)
 		FROM libraries l WHERE l.deleted_at IS NULL ORDER BY l.created_at DESC`)
 	if err != nil {
@@ -90,10 +91,12 @@ func (s *Store) ListLibraries(ctx context.Context) ([]Library, error) {
 	out := []Library{}
 	for rows.Next() {
 		var l Library
+		var autoReg int
 		if err := rows.Scan(&l.ID, &l.Name, &l.PrivateRepoURL, &l.UpstreamRepoURL, &l.ProjectType,
-			&l.Tags, &l.DevOwner, &l.TestOwner, &l.CreatedBy, &l.CreatedAt, &l.UpdatedAt, &l.BatchCount); err != nil {
+			&l.Tags, &l.DevOwner, &l.TestOwner, &l.CreatedBy, &l.CreatedAt, &l.UpdatedAt, &autoReg, &l.BatchCount); err != nil {
 			return nil, err
 		}
+		l.AutoRegistered = autoReg != 0
 		out = append(out, l)
 	}
 	return out, rows.Err()
@@ -101,13 +104,15 @@ func (s *Store) ListLibraries(ctx context.Context) ([]Library, error) {
 
 func (s *Store) GetLibrary(ctx context.Context, id string) (*Library, error) {
 	var l Library
+	var autoReg int
 	err := s.DB.QueryRowContext(ctx, `
 		SELECT l.id,l.name,l.private_repo_url,l.upstream_repo_url,COALESCE(l.project_type,''),
 		       COALESCE(l.tags,''),COALESCE(l.dev_owner,''),COALESCE(l.test_owner,''),COALESCE(l.created_by,''),
-		       l.created_at,l.updated_at,0
+		       l.created_at,l.updated_at,COALESCE(l.auto_registered,0),0
 		FROM libraries l WHERE l.id=? AND l.deleted_at IS NULL`, id).
 		Scan(&l.ID, &l.Name, &l.PrivateRepoURL, &l.UpstreamRepoURL, &l.ProjectType,
-			&l.Tags, &l.DevOwner, &l.TestOwner, &l.CreatedBy, &l.CreatedAt, &l.UpdatedAt, &l.BatchCount)
+			&l.Tags, &l.DevOwner, &l.TestOwner, &l.CreatedBy, &l.CreatedAt, &l.UpdatedAt, &autoReg, &l.BatchCount)
+	l.AutoRegistered = autoReg != 0
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -175,7 +180,7 @@ func (s *Store) UpdateLibrary(ctx context.Context, id string, in LibraryInput) (
 		cur.Tags = *in.Tags
 	}
 	if _, err := s.DB.ExecContext(ctx, `
-		UPDATE libraries SET name=?,private_repo_url=?,upstream_repo_url=?,project_type=?,tags=?,dev_owner=?,test_owner=? WHERE id=?`,
+		UPDATE libraries SET name=?,private_repo_url=?,upstream_repo_url=?,project_type=?,tags=?,dev_owner=?,test_owner=?,auto_registered=0 WHERE id=?`,
 		cur.Name, cur.PrivateRepoURL, cur.UpstreamRepoURL, nz(cur.ProjectType), nz(cur.Tags), nz(cur.DevOwner), nz(cur.TestOwner), id); err != nil {
 		return nil, err
 	}
@@ -239,6 +244,7 @@ type ScanBatch struct {
 	SyncError        string `json:"sync_error"`
 	CreatedBy        string `json:"created_by"`
 	CreatedAt        int64  `json:"created_at"`
+	AutoRegistered   bool   `json:"auto_registered"` // 自动发现待人工确认（编辑保存即确认）
 }
 
 type BatchInput struct {
@@ -251,15 +257,17 @@ type BatchInput struct {
 const batchCols = `id,library_id,branch_name,COALESCE(framework_version,''),COALESCE(batch_date,''),
 	COALESCE(base_branch,''),COALESCE(head_sha,''),COALESCE(baseline_sha,''),
 	COALESCE(last_synced_at,0),COALESCE(sync_status,'pending'),COALESCE(sync_error,''),
-	COALESCE(created_by,''),created_at`
+	COALESCE(created_by,''),created_at,COALESCE(auto_registered,0)`
 
 func scanBatch(sc interface{ Scan(...any) error }) (*ScanBatch, error) {
 	var b ScanBatch
+	var autoReg int
 	if err := sc.Scan(&b.ID, &b.LibraryID, &b.BranchName, &b.FrameworkVersion, &b.BatchDate,
 		&b.BaseBranch, &b.HeadSHA, &b.BaselineSHA, &b.LastSyncedAt, &b.SyncStatus, &b.SyncError,
-		&b.CreatedBy, &b.CreatedAt); err != nil {
+		&b.CreatedBy, &b.CreatedAt, &autoReg); err != nil {
 		return nil, err
 	}
+	b.AutoRegistered = autoReg != 0
 	return &b, nil
 }
 
@@ -294,7 +302,7 @@ func (s *Store) ListAllBatches(ctx context.Context) ([]ScanBatchWithLib, error) 
 		SELECT b.id,b.library_id,b.branch_name,COALESCE(b.framework_version,''),COALESCE(b.batch_date,''),
 		       COALESCE(b.base_branch,''),COALESCE(b.head_sha,''),COALESCE(b.baseline_sha,''),
 		       COALESCE(b.last_synced_at,0),COALESCE(b.sync_status,'pending'),COALESCE(b.sync_error,''),
-		       COALESCE(b.created_by,''),b.created_at,
+		       COALESCE(b.created_by,''),b.created_at,COALESCE(b.auto_registered,0),
 		       COALESCE(l.name,''),COALESCE(l.project_type,'')
 		FROM scan_batches b JOIN libraries l ON l.id=b.library_id
 		WHERE b.deleted_at IS NULL AND l.deleted_at IS NULL ORDER BY b.created_at DESC`)
@@ -305,11 +313,13 @@ func (s *Store) ListAllBatches(ctx context.Context) ([]ScanBatchWithLib, error) 
 	out := []ScanBatchWithLib{}
 	for rows.Next() {
 		var b ScanBatchWithLib
+		var autoReg int
 		if err := rows.Scan(&b.ID, &b.LibraryID, &b.BranchName, &b.FrameworkVersion, &b.BatchDate,
 			&b.BaseBranch, &b.HeadSHA, &b.BaselineSHA, &b.LastSyncedAt, &b.SyncStatus, &b.SyncError,
-			&b.CreatedBy, &b.CreatedAt, &b.LibraryName, &b.LibraryType); err != nil {
+			&b.CreatedBy, &b.CreatedAt, &autoReg, &b.LibraryName, &b.LibraryType); err != nil {
 			return nil, err
 		}
+		b.AutoRegistered = autoReg != 0
 		out = append(out, b)
 	}
 	return out, rows.Err()
@@ -369,7 +379,7 @@ func (s *Store) UpdateBatch(ctx context.Context, id string, in BatchInput) (*Sca
 		cur.BaseBranch = *in.BaseBranch
 	}
 	if _, err := s.DB.ExecContext(ctx, `
-		UPDATE scan_batches SET branch_name=?,framework_version=?,batch_date=?,base_branch=? WHERE id=?`,
+		UPDATE scan_batches SET branch_name=?,framework_version=?,batch_date=?,base_branch=?,auto_registered=0 WHERE id=?`,
 		cur.BranchName, nz(cur.FrameworkVersion), nz(cur.BatchDate), nz(cur.BaseBranch), id); err != nil {
 		return nil, err
 	}
@@ -712,6 +722,54 @@ func (s *Store) PurgeAuditBefore(ctx context.Context, before int64) (int64, erro
 	}
 	n, _ := res.RowsAffected()
 	return n, nil
+}
+
+// AutoRegisterLibrary 自动发现注册库（upstream 可空待人工补标；已存在同私仓 URL 则跳过）。
+// 返回 created=true 表示新登记。
+func (s *Store) AutoRegisterLibrary(ctx context.Context, name, privateURL, upstreamURL, projectType, tags string) (string, bool, error) {
+	var existID string
+	err := s.DB.QueryRowContext(ctx,
+		`SELECT id FROM libraries WHERE private_repo_url=? AND deleted_at IS NULL`, privateURL).Scan(&existID)
+	if err == nil {
+		return existID, false, nil
+	}
+	if err != sql.ErrNoRows {
+		return "", false, err
+	}
+	id := newID()
+	if _, err := s.DB.ExecContext(ctx, `
+		INSERT INTO libraries(id,name,private_repo_url,upstream_repo_url,project_type,tags,created_by,auto_registered)
+		VALUES(?,?,?,?,?,?,'auto',1)`,
+		id, name, privateURL, upstreamURL, nz(projectType), nz(tags)); err != nil {
+		if strings.Contains(err.Error(), "UNIQUE") {
+			return "", false, nil // 并发/软删残留，视为已存在
+		}
+		return "", false, err
+	}
+	return id, true, nil
+}
+
+// AutoRegisterBatch 自动发现注册批次（best-effort 标注版本/日期，待人工确认）。已存在同分支则跳过。
+func (s *Store) AutoRegisterBatch(ctx context.Context, libraryID, branch, frameworkVersion, batchDate string) (bool, error) {
+	var exist string
+	err := s.DB.QueryRowContext(ctx,
+		`SELECT id FROM scan_batches WHERE library_id=? AND branch_name=? AND deleted_at IS NULL`, libraryID, branch).Scan(&exist)
+	if err == nil {
+		return false, nil
+	}
+	if err != sql.ErrNoRows {
+		return false, err
+	}
+	if _, err := s.DB.ExecContext(ctx, `
+		INSERT INTO scan_batches(id,library_id,branch_name,framework_version,batch_date,created_by,sync_status,auto_registered)
+		VALUES(?,?,?,?,?,'auto','pending',1)`,
+		newID(), libraryID, branch, nz(frameworkVersion), nz(batchDate)); err != nil {
+		if strings.Contains(err.Error(), "UNIQUE") {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
 }
 
 func deref(p *string) string {

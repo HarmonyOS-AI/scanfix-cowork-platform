@@ -45,6 +45,8 @@ type Sync struct {
 	CommitAuthorWhitelist string `json:"commit_author_whitelist"` // 修复 commit 作者白名单（author name 或 email，逗号分隔；空=不过滤）。非白名单作者的 commit 不入池且同步时清理存量
 	CommitScan            *bool  `json:"commit_scan"`             // 老 B 仓 commit 扫描建组总开关，默认 false（PR 驱动后关闭，spec D4）
 	PRGrouping            *bool  `json:"pr_grouping"`             // PR 驱动建组（默认开；关=只收 PR 不建组，纯观察）
+	AutoDiscover          bool   `json:"auto_discover"`           // 组织仓+日期分支自动发现注册（待人工确认，编辑保存即确认），默认关
+	DiscoverOrg           string `json:"discover_org"`            // 自动发现的 GitCode 组织（默认 example-scan）
 }
 
 // PrecheckBackend 一个预审后端（CLI 调用方式；按序降级或轮换分路由）。

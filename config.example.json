@@ -55,7 +55,9 @@
     "all_branches": true,
     "commit_author_whitelist": "",
     "commit_scan": false,
-    "pr_grouping": true
+    "pr_grouping": true,
+    "auto_discover": false,
+    "discover_org": "example-scan"
   },
   "opencode": {
     "bin": "opencode",

@@ -20,7 +20,7 @@ VOD-SCAN 扫描修复协作平台：定时拉取私仓（gitcode.com/example-sca
 6. AI 预审：服务器子进程调 pi agent CLI（`pi -p` 非交互），双 provider（kimi-for-coding 主 / volceapi 备，fallback 降级或 roundrobin 分路由，`opencode.backends` 可配），失败降级开发手动全选
 7. 验证测试集：开发在私仓分支提交 `fix_verify/test-cases.json`（related 字段声明关联），平台解析展示、测试点选；平台提供模板下载，内容只读
 8. 权限：三角色 admin/dev/test + 按库指派 dev_owner/test_owner；开发列 dev 写、测试列 test 写、admin 兼管
-9. 库/批次 admin 手动注册（网页 + API 双通道）
+9. 库/批次注册：**自动发现 + 人工确认 + 手动注册三通道共存**（2026-09-14 变更）——`sync.auto_discover` 开启后随全量同步末尾执行：组织（`sync.discover_org` 默认 example-scan）新仓有日期分支（结尾 MMDD）才自动登记库+批次（无日期分支的噪音仓不登记不 clone），upstream 取 fork 父仓、类型按前缀推（rntpc_→rn、fluttertpc_/flutter_→flutter、其余→sdk）；自动登记标 `auto_registered=1`（迁移 0015），admin 页黄标「自动发现·待确认」，**编辑保存即确认**，数据照常同步解析；网页+API 手动注册通道不变
 10. 原库 PR 一期人工录入；**二期已落地白名单自动拉取**（internal/prsync + `sync.pr_auto_pull` 开关，作者白名单 `sync.pr_author_whitelist`（GitCode login）+ 滚动窗口 `sync.pr_since_days`，作者命中放开分支限制；closed→已关闭；人工录入通道保留）
 11. 部署：服务器已迁移 **203.0.113.10**（老 203.0.113.11 已停用），systemd 服务 `scanfix`，路径 `/opt/scanfix/`，运行用户 admin；已装 git + node v22（/opt/node）+ pi 0.74.2（admin 用户 `~/.pi/agent/models.json` 配 kimi-for-coding 主 / volceapi 备）
 12. 命名：项目 scanfix，仓库 scanfix-platform

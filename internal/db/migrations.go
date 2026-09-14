@@ -238,6 +238,21 @@ var migrations = []migration{
 			return err
 		},
 	},
+	{
+		// 自动发现注册：libraries/scan_batches 加 auto_registered 标记（1=自动发现待人工确认）。
+		ID: "0015_auto_registered",
+		Up: func(ctx context.Context, d *sql.DB) error {
+			for _, q := range []string{
+				`ALTER TABLE libraries ADD COLUMN auto_registered INTEGER NOT NULL DEFAULT 0`,
+				`ALTER TABLE scan_batches ADD COLUMN auto_registered INTEGER NOT NULL DEFAULT 0`,
+			} {
+				if _, err := d.ExecContext(ctx, q); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+					return err
+				}
+			}
+			return nil
+		},
+	},
 }
 
 // runMigrations 按 schema_migrations 台账幂等重放未应用的迁移；迁移前对当前库做 VACUUM INTO 快照。

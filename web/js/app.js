@@ -2629,7 +2629,7 @@ function syncStatusTag(s, err) {
 // SYNC_COLUMNS 同步状态表列定义
 const SYNC_COLUMNS = [
   { key: 'library', label: '库 / 批次', sortable: true, sortVal: (b) => b.library_name, render: (b) => `<span class="link" onclick="event.stopPropagation();go('#/batch/${b.id}')">${esc(b.library_name)}</span>` },
-  { key: 'branch', label: '分支', sortable: true, sortVal: (b) => b.branch_name, cls: 'mono', render: (b) => esc(b.branch_name) },
+  { key: 'branch', label: '分支', sortable: true, sortVal: (b) => b.branch_name, cls: 'mono', render: (b) => esc(b.branch_name) + (b.auto_registered ? ' ' + tag('t-warn', '自动发现·待确认') : '') },
   { key: 'last_synced_at', label: '上次同步', sortable: true, sortVal: (b) => b.last_synced_at || 0, cls: 'mono muted', render: (b) => fmtTimeBr(b.last_synced_at) },
   { key: 'sync_status', label: '状态', render: (b) => syncStatusTag(b.sync_status) },
   { key: 'sync_error', label: '错误', cls: 'mono', thStyle: 'max-width:300px', title: (b) => b.sync_error || '', render: (b) => `<div style="max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(b.sync_error || '—')}</div>` },
@@ -2641,7 +2641,7 @@ const SYNC_COLUMNS = [
 LISTCOLS.admin_sync = { label: 'admin · 同步状态', columns: SYNC_COLUMNS.filter((c) => c.key !== '_act') };
 // ADMLIB_COLUMNS 库管理表列定义
 const ADMLIB_COLUMNS = [
-  { key: 'name', label: '库', sortable: true, sortVal: (l) => l.name, render: (l) => `<b>${esc(l.name)}</b><div class="mono" style="font-size:11px">${esc((l.private_repo_url || '').replace(/^https?:\/\//, ''))}</div>` },
+  { key: 'name', label: '库', sortable: true, sortVal: (l) => l.name, render: (l) => `<b>${esc(l.name)}</b> ${l.auto_registered ? tag('t-warn', '自动发现·待确认') : ''}<div class="mono" style="font-size:11px">${esc((l.private_repo_url || '').replace(/^https?:\/\//, ''))}</div>` },
   { key: 'type', label: '类型', sortable: true, sortVal: (l) => l.project_type || '', render: (l) => l.project_type ? tag('t-pri', l.project_type.toUpperCase()) : '—' },
   { key: 'tags', label: '标签', render: (l) => tagsHTML(l.tags) },
   { key: 'owners', label: '负责人', sortable: true, sortVal: (l) => l.dev_owner || '', render: (l) => ownerCell(l.dev_owner, l.test_owner) },
@@ -2659,6 +2659,8 @@ async function pageAdmin() {
   try {
     const [st, batches, groups, libs] = await Promise.all([api('/api/sync/status'), allBatches(), api('/api/fix-groups'), api('/api/libraries')]);
     const precheckFailed = groups.filter((g) => g.ai_precheck_status === 'failed');
+    // 自动发现待确认计数（库 + 批次）
+    const pendingAuto = libs.filter((l) => l.auto_registered).length + batches.filter((b) => b.auto_registered).length;
     // 库管理表格筛选（类型 + 关键字）
     const alf = PG.admLibFilter || (PG.admLibFilter = { type: '', q: '', sort: '', desc: false });
     const viewLibs = libs.filter((l) =>
@@ -2670,6 +2672,7 @@ async function pageAdmin() {
       (!sf.status || b.sync_status === sf.status) &&
       (!sf.q || (b.library_name + ' ' + (b.branch_name || '')).toLowerCase().includes(sf.q.toLowerCase())));
     renderIntoS(_s, `
+      ${pendingAuto ? `<div class="hint">有 <b>${pendingAuto}</b> 条自动发现注册的库/批次待人工确认（行内黄色标记；编辑保存即确认，确认前数据照常同步解析）。</div>` : ''}
       <div class="card">
         <div class="card-h"><b>同步状态</b>
           <span class="mono">${st.running ? '同步中…' : '空闲'} · 间隔 ${esc(st.interval || '')} · 上次 ${fmtTime(st.last_run_at)}</span>

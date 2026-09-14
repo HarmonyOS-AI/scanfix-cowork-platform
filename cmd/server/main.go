@@ -89,9 +89,22 @@ func main() {
 		}
 		return created, err
 	}
-	// 原库 PR 自动拉取（二期白名单，设计 15；sync.pr_auto_pull 开启时随全量同步执行）。
+	// 全量同步末尾钩子组合：自动发现注册（sync.auto_discover）→ PR 自动拉取（sync.pr_auto_pull）。
+	var afterSync []func(context.Context)
+	if cfg.Sync.AutoDiscover {
+		afterSync = append(afterSync, func(ctx context.Context) {
+			newLibs, newBatches, err := gitfetch.Discover(ctx, st, gm, cfg.Git.Token, cfg.Sync.DiscoverOrg)
+			if err != nil {
+				slog.Error("自动发现失败", "err", err.Error())
+				return
+			}
+			if newLibs+newBatches > 0 {
+				slog.Info("自动发现完成", "new_libs", newLibs, "new_batches", newBatches)
+			}
+		})
+	}
 	if cfg.Sync.PRAutoPull {
-		sy.AfterSync = func(ctx context.Context) {
+		afterSync = append(afterSync, func(ctx context.Context) {
 			added, updated, skipped, newGroups, err := prsync.SyncAll(ctx, st, cfg.Git.Token, cfg.Sync.PRAuthorWhitelist, cfg.Sync.PRSinceDays, cfg.SyncPRGrouping())
 			if err != nil {
 				slog.Error("PR 自动拉取失败", "err", err.Error())
@@ -103,6 +116,13 @@ func main() {
 			// PR 驱动新建的组触发 AI 预审（spec M2：同库 debounce 合并）
 			for _, ev := range newGroups {
 				pc.Enqueue(ev.Lib, "", ev.GroupID)
+			}
+		})
+	}
+	if len(afterSync) > 0 {
+		sy.AfterSync = func(ctx context.Context) {
+			for _, h := range afterSync {
+				h(ctx)
 			}
 		}
 	}

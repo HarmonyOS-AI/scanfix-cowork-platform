@@ -136,6 +136,15 @@ func (m *Manager) Ensure(ctx context.Context, libName, repoURL string) (*Mirror,
 	return &Mirror{Dir: dir}, nil
 }
 
+// OpenExisting 打开已存在的 mirror（未克隆过的库返回 nil, nil——自动发现等只读场景用，不触发 clone）。
+func (m *Manager) OpenExisting(libName string) (*Mirror, error) {
+	dir := m.mirrorDir(libName)
+	if _, err := os.Stat(filepath.Join(dir, "HEAD")); err != nil {
+		return nil, nil
+	}
+	return &Mirror{Dir: dir}, nil
+}
+
 // Purge 删除库的 mirror 物理目录（删库时调用）。
 func (m *Manager) Purge(libName string) error {
 	l := m.libLock(libName)

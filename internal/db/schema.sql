@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS libraries (
   test_owner        TEXT,
   created_by        TEXT,
   created_at        INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  auto_registered    INTEGER NOT NULL DEFAULT 0, -- 1=自动发现待人工确认（编辑保存即确认）
   updated_at        INTEGER NOT NULL DEFAULT (strftime('%s','now')),
   deleted_at        INTEGER
 );
@@ -35,6 +36,7 @@ CREATE TABLE IF NOT EXISTS scan_batches (
   sync_error        TEXT,
   created_by        TEXT,
   created_at        INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  auto_registered   INTEGER NOT NULL DEFAULT 0, -- 1=自动发现待人工确认（编辑保存即确认）
   updated_at        INTEGER NOT NULL DEFAULT (strftime('%s','now')),
   deleted_at        INTEGER
 );
