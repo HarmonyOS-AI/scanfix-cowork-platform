@@ -108,6 +108,7 @@ paths:
                 framework_version: { type: string, example: "0.72" }
                 batch_date: { type: string, example: "0829" }
                 base_branch: { type: string }
+                product_path: { type: string, description: 产物根前缀（多包仓包目录，如 packages/share_plus；空=仓根，同步时自动探测） }
       responses:
         '201': { description: 已创建 }
   /api/batches/{id}:
@@ -118,7 +119,7 @@ paths:
         '200': { description: 批次 }
         '404': { description: 不存在 }
     put:
-      summary: 更新批次（admin；框架版本/批次日期/base_branch 等人工标注字段）
+      summary: 更新批次（admin；框架版本/批次日期/base_branch/product_path 等人工标注字段；自动发现批次编辑保存即确认）
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
       responses:
         '200': { description: 已更新 }

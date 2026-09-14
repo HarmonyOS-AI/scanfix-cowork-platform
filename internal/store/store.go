@@ -58,6 +58,7 @@ type Library struct {
 	UpstreamRepoURL string `json:"upstream_repo_url"`
 	ProjectType     string `json:"project_type"`
 	Tags            string `json:"tags"` // 库标签（逗号分隔）
+	Pkg             string `json:"pkg"`  // 多包仓子库包名（空=整仓单库）
 	DevOwner        string `json:"dev_owner"`
 	TestOwner       string `json:"test_owner"`
 	CreatedBy       string `json:"created_by"`
@@ -67,12 +68,30 @@ type Library struct {
 	AutoRegistered  bool   `json:"auto_registered"`  // 自动发现待人工确认（编辑保存即确认）
 }
 
+// CountLibrariesByRepo 同私仓 URL 的存活库数（删库时守卫共享 mirror）。
+func (s *Store) CountLibrariesByRepo(ctx context.Context, privateURL string) (int, error) {
+	var n int
+	err := s.DB.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM libraries WHERE private_repo_url=? AND deleted_at IS NULL`, privateURL).Scan(&n)
+	return n, err
+}
+
+// MirrorName mirror 目录名：取仓 URL 末段 slug（同仓多子库共享一个 mirror）。
+func (l Library) MirrorName() string {
+	u := strings.TrimSuffix(strings.TrimSpace(l.PrivateRepoURL), "/")
+	if i := strings.LastIndex(u, "/"); i >= 0 {
+		u = u[i+1:]
+	}
+	return u
+}
+
 type LibraryInput struct {
 	Name            *string `json:"name"`
 	PrivateRepoURL  *string `json:"private_repo_url"`
 	UpstreamRepoURL *string `json:"upstream_repo_url"`
 	ProjectType     *string `json:"project_type"`
 	Tags            *string `json:"tags"` // 逗号分隔；空串=清空
+	Pkg             *string `json:"pkg"`  // 多包仓子库包名（空=整仓单库）
 	DevOwner        *string `json:"dev_owner"`
 	TestOwner       *string `json:"test_owner"`
 }
@@ -81,7 +100,7 @@ func (s *Store) ListLibraries(ctx context.Context) ([]Library, error) {
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT l.id,l.name,l.private_repo_url,l.upstream_repo_url,COALESCE(l.project_type,''),
 		       COALESCE(l.tags,''),COALESCE(l.dev_owner,''),COALESCE(l.test_owner,''),COALESCE(l.created_by,''),
-		       l.created_at,l.updated_at,COALESCE(l.auto_registered,0),
+		       l.created_at,l.updated_at,COALESCE(l.auto_registered,0),COALESCE(l.pkg,''),
 		       (SELECT COUNT(*) FROM scan_batches b WHERE b.library_id=l.id AND b.deleted_at IS NULL)
 		FROM libraries l WHERE l.deleted_at IS NULL ORDER BY l.created_at DESC`)
 	if err != nil {
@@ -93,7 +112,7 @@ func (s *Store) ListLibraries(ctx context.Context) ([]Library, error) {
 		var l Library
 		var autoReg int
 		if err := rows.Scan(&l.ID, &l.Name, &l.PrivateRepoURL, &l.UpstreamRepoURL, &l.ProjectType,
-			&l.Tags, &l.DevOwner, &l.TestOwner, &l.CreatedBy, &l.CreatedAt, &l.UpdatedAt, &autoReg, &l.BatchCount); err != nil {
+			&l.Tags, &l.DevOwner, &l.TestOwner, &l.CreatedBy, &l.CreatedAt, &l.UpdatedAt, &autoReg, &l.Pkg, &l.BatchCount); err != nil {
 			return nil, err
 		}
 		l.AutoRegistered = autoReg != 0
@@ -108,10 +127,10 @@ func (s *Store) GetLibrary(ctx context.Context, id string) (*Library, error) {
 	err := s.DB.QueryRowContext(ctx, `
 		SELECT l.id,l.name,l.private_repo_url,l.upstream_repo_url,COALESCE(l.project_type,''),
 		       COALESCE(l.tags,''),COALESCE(l.dev_owner,''),COALESCE(l.test_owner,''),COALESCE(l.created_by,''),
-		       l.created_at,l.updated_at,COALESCE(l.auto_registered,0),0
+		       l.created_at,l.updated_at,COALESCE(l.auto_registered,0),COALESCE(l.pkg,''),0
 		FROM libraries l WHERE l.id=? AND l.deleted_at IS NULL`, id).
 		Scan(&l.ID, &l.Name, &l.PrivateRepoURL, &l.UpstreamRepoURL, &l.ProjectType,
-			&l.Tags, &l.DevOwner, &l.TestOwner, &l.CreatedBy, &l.CreatedAt, &l.UpdatedAt, &autoReg, &l.BatchCount)
+			&l.Tags, &l.DevOwner, &l.TestOwner, &l.CreatedBy, &l.CreatedAt, &l.UpdatedAt, &autoReg, &l.Pkg, &l.BatchCount)
 	l.AutoRegistered = autoReg != 0
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -138,12 +157,12 @@ func (s *Store) CreateLibrary(ctx context.Context, in LibraryInput, createdBy st
 	}
 	id := newID()
 	if _, err := s.DB.ExecContext(ctx, `
-		INSERT INTO libraries(id,name,private_repo_url,upstream_repo_url,project_type,tags,dev_owner,test_owner,created_by)
-		VALUES(?,?,?,?,?,?,?,?,?)`,
+		INSERT INTO libraries(id,name,private_repo_url,upstream_repo_url,project_type,tags,pkg,dev_owner,test_owner,created_by)
+		VALUES(?,?,?,?,?,?,?,?,?,?)`,
 		id, *in.Name, *in.PrivateRepoURL, *in.UpstreamRepoURL,
-		nz(deref(in.ProjectType)), nz(deref(in.Tags)), nz(deref(in.DevOwner)), nz(deref(in.TestOwner)), nz(createdBy)); err != nil {
+		nz(deref(in.ProjectType)), nz(deref(in.Tags)), nz(deref(in.Pkg)), nz(deref(in.DevOwner)), nz(deref(in.TestOwner)), nz(createdBy)); err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
-			return nil, fmt.Errorf("已存在同 private_repo_url 的库")
+			return nil, fmt.Errorf("已存在同仓同包的库")
 		}
 		return nil, err
 	}
@@ -179,9 +198,12 @@ func (s *Store) UpdateLibrary(ctx context.Context, id string, in LibraryInput) (
 	if in.Tags != nil {
 		cur.Tags = *in.Tags
 	}
+	if in.Pkg != nil {
+		cur.Pkg = *in.Pkg
+	}
 	if _, err := s.DB.ExecContext(ctx, `
-		UPDATE libraries SET name=?,private_repo_url=?,upstream_repo_url=?,project_type=?,tags=?,dev_owner=?,test_owner=?,auto_registered=0 WHERE id=?`,
-		cur.Name, cur.PrivateRepoURL, cur.UpstreamRepoURL, nz(cur.ProjectType), nz(cur.Tags), nz(cur.DevOwner), nz(cur.TestOwner), id); err != nil {
+		UPDATE libraries SET name=?,private_repo_url=?,upstream_repo_url=?,project_type=?,tags=?,pkg=?,dev_owner=?,test_owner=?,auto_registered=0 WHERE id=?`,
+		cur.Name, cur.PrivateRepoURL, cur.UpstreamRepoURL, nz(cur.ProjectType), nz(cur.Tags), nz(cur.Pkg), nz(cur.DevOwner), nz(cur.TestOwner), id); err != nil {
 		return nil, err
 	}
 	return s.GetLibrary(ctx, id)
@@ -731,10 +753,10 @@ func (s *Store) PurgeAuditBefore(ctx context.Context, before int64) (int64, erro
 
 // AutoRegisterLibrary 自动发现注册库（upstream 可空待人工补标；已存在同私仓 URL 则跳过）。
 // 返回 created=true 表示新登记。
-func (s *Store) AutoRegisterLibrary(ctx context.Context, name, privateURL, upstreamURL, projectType, tags string) (string, bool, error) {
+func (s *Store) AutoRegisterLibrary(ctx context.Context, name, privateURL, upstreamURL, projectType, tags, pkg string) (string, bool, error) {
 	var existID string
 	err := s.DB.QueryRowContext(ctx,
-		`SELECT id FROM libraries WHERE private_repo_url=? AND deleted_at IS NULL`, privateURL).Scan(&existID)
+		`SELECT id FROM libraries WHERE private_repo_url=? AND COALESCE(pkg,'')=COALESCE(?,'') AND deleted_at IS NULL`, privateURL, nz(pkg)).Scan(&existID)
 	if err == nil {
 		return existID, false, nil
 	}
@@ -743,9 +765,9 @@ func (s *Store) AutoRegisterLibrary(ctx context.Context, name, privateURL, upstr
 	}
 	id := newID()
 	if _, err := s.DB.ExecContext(ctx, `
-		INSERT INTO libraries(id,name,private_repo_url,upstream_repo_url,project_type,tags,created_by,auto_registered)
-		VALUES(?,?,?,?,?,?,'auto',1)`,
-		id, name, privateURL, upstreamURL, nz(projectType), nz(tags)); err != nil {
+		INSERT INTO libraries(id,name,private_repo_url,upstream_repo_url,project_type,tags,pkg,created_by,auto_registered)
+		VALUES(?,?,?,?,?,?,?,'auto',1)`,
+		id, name, privateURL, upstreamURL, nz(projectType), nz(tags), nz(pkg)); err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
 			return "", false, nil // 并发/软删残留，视为已存在
 		}
@@ -761,7 +783,7 @@ func (s *Store) SetBatchProductPath(ctx context.Context, batchID, productPath st
 }
 
 // AutoRegisterBatch 自动发现注册批次（best-effort 标注版本/日期/基础分支，待人工确认）。已存在同分支则跳过。
-func (s *Store) AutoRegisterBatch(ctx context.Context, libraryID, branch, frameworkVersion, batchDate, baseBranch string) (bool, error) {
+func (s *Store) AutoRegisterBatch(ctx context.Context, libraryID, branch, frameworkVersion, batchDate, baseBranch, productPath string) (bool, error) {
 	var exist string
 	err := s.DB.QueryRowContext(ctx,
 		`SELECT id FROM scan_batches WHERE library_id=? AND branch_name=? AND deleted_at IS NULL`, libraryID, branch).Scan(&exist)
@@ -772,9 +794,9 @@ func (s *Store) AutoRegisterBatch(ctx context.Context, libraryID, branch, framew
 		return false, err
 	}
 	if _, err := s.DB.ExecContext(ctx, `
-		INSERT INTO scan_batches(id,library_id,branch_name,framework_version,batch_date,base_branch,created_by,sync_status,auto_registered)
-		VALUES(?,?,?,?,?,?,'auto','pending',1)`,
-		newID(), libraryID, branch, nz(frameworkVersion), nz(batchDate), nz(baseBranch)); err != nil {
+		INSERT INTO scan_batches(id,library_id,branch_name,framework_version,batch_date,base_branch,product_path,created_by,sync_status,auto_registered)
+		VALUES(?,?,?,?,?,?,?,'auto','pending',1)`,
+		newID(), libraryID, branch, nz(frameworkVersion), nz(batchDate), nz(baseBranch), nz(productPath)); err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
 			return false, nil
 		}

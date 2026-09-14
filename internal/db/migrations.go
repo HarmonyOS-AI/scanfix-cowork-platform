@@ -254,6 +254,21 @@ var migrations = []migration{
 		},
 	},
 	{
+		// 多包仓拆子库：libraries 加 pkg（包名；samples 型仓 master_<包>_<日期> 分支每包一库），
+		// 唯一索引从 private_repo_url 单列改为 (private_repo_url, pkg)（同仓多子库共存）。
+		ID: "0017_library_pkg",
+		Up: func(ctx context.Context, d *sql.DB) error {
+			if _, err := d.ExecContext(ctx, `ALTER TABLE libraries ADD COLUMN pkg TEXT`); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+				return err
+			}
+			if _, err := d.ExecContext(ctx, `DROP INDEX IF EXISTS uq_libraries_private`); err != nil {
+				return err
+			}
+			_, err := d.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS uq_libraries_repo_pkg ON libraries(private_repo_url, COALESCE(pkg,'')) WHERE deleted_at IS NULL`)
+			return err
+		},
+	},
+	{
 		// 多包仓（monorepo）支持：批次产物根前缀（packages/<pkg> 或 <包名>/，空=仓根）。
 		// 同步时自动探测（根无 .ohos-scan 时按目录搜索），也可登记时人工指定。
 		ID: "0016_batch_product_path",

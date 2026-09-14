@@ -273,10 +273,15 @@ func SyncAll(ctx context.Context, st *store.Store, token, authorWhitelist string
 	}
 	var added, updated, skipped int
 	var events []GroupEvent
+	seenUpstream := map[string]bool{} // 同上游仓的多包子库只拉一次（PR 归属到先处理的库）
 	for _, lib := range libs {
 		if !strings.Contains(lib.UpstreamRepoURL, "gitcode.com") {
 			continue
 		}
+		if seenUpstream[lib.UpstreamRepoURL] {
+			continue
+		}
+		seenUpstream[lib.UpstreamRepoURL] = true
 		a, u, s, ev, err := syncLibrary(ctx, c, st, lib, wl, sinceDays, grouping)
 		if err != nil {
 			slog.Error("PR 拉取失败", "library", lib.Name, "err", err.Error())

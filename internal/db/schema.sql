@@ -12,12 +12,15 @@ CREATE TABLE IF NOT EXISTS libraries (
   tags              TEXT,                   -- 库标签（逗号分隔，pill 展示/筛选）
   dev_owner         TEXT,
   test_owner        TEXT,
+  pkg               TEXT,                   -- 多包仓子库包名（samples 型：master_<包>_<日期> 分支每包一库）
   created_by        TEXT,
   created_at        INTEGER NOT NULL DEFAULT (strftime('%s','now')),
   auto_registered    INTEGER NOT NULL DEFAULT 0, -- 1=自动发现待人工确认（编辑保存即确认）
   updated_at        INTEGER NOT NULL DEFAULT (strftime('%s','now')),
   deleted_at        INTEGER
 );
+-- 注：唯一索引不在此建（老库启动时 schema 先于迁移执行，pkg 列还不存在会炸）；
+-- 由迁移 0017 建 uq_libraries_repo_pkg 并 DROP 旧的 uq_libraries_private。
 CREATE UNIQUE INDEX IF NOT EXISTS uq_libraries_private ON libraries(private_repo_url) WHERE deleted_at IS NULL;
 
 -- 扫描批次（= 库 × 私仓扫描分支；框架版本/批次日期由 admin 登记时人工标注，不做分支名解析）

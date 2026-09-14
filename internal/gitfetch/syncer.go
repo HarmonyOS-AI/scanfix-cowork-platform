@@ -171,7 +171,7 @@ func (s *Syncer) SyncLibrary(ctx context.Context, lib store.Library) error {
 	if len(batches) == 0 {
 		return nil
 	}
-	m, err := s.gm.Ensure(ctx, lib.Name, lib.PrivateRepoURL)
+	m, err := s.gm.Ensure(ctx, lib.MirrorName(), lib.PrivateRepoURL)
 	if err != nil {
 		return s.failBatches(ctx, batches, err)
 	}

@@ -182,7 +182,7 @@ func (p *Prechecker) precheckGroup(ctx context.Context, lib store.Library, g que
 	}
 
 	// 组内 commit 的 diff（共享截断预算）
-	m, err := p.gm.Ensure(ctx, lib.Name, lib.PrivateRepoURL)
+	m, err := p.gm.Ensure(ctx, lib.MirrorName(), lib.PrivateRepoURL)
 	if err != nil {
 		return p.fail(ctx, g.groupID, fmt.Errorf("mirror: %w", err))
 	}

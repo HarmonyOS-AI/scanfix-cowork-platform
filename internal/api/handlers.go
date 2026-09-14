@@ -102,9 +102,12 @@ func (s *Server) deleteLibrary(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "库不存在")
 		return
 	}
-	// 同步删除 mirror 物理目录（含凭证的 remote URL 不落盘残留）
+	// 同步删除 mirror 物理目录（含凭证的 remote URL 不落盘残留）；
+	// 同仓多子库（多包仓拆分）共享 mirror，还有其他存活子库则不删。
 	if s.sync != nil {
-		if err := s.sync.PurgeMirror(l.Name); err != nil {
+		if n, err := s.st.CountLibrariesByRepo(r.Context(), l.PrivateRepoURL); err == nil && n > 0 {
+			// 仍有同仓子库在用，保留 mirror
+		} else if err := s.sync.PurgeMirror(l.MirrorName()); err != nil {
 			writeErr(w, 500, "库已删除，但清理 mirror 目录失败: "+err.Error())
 			return
 		}

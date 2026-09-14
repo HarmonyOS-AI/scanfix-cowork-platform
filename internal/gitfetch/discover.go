@@ -72,40 +72,59 @@ func Discover(ctx context.Context, st *store.Store, gm *Manager, token, org stri
 			continue
 		}
 		upstream := ""
+		parentOrg := ""
 		if r.Parent != nil && r.Parent.FullName != "" {
 			upstream = "https://gitcode.com/" + r.Parent.FullName
-		}
-		parentOrg := ""
-		if r.Parent != nil {
 			parentOrg = strings.SplitN(r.Parent.FullName, "/", 2)[0]
 		}
 		typ, tags := inferTypeTags(parentOrg, r.Path)
-		id, created, err := st.AutoRegisterLibrary(ctx, r.Path, privateURL, upstream, typ, tags)
-		if err != nil {
-			slog.Error("自动登记库失败", "repo", r.Path, "err", err.Error())
-			continue
-		}
-		if created {
-			newLibs++
-			slog.Info("自动发现新库", "library", r.Path, "upstream", upstream)
-			st.Audit(ctx, "auto", "auto_register", "library", id,
-				map[string]string{"name": r.Path, "private_repo_url": privateURL, "upstream_repo_url": upstream, "project_type": typ})
-		}
+		// SDK 多包仓（samples 型）：master_<包>_<日期> 分支每包拆一个子库（包即库）
+		pkgBranches := map[string][]string{}
+		repoLevel := []string{}
 		for _, br := range dated {
-			ok, err := st.AutoRegisterBatch(ctx, id, br, inferVersion(br, typ), batchDateOf(br), inferBaseBranch(br, branches))
+			if typ == "sdk" {
+				if pkg := splitMasterPkgBranch(br, r.Path); pkg != "" {
+					pkgBranches[pkg] = append(pkgBranches[pkg], br)
+					continue
+				}
+			}
+			repoLevel = append(repoLevel, br)
+		}
+		register := func(name, pkg string, brs []string) {
+			if len(brs) == 0 {
+				return
+			}
+			id, created, err := st.AutoRegisterLibrary(ctx, name, privateURL, upstream, typ, tags, pkg)
 			if err != nil {
-				slog.Error("自动登记批次失败", "library", r.Path, "branch", br, "err", err.Error())
-				continue
+				slog.Error("自动登记库失败", "repo", r.Path, "pkg", pkg, "err", err.Error())
+				return
 			}
-			if ok {
-				newBatches++
-				st.Audit(ctx, "auto", "auto_register", "scan_batch", id, map[string]string{"library": r.Path, "branch_name": br})
+			if created {
+				newLibs++
+				slog.Info("自动发现新库", "library", name, "pkg", pkg, "upstream", upstream)
+				st.Audit(ctx, "auto", "auto_register", "library", id,
+					map[string]string{"name": name, "pkg": pkg, "private_repo_url": privateURL, "upstream_repo_url": upstream, "project_type": typ})
 			}
+			for _, br := range brs {
+				ok, err := st.AutoRegisterBatch(ctx, id, br, inferVersion(br, typ), batchDateOf(br), inferBaseBranch(br, branches), pkg)
+				if err != nil {
+					slog.Error("自动登记批次失败", "library", name, "branch", br, "err", err.Error())
+					continue
+				}
+				if ok {
+					newBatches++
+					st.Audit(ctx, "auto", "auto_register", "scan_batch", id, map[string]string{"library": name, "branch_name": br})
+				}
+			}
+		}
+		register(r.Path, "", repoLevel)
+		for pkg, brs := range pkgBranches {
+			register(pkg, pkg, brs)
 		}
 	}
 	// 已登记库的分支发现：只处理已有 mirror 的库（本轮同步后 mirror 已新鲜）
 	for _, l := range libs {
-		m, err := gm.OpenExisting(l.Name)
+		m, err := gm.OpenExisting(l.MirrorName())
 		if err != nil || m == nil {
 			continue // 无 mirror（未同步过）跳过
 		}
@@ -115,7 +134,26 @@ func Discover(ctx context.Context, st *store.Store, gm *Manager, token, org stri
 			continue
 		}
 		for _, br := range filterDatedBranches(branches) {
-			created, err := st.AutoRegisterBatch(ctx, l.ID, br, inferVersion(br, l.ProjectType), batchDateOf(br), inferBaseBranch(br, branches))
+			// SDK 仓级库的 master_<包>_<日期> 分支归属子库（没有则先建子库）
+			if l.Pkg == "" && l.ProjectType == "sdk" {
+				if pkg := splitMasterPkgBranch(br, l.Name); pkg != "" {
+					subID, subCreated, err := st.AutoRegisterLibrary(ctx, pkg, l.PrivateRepoURL, l.UpstreamRepoURL, l.ProjectType, l.Tags, pkg)
+					if err != nil {
+						slog.Error("自动登记子库失败", "library", l.Name, "pkg", pkg, "err", err.Error())
+						continue
+					}
+					if subCreated {
+						newLibs++
+						slog.Info("自动发现子库", "library", pkg, "repo", l.Name)
+					}
+					ok, err := st.AutoRegisterBatch(ctx, subID, br, inferVersion(br, l.ProjectType), batchDateOf(br), inferBaseBranch(br, branches), pkg)
+					if err == nil && ok {
+						newBatches++
+					}
+					continue
+				}
+			}
+			created, err := st.AutoRegisterBatch(ctx, l.ID, br, inferVersion(br, l.ProjectType), batchDateOf(br), inferBaseBranch(br, branches), l.Pkg)
 			if err != nil {
 				slog.Error("自动登记批次失败", "library", l.Name, "branch", br, "err", err.Error())
 				continue
@@ -299,6 +337,21 @@ func inferBaseBranch(branch string, all []string) string {
 		cand = cand[:i]
 	}
 	return ""
+}
+
+// masterPkgRe SDK 多包仓（samples 型）分支：master_<包名>_<MMDD>。
+var masterPkgRe = regexp.MustCompile(`^master_([A-Za-z0-9][A-Za-z0-9.]*?)_(\d{4})$`)
+
+// splitMasterPkgBranch 从 master_<包>_<日期> 分支提取包名；包名与仓名相同或非多包形态返回 ""。
+func splitMasterPkgBranch(branch, repoName string) string {
+	m := masterPkgRe.FindStringSubmatch(branch)
+	if m == nil || !validMMDD(m[2]) {
+		return ""
+	}
+	if strings.EqualFold(m[1], repoName) {
+		return ""
+	}
+	return m[1]
 }
 
 // validMMDD 校验 4 位月日（01-12 / 01-31）。
