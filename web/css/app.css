@@ -151,7 +151,7 @@ th[data-sort]:hover{color:var(--pri)}
 .link{color:var(--pri);cursor:pointer}
 /* 批次 tag 列宽约束（防长分支名撑破表格；table-layout:auto 下列宽由内容驱动） */
 .btags{display:flex;flex-wrap:wrap;gap:4px;max-width:280px}
-.btag{max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.btag{white-space:normal;word-break:break-all}
 .link:hover{text-decoration:underline}
 .hidden{display:none!important}
 .empty{padding:20px;text-align:center;color:var(--sub);font-size:13px}

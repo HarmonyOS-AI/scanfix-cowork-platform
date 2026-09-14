@@ -2027,7 +2027,7 @@ PG.afFilter = PG.afFilter || { library_id: '', lib_type: '', tags: [], family: '
 const AF_COLUMNS = [
   { key: 'finding_key', label: '编号', sortable: true, cls: 'mono', thStyle: 'white-space:nowrap;min-width:150px', render: (x) => `<span class="link mono" onclick="go('#/issue/${x.id}')"><b>${esc(x.finding_key)}</b></span>` },
   { key: 'title', label: '标题', sortable: true, cls: 'desc-cell', title: (x) => x.title, render: (x) => `<div class="clamp2"><b>${esc(x.title)}</b></div>${x.needs_review ? tag('t-warn', '需复核') : ''}${x.family_title ? `<div style="font-size:12px;color:var(--purple)">${esc(x.family_title)}</div>` : ''}` },
-  { key: 'library', label: '库 / 分支', sortable: true, render: (x) => `<span style="font-size:12px;font-weight:600">${esc(x.library_name || '')}</span><div style="font-size:11px">${x.framework_version ? `<span class="tag t-gray" style="font-size:10px">${esc(x.framework_version)}</span> ` : ''}<span class="mono btag" style="color:var(--sub);display:inline-block;vertical-align:bottom" title="${esc(x.branch_name || '')}">${esc(x.branch_name || '')}</span></div>` },
+  { key: 'library', label: '库 / 分支', sortable: true, render: (x) => `<span style="font-size:12px;font-weight:600">${esc(x.library_name || '')}</span><div style="font-size:11px">${x.framework_version ? `<span class="tag t-gray" style="font-size:10px">${esc(x.framework_version)}</span> ` : ''}<span class="mono btag" style="color:var(--sub)" title="${esc(x.branch_name || '')}">${esc(x.branch_name || '')}</span></div>` },
   { key: 'problem_type', label: '类型', render: (x) => problemTypeTag(x.problem_type) },
   { key: 'severity', label: '等级', sortable: true, render: (x) => x.dev_severity ? severityTag(x.dev_severity) : '' },
   { key: 'owners', label: '负责人', render: (x) => ownerCell(x.dev_owner, x.test_owner) },
@@ -2693,7 +2693,7 @@ function renderAdmin(_s) {
       return `<th data-sort="${c.key}" style="${c.thStyle || ''}">${esc(c.label)}${arrow}</th>`;
     }).join('');
     const batchRow = (b) => `<tr style="background:var(--gray-bg)">
-      <td class="mono" colspan="2" style="padding-left:34px"><span class="link btag" style="display:inline-block;vertical-align:bottom" title="${esc(b.branch_name)}" onclick="go('#/batch/${b.id}')">${esc(b.branch_name)}</span>
+      <td class="mono" colspan="2" style="padding-left:34px"><span class="link btag" title="${esc(b.branch_name)}" onclick="go('#/batch/${b.id}')">${esc(b.branch_name)}</span>
         ${b.auto_registered ? ' ' + tag('t-warn', '自动发现·待确认') : ''}</td>
       <td class="mono" style="font-size:11px">${esc(b.framework_version || '—')} · ${esc(b.batch_date || '—')}${b.product_path ? ' · ' + esc(b.product_path) : ''}</td>
       <td class="mono">${fmtTime(b.last_synced_at)}</td>
