@@ -335,12 +335,11 @@ function pageListConf() {
           return `<div class="cfg-list">
             <div style="display:flex;align-items:center;margin-bottom:6px"><b>${esc(L.label)}</b><div class="spacer"></div>
               <button class="btn btn-sm" data-reset="${key}">恢复默认</button></div>
-            ${cols.map((c, i) => `<div class="cfg-row">
+            <div class="cfg-rows">${cols.map((c, i) => `<div class="cfg-row">
               <label><input type="checkbox" data-list="${key}" data-col="${c.key}" ${colVisible(key, c) ? 'checked' : ''}> ${esc(c.label)}</label>
-              <div class="spacer"></div>
               <button class="btn btn-sm" data-mv="up" data-list="${key}" data-col="${c.key}" ${i === 0 ? 'disabled' : ''}>↑</button>
               <button class="btn btn-sm" data-mv="down" data-list="${key}" data-col="${c.key}" ${i === cols.length - 1 ? 'disabled' : ''}>↓</button>
-            </div>`).join('')}
+            </div>`).join('')}</div>
           </div>`;
         }).join('') || '<div class="empty">无可配置列表</div>'}
       </div>
