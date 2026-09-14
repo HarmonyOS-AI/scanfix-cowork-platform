@@ -152,6 +152,7 @@ issue_families（问题族：cross_versions 由族内批次自动计算）+ upst
 - `git log` 的 `^ref` 排除必须放在路径分隔符 `--` 之前，放之后会被当路径过滤静默返回空。
 - JS 模板里引用后声明的 const 会 TDZ ReferenceError 静默 pageError（pageAdmin 踩过）；多接口数据先 `Promise.all` 取齐再渲模板。
 - 阿里云 Workbench 网页终端粘贴长文本会吞字符（base64 损坏）：用 paste.rs 中转 + `curl` 拉取；写入 authorized_keys 后需 `restorecon -Rv ~/.ssh`（宝塔镜像 SELinux 上下文）。
+- **schema.sql 里被迁移 DROP/替换过的索引或列，必须同步从 schema.sql 删除**——否则迁移 DROP 后每次启动 schema 的 CREATE INDEX IF NOT EXISTS 又尝试重建，数据已不兼容新约束时直接启动失败崩溃循环（0017 换索引后生产炸过）。schema 先于迁移执行，二者要当成一个整体改。
 - 迁移 append 时注意数组升序（误插 0003 到 0002 前过）；`git log` 的 `^ref` 与路径顺序同上。
 - 外网访问必须 `https://<ip>:8081`（http:// 打 8081 会报「Client sent an HTTP request to an HTTPS server」；TLS 自签，浏览器需过证书警告）。
 - GitCode 的 PR 只有 open/closed/merged 三态：closed 多为重发替代；平台 PR 状态对齐三态（评审中/已合入/已关闭），不再设人工「被拒」（迁移 0013）。
