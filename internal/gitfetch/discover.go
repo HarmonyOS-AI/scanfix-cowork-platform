@@ -1,10 +1,12 @@
 // 自动发现注册（sync.auto_discover 开启时随全量同步末尾执行）：
-// ① GitCode 组织仓列表 → 未登记仓先查分支：有日期分支（结尾 MMDD）才自动登记为库并把日期分支登记为批次
-//   （无日期分支的仓未被扫描过，不登记不 clone，避免噪音仓浪费 mirror 存储）；
+// ① GitCode 组织仓列表 → 未登记仓先查分支：有日期分支（结尾 MMDD）才登记（无日期分支 = 未被扫描，跳过）；
 // ② 已登记库的 mirror 全分支 → 新出现的日期分支自动登记为批次。
+//
+// 多包仓拆分（结构驱动，不认任何命名模式）：
+// 日期分支名（剥掉结尾日期段）里出现的 token 与仓内真实包目录名匹配，且该目录在分支上含 .ohos-scan 产物
+// → 每包一个子库（libraries.pkg）。包目录候选：packages/ 子目录优先，无 packages/ 则顶层目录。
 // upstream 取 fork 父仓；类型按上游组织定（EXAMPLE-RN→rn、EXAMPLE-Flutter→flutter、EXAMPLE-Application*→sdk，父仓未知退回仓名前缀）；
-// 基础分支按「剥日期段→逐级剥尾段→验证真实存在」推断（多包仓 br_<pkg>-v<ver>_ohos 等命名适配）；
-// 框架版本按类型规则解析（rnohX.Y / 裸 X.Y / master；v 前缀或含 _ohos 的是库自身版本号，仅 SDK 库采用）；
+// 基础分支按「剥日期段→逐级剥尾段→验证真实存在」推断；框架版本按类型规则解析；
 // 自动登记均标记待人工确认（admin 编辑保存即确认），数据照常同步解析；未确认的自动批次每轮回填修正 版本/基础分支。
 package gitfetch
 
@@ -14,6 +16,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -32,8 +35,74 @@ type orgRepo struct {
 // datedBranchRe 匹配结尾的 MMDD 日期段（br_rnoh0.72_0824 / master_0908 / br_3.27-0909 等）。
 var datedBranchRe = regexp.MustCompile(`[ _-](\d{4})$`)
 
-// versionRe 分支名里的框架版本号（0.72 / 3.27 / v4.7.0，支持补丁位；v 前缀剥离）。
+// versionRe 分支名里的版本号（0.72 / 3.27 / v4.7.0，支持补丁位；v 前缀剥离）。
 var versionRe = regexp.MustCompile(`v?(\d+\.\d+(?:\.\d+)?)`)
+
+// rnohVerRe RN 的 RNOH 框架版本段（br_rnoh0.72_0824 → 0.72）。
+var rnohVerRe = regexp.MustCompile(`rnoh(\d+\.\d+)`)
+
+// bareVerRe 裸版本号分支（br_3.27-0909 / 0.72_0823dev_0824 → 3.27 / 0.72）。v 前缀或含 _ohos 的不匹配（那是库自身版本号）。
+var bareVerRe = regexp.MustCompile(`^(?:br_)?(\d+\.\d+(?:\.\d+)?)[-_]`)
+
+// treeProbe 仓结构探测接口（新仓走 GitCode contents API，已登记库走本地 mirror）。
+type treeProbe struct {
+	dirs    func(branch string) []string      // 包目录候选（全路径，如 packages/share_plus 或 GSYVideoPlayer）
+	hasScan func(branch, dir string) bool     // 该分支上 dir/.ohos-scan 是否有内容
+}
+
+// matchPkgBranch 结构驱动的多包识别：分支名（去日期段）含某包目录的 basename token，
+// 且该目录在分支上确有 .ohos-scan → 返回（包名, 产物路径）。都不满足返回 ("","")。
+func matchPkgBranch(branch string, p treeProbe) (string, string) {
+	if datedBranchRe.FindStringSubmatch(branch) == nil {
+		return "", ""
+	}
+	stripped := strings.ToLower(datedBranchRe.ReplaceAllString(branch, ""))
+	best := ""
+	for _, dir := range p.dirs(branch) {
+		base := dir[strings.LastIndex(dir, "/")+1:]
+		if len(base) <= len(best) {
+			continue // 多个匹配取最长包名（share_plus 优先于 share）
+		}
+		if tokenContains(stripped, strings.ToLower(base)) && p.hasScan(branch, dir) {
+			best = base
+		}
+	}
+	if best == "" {
+		return "", ""
+	}
+	// 产物路径 = 命中的目录全路径
+	for _, dir := range p.dirs(branch) {
+		if dir[strings.LastIndex(dir, "/")+1:] == best {
+			return best, dir
+		}
+	}
+	return best, best
+}
+
+// tokenContains 包名作为完整 token 出现（下划线/横杠/点等非字母数字边界），防 share 误配 share_plus。
+func tokenContains(s, token string) bool {
+	for i := 0; ; {
+		j := strings.Index(s[i:], token)
+		if j < 0 {
+			return false
+		}
+		j += i
+		left := j == 0 || !isAlnum(s[j-1])
+		right := j+len(token) == len(s) || !isAlnum(s[j+len(token)])
+		// 包名自身可含下划线（share_plus），边界判断只看紧邻字符
+		if left && right {
+			return true
+		}
+		i = j + 1
+		if i >= len(s) {
+			return false
+		}
+	}
+}
+
+func isAlnum(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c >= 'A' && c <= 'Z'
+}
 
 // Discover 自动发现注册。返回新登记库数、新登记批次数。
 func Discover(ctx context.Context, st *store.Store, gm *Manager, token, org string) (int, int, error) {
@@ -48,11 +117,47 @@ func Discover(ctx context.Context, st *store.Store, gm *Manager, token, org stri
 	if err != nil {
 		return 0, 0, err
 	}
-	byURL := map[string]store.Library{}
+	byURL := map[string][]store.Library{}
 	for _, l := range libs {
-		byURL[strings.TrimSuffix(l.PrivateRepoURL, "/")] = l
+		k := strings.TrimSuffix(l.PrivateRepoURL, "/")
+		byURL[k] = append(byURL[k], l)
 	}
 	newLibs, newBatches := 0, 0
+
+	register := func(r orgRepo, name, pkg, typ, tags string, brs []string, allBranches []string, ppOf func(string) string) {
+		if len(brs) == 0 {
+			return
+		}
+		upstream := ""
+		if r.Parent != nil && r.Parent.FullName != "" {
+			upstream = "https://gitcode.com/" + r.Parent.FullName
+		}
+		privateURL := "https://gitcode.com/" + org + "/" + r.Path
+		id, created, err := st.AutoRegisterLibrary(ctx, name, privateURL, upstream, typ, tags, pkg)
+		if err != nil {
+			slog.Error("自动登记库失败", "repo", r.Path, "pkg", pkg, "err", err.Error())
+			return
+		}
+		if created {
+			newLibs++
+			slog.Info("自动发现新库", "library", name, "pkg", pkg, "upstream", upstream)
+			st.Audit(ctx, "auto", "auto_register", "library", id,
+				map[string]string{"name": name, "pkg": pkg, "private_repo_url": privateURL, "upstream_repo_url": upstream, "project_type": typ})
+		}
+		for _, br := range brs {
+			ok, err := st.AutoRegisterBatch(ctx, id, br, inferVersion(br, typ), batchDateOf(br), inferBaseBranch(br, allBranches), ppOf(br))
+			if err != nil {
+				slog.Error("自动登记批次失败", "library", name, "branch", br, "err", err.Error())
+				continue
+			}
+			if ok {
+				newBatches++
+				st.Audit(ctx, "auto", "auto_register", "scan_batch", id, map[string]string{"library": name, "branch_name": br})
+			}
+		}
+	}
+
+	// ① 未登记仓
 	for _, r := range repos {
 		if r.Path == "" {
 			continue
@@ -61,7 +166,6 @@ func Discover(ctx context.Context, st *store.Store, gm *Manager, token, org stri
 		if _, ok := byURL[privateURL]; ok {
 			continue
 		}
-		// 未登记仓：先查分支，有日期分支才登记（无日期分支 = 未扫描过的噪音仓，跳过）
 		branches, err := listRepoBranches(ctx, token, org, r.Path)
 		if err != nil {
 			slog.Error("分支查询失败", "repo", r.Path, "err", err.Error())
@@ -71,80 +175,53 @@ func Discover(ctx context.Context, st *store.Store, gm *Manager, token, org stri
 		if len(dated) == 0 {
 			continue
 		}
-		upstream := ""
 		parentOrg := ""
-		if r.Parent != nil && r.Parent.FullName != "" {
-			upstream = "https://gitcode.com/" + r.Parent.FullName
+		if r.Parent != nil {
 			parentOrg = strings.SplitN(r.Parent.FullName, "/", 2)[0]
 		}
 		typ, tags := inferTypeTags(parentOrg, r.Path)
-		// SDK 多包仓（samples 型）：master_<包>_<日期> 分支每包拆一个子库（包即库）
+		probe := apiProbe(ctx, token, org, r.Path)
+		// 结构驱动拆包
 		pkgBranches := map[string][]string{}
+		pkgPP := map[string]string{}
 		repoLevel := []string{}
 		for _, br := range dated {
-			if typ == "sdk" || typ == "flutter" {
-				if pkg, _ := branchPkg(br, r.Path, branches); pkg != "" {
-					pkgBranches[pkg] = append(pkgBranches[pkg], br)
-					continue
-				}
+			pkg, pp := matchPkgBranch(br, probe)
+			if pkg != "" {
+				pkgBranches[pkg] = append(pkgBranches[pkg], br)
+				pkgPP[pkg] = pp
+				continue
 			}
 			repoLevel = append(repoLevel, br)
 		}
-		register := func(name, pkg string, brs []string) {
-			if len(brs) == 0 {
-				return
-			}
-			id, created, err := st.AutoRegisterLibrary(ctx, name, privateURL, upstream, typ, tags, pkg)
-			if err != nil {
-				slog.Error("自动登记库失败", "repo", r.Path, "pkg", pkg, "err", err.Error())
-				return
-			}
-			if created {
-				newLibs++
-				slog.Info("自动发现新库", "library", name, "pkg", pkg, "upstream", upstream)
-				st.Audit(ctx, "auto", "auto_register", "library", id,
-					map[string]string{"name": name, "pkg": pkg, "private_repo_url": privateURL, "upstream_repo_url": upstream, "project_type": typ})
-			}
-			for _, br := range brs {
-				_, pp := branchPkg(br, r.Path, branches)
-				ok, err := st.AutoRegisterBatch(ctx, id, br, inferVersion(br, typ), batchDateOf(br), inferBaseBranch(br, branches), pp)
-				if err != nil {
-					slog.Error("自动登记批次失败", "library", name, "branch", br, "err", err.Error())
-					continue
-				}
-				if ok {
-					newBatches++
-					st.Audit(ctx, "auto", "auto_register", "scan_batch", id, map[string]string{"library": name, "branch_name": br})
-				}
-			}
-		}
-		register(r.Path, "", repoLevel)
+		register(r, r.Path, "", typ, tags, repoLevel, branches, func(string) string { return "" })
 		for pkg, brs := range pkgBranches {
-			register(pkg, pkg, brs)
+			register(r, pkg, pkg, typ, tags, brs, branches, func(string) string { return pkgPP[pkg] })
 		}
 	}
-	// 已登记库的分支发现：只处理已有 mirror 的库（本轮同步后 mirror 已新鲜）
-	for _, l := range libs {
-		m, err := gm.OpenExisting(l.MirrorName())
-		if err != nil || m == nil {
-			continue // 无 mirror（未同步过）跳过
-		}
-		branches, err := m.ListBranches(ctx, gm)
-		if err != nil {
-			slog.Error("分支发现失败", "library", l.Name, "err", err.Error())
-			continue
-		}
-		for _, br := range filterDatedBranches(branches) {
-			// 子库（多包拆分）只收本包的分支——同仓多子库共享 mirror，全分支可见，须按包名过滤
-			if l.Pkg != "" {
-				pkg, _ := branchPkg(br, "", nil)
-				if pkg != l.Pkg {
-					continue
-				}
+
+	// ② 已登记库（mirror 分支发现 + 拆包归属 + 未确认自动批次回填）
+	for _, ls := range byURL {
+		for _, l := range ls {
+			m, err := gm.OpenExisting(l.MirrorName())
+			if err != nil || m == nil {
+				continue // 无 mirror（未同步过）跳过
 			}
-			// 仓级库（sdk/flutter）的多包分支归属子库（没有则先建子库）
-			if l.Pkg == "" && (l.ProjectType == "sdk" || l.ProjectType == "flutter") {
-				if pkg, pp := branchPkg(br, l.Name, branches); pkg != "" {
+			branches, err := m.ListBranches(ctx, gm)
+			if err != nil {
+				slog.Error("分支发现失败", "library", l.Name, "err", err.Error())
+				continue
+			}
+			probe := mirrorProbe(ctx, gm, m)
+			for _, br := range filterDatedBranches(branches) {
+				pkg, pp := matchPkgBranch(br, probe)
+				if l.Pkg != "" {
+					// 子库只收本包分支（同仓多子库共享 mirror，全分支可见）
+					if pkg != l.Pkg {
+						continue
+					}
+				} else if pkg != "" && (l.ProjectType == "sdk" || l.ProjectType == "flutter") {
+					// 仓级库的多包分支归属子库（没有则先建子库）
 					subID, subCreated, err := st.AutoRegisterLibrary(ctx, pkg, l.PrivateRepoURL, l.UpstreamRepoURL, l.ProjectType, l.Tags, pkg)
 					if err != nil {
 						slog.Error("自动登记子库失败", "library", l.Name, "pkg", pkg, "err", err.Error())
@@ -160,37 +237,37 @@ func Discover(ctx context.Context, st *store.Store, gm *Manager, token, org stri
 					}
 					continue
 				}
+				created, err := st.AutoRegisterBatch(ctx, l.ID, br, inferVersion(br, l.ProjectType), batchDateOf(br), inferBaseBranch(br, branches), l.Pkg)
+				if err != nil {
+					slog.Error("自动登记批次失败", "library", l.Name, "branch", br, "err", err.Error())
+					continue
+				}
+				if created {
+					newBatches++
+					slog.Info("自动发现新批次", "library", l.Name, "branch", br)
+					st.Audit(ctx, "auto", "auto_register", "scan_batch", l.ID, map[string]string{"library": l.Name, "branch_name": br})
+				}
 			}
-			created, err := st.AutoRegisterBatch(ctx, l.ID, br, inferVersion(br, l.ProjectType), batchDateOf(br), inferBaseBranch(br, branches), l.Pkg)
+			// 回填：未确认的自动批次按最新规则重算 版本/基础分支（人工确认过的不再动）
+			existing, err := st.ListBatches(ctx, l.ID)
 			if err != nil {
-				slog.Error("自动登记批次失败", "library", l.Name, "branch", br, "err", err.Error())
 				continue
 			}
-			if created {
-				newBatches++
-				slog.Info("自动发现新批次", "library", l.Name, "branch", br)
-				st.Audit(ctx, "auto", "auto_register", "scan_batch", l.ID, map[string]string{"library": l.Name, "branch_name": br})
-			}
-		}
-		// 回填：未确认的自动批次按最新规则重算 版本/基础分支（人工确认过的不再动）
-		existing, err := st.ListBatches(ctx, l.ID)
-		if err != nil {
-			continue
-		}
-		for _, eb := range existing {
-			if !eb.AutoRegistered {
-				continue
-			}
-			v, base := inferVersion(eb.BranchName, l.ProjectType), inferBaseBranch(eb.BranchName, branches)
-			if v != eb.FrameworkVersion || (base != "" && base != eb.BaseBranch) {
-				if err := st.BackfillAutoBatchMeta(ctx, eb.ID, v, base); err != nil {
-					slog.Error("自动批次回填失败", "batch", eb.BranchName, "err", err.Error())
+			for _, eb := range existing {
+				if !eb.AutoRegistered {
+					continue
+				}
+				v, base := inferVersion(eb.BranchName, l.ProjectType), inferBaseBranch(eb.BranchName, branches)
+				if v != eb.FrameworkVersion || (base != "" && base != eb.BaseBranch) {
+					if err := st.BackfillAutoBatchMeta(ctx, eb.ID, v, base); err != nil {
+						slog.Error("自动批次回填失败", "batch", eb.BranchName, "err", err.Error())
+					}
 				}
 			}
 		}
 	}
-	if newBatches > 0 {
-		slog.Info("自动发现新批次合计", "count", newBatches)
+	if newLibs+newBatches > 0 {
+		slog.Info("自动发现完成", "new_libs", newLibs, "new_batches", newBatches)
 	}
 	return newLibs, newBatches, nil
 }
@@ -213,6 +290,130 @@ func batchDateOf(branch string) string {
 	}
 	return ""
 }
+
+// ---------- 仓结构探测（API / mirror 两个实现） ----------
+
+// apiProbe GitCode contents API 探测（未登记的新仓无本地 mirror 时用）。
+func apiProbe(ctx context.Context, token, org, repo string) treeProbe {
+	dirCache := map[string][]string{}
+	listDirs := func(branch, path string) []string {
+		key := branch + ":" + path
+		if v, ok := dirCache[key]; ok {
+			return v
+		}
+		u := fmt.Sprintf("https://api.gitcode.com/api/v5/repos/%s/%s/contents/%s?ref=%s",
+			org, repo, path, url.QueryEscape(branch))
+		names := []string{}
+		req, err := http.NewRequestWithContext(ctx, "GET", u, nil)
+		if err == nil {
+			req.Header.Set("Authorization", "Bearer "+token)
+			if resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req); err == nil {
+				var arr []struct {
+					Name string `json:"name"`
+					Type string `json:"type"`
+				}
+				if resp.StatusCode == 200 {
+					if json.NewDecoder(resp.Body).Decode(&arr) == nil {
+						for _, e := range arr {
+							if e.Type == "dir" {
+								names = append(names, e.Name)
+							}
+						}
+					}
+				}
+				resp.Body.Close()
+			}
+		}
+		dirCache[key] = names
+		return names
+	}
+	return treeProbe{
+		dirs: func(branch string) []string {
+			tops := listDirs(branch, "")
+			out := []string{}
+			hasPackages := false
+			for _, d := range tops {
+				if d == "packages" {
+					hasPackages = true
+					continue
+				}
+				if strings.HasPrefix(d, ".") {
+					continue
+				}
+				out = append(out, d)
+			}
+			if hasPackages {
+				for _, d := range listDirs(branch, "packages") {
+					out = append(out, "packages/"+d)
+				}
+			}
+			return out
+		},
+		hasScan: func(branch, dir string) bool {
+			return len(apiListAny(ctx, token, org, repo, branch, dir+"/.ohos-scan")) > 0
+		},
+	}
+}
+
+// apiListAny contents API 列目录全部条目（文件+目录，判断 .ohos-scan 非空用——产物多为文件）。
+func apiListAny(ctx context.Context, token, org, repo, branch, path string) []string {
+	u := fmt.Sprintf("https://api.gitcode.com/api/v5/repos/%s/%s/contents/%s?ref=%s",
+		org, repo, path, url.QueryEscape(branch))
+	req, err := http.NewRequestWithContext(ctx, "GET", u, nil)
+	if err != nil {
+		return nil
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return nil
+	}
+	var arr []struct {
+		Name string `json:"name"`
+	}
+	if json.NewDecoder(resp.Body).Decode(&arr) != nil {
+		return nil
+	}
+	out := []string{}
+	for _, e := range arr {
+		out = append(out, e.Name)
+	}
+	return out
+}
+
+// mirrorProbe 本地 mirror 探测（已登记库）。
+func mirrorProbe(ctx context.Context, gm *Manager, m *Mirror) treeProbe {
+	return treeProbe{
+		dirs: func(branch string) []string {
+			tops, err := m.LsTreeDirs(ctx, gm, branch, "")
+			if err != nil {
+				return nil
+			}
+			out := []string{}
+			for _, d := range tops {
+				if d == "packages" || strings.HasPrefix(d, ".") {
+					continue
+				}
+				out = append(out, d)
+			}
+			subs, err := m.LsTreeDirs(ctx, gm, branch, "packages")
+			if err == nil {
+				out = append(out, subs...) // 返回已带 packages/ 前缀
+			}
+			return out
+		},
+		hasScan: func(branch, dir string) bool {
+			files, err := m.LsTree(ctx, gm, branch, dir+"/.ohos-scan")
+			return err == nil && len(files) > 0
+		},
+	}
+}
+
+// ---------- GitCode API ----------
 
 // listOrgRepos 分页拉组织仓列表。
 func listOrgRepos(ctx context.Context, token, org string) ([]orgRepo, error) {
@@ -272,6 +473,8 @@ func listRepoBranches(ctx context.Context, token, owner, repo string) ([]string,
 	}
 }
 
+// ---------- 命名推断（类型/版本/基础分支） ----------
+
 // inferTypeTags 库类型与标签：优先按上游组织（EXAMPLE-RN→rn / EXAMPLE-Flutter→flutter / EXAMPLE-Application*→sdk），
 // 父仓未知（非 fork 或 API 未返回 parent）退回仓名前缀（rntpc_→rn / fluttertpc_/flutter_→flutter / 其余→sdk）。
 func inferTypeTags(parentOrg, name string) (typ, tags string) {
@@ -293,17 +496,11 @@ func inferTypeTags(parentOrg, name string) (typ, tags string) {
 	}
 }
 
-// rnohVerRe RN 的 RNOH 框架版本段（br_rnoh0.72_0824 → 0.72）。
-var rnohVerRe = regexp.MustCompile(`rnoh(\d+\.\d+)`)
-
-// bareVerRe 裸版本号分支（br_3.27-0909 / 0.72_0823dev_0824 → 3.27 / 0.72）。v 前缀或含 _ohos 的不匹配（那是库自身版本号）。
-var bareVerRe = regexp.MustCompile(`^(?:br_)?(\d+\.\d+(?:\.\d+)?)[-_]`)
-
 // inferVersion 分支名尽力解析框架版本，按库类型区分：
 // - master 前缀 → master（主干扫描）
 // - rnohX.Y 段 → X.Y（RN 框架版本）
 // - 裸版本号开头（br_3.27-0909 等）→ X.Y（Flutter SDK 版本 / RN 裸版本分支）
-// - v 前缀/含 _ohos 的版本段是**库自身版本号**（多包仓分支命名 br_<pkg>-v<ver>_ohos）：仅 SDK 库采用，flutter/rn 留空待人工标注
+// - v 前缀/含 _ohos 的版本段是**库自身版本号**：仅 SDK 库采用（约定 SDK 填库版本），flutter/rn 留空待人工标注
 func inferVersion(branch, libType string) string {
 	if strings.HasPrefix(branch, "master") {
 		return "master"
@@ -322,16 +519,13 @@ func inferVersion(branch, libType string) string {
 	return ""
 }
 
-// inferBaseBranch 推断基础分支（原仓 A 侧，PR 合入目标）：剥掉结尾日期段后**验证候选分支真实存在**；
-// master 前缀兜底 master（如 master_GSYVideoPlayer_0910 → master）。验证不过留空待人工标注。
+// inferBaseBranch 推断基础分支（原仓 A 侧，PR 合入目标）：剥掉结尾日期段后**验证候选分支真实存在**。
+// 逐级剥尾段（_ 或 - 分隔），第一个真实存在的即基础分支；验证不过留空待人工标注。
 func inferBaseBranch(branch string, all []string) string {
 	set := map[string]bool{}
 	for _, b := range all {
 		set[b] = true
 	}
-	// 剥掉日期段后逐级剥尾段（_ 或 - 分隔），第一个真实存在的即基础分支。
-	// 覆盖多包仓命名：br_connectivity_plus-v7.0.0_ohos_connectivity_plus_0911 → br_connectivity_plus-v7.0.0_ohos；
-	// master_GSYVideoPlayer_0910 → master；br_3.27-0909 → br_3.27。
 	cand := datedBranchRe.ReplaceAllString(branch, "")
 	for cand != "" {
 		cand = strings.TrimRight(cand, "_- ")
@@ -345,54 +539,6 @@ func inferBaseBranch(branch string, all []string) string {
 		cand = cand[:i]
 	}
 	return ""
-}
-
-// pkgBranchRe SDK 多包仓（samples 型）分支：<基分支>_<包名>_<MMDD>。
-var pkgBranchRe = regexp.MustCompile(`^([A-Za-z0-9.]+?)_([A-Za-z0-9][A-Za-z0-9.]*)_(\d{4})$`)
-
-// flutterPkgRe flutter 多包仓分支：br_<包>-v<包版本>_ohos[_dev][_<包>]_<MMDD>
-// （br_connectivity_plus-v7.0.0_ohos_connectivity_plus_0911 / br_share_plus-v12.0.1_ohos_0907）。
-var flutterPkgRe = regexp.MustCompile(`^br_([a-z0-9]+(?:_[a-z0-9]+)*)-v[\d.]+_ohos(?:_dev)?(?:_[a-z0-9_]+)?_(\d{4})$`)
-
-// branchPkg 分支归属包名（多包仓拆子库用）：返回 (包名, 产物路径)，非多包形态返回 ("","")。
-// 两种形态：master 形态（SDK samples 型，<基分支>_<包>_<日期>，基分支需真实存在）→ 产物在 包名/；
-// flutter 形态（br_<包>-v<版>_ohos…_<日期>）→ 产物在 packages/<包>/。
-func branchPkg(branch, repoName string, all []string) (string, string) {
-	if pkg := splitPkgBranch(branch, repoName, all); pkg != "" {
-		return pkg, pkg
-	}
-	if m := flutterPkgRe.FindStringSubmatch(branch); m != nil && validMMDD(m[2]) {
-		if !strings.EqualFold(m[1], repoName) {
-			return m[1], "packages/" + m[1]
-		}
-	}
-	return "", ""
-}
-
-// splitPkgBranch 从 <基分支>_<包名>_<日期> 分支提取包名（不写死 master：dev/main 等基分支同样适配）。
-// 基分支须是仓里真实存在的分支（all 已知分支列表验证，防误拆）；包名与仓名相同则不是多包形态。
-// all 为空时（子库自检）跳过基分支验证。
-func splitPkgBranch(branch, repoName string, all []string) string {
-	m := pkgBranchRe.FindStringSubmatch(branch)
-	if m == nil || !validMMDD(m[3]) {
-		return ""
-	}
-	if strings.EqualFold(m[2], repoName) {
-		return ""
-	}
-	if len(all) > 0 {
-		ok := false
-		for _, b := range all {
-			if strings.EqualFold(b, m[1]) {
-				ok = true
-				break
-			}
-		}
-		if !ok {
-			return ""
-		}
-	}
-	return m[2]
 }
 
 // validMMDD 校验 4 位月日（01-12 / 01-31）。
