@@ -499,6 +499,9 @@ function toggleSide() {
   const side = document.querySelector('.side');
   const collapsed = side.classList.toggle('collapsed');
   localStorage.setItem('sideCollapsed', collapsed ? '1' : '');
+  const tg = document.getElementById('sideToggle');
+  tg.textContent = collapsed ? '▶' : '◀';
+  tg.title = collapsed ? '展开导航' : '收起导航';
   document.querySelector('.logo').innerHTML = collapsed ? 's' : 'scan<span>fix</span>';
   document.querySelectorAll('.nav-item').forEach((el) => {
     if (!el.dataset.fullHtml) el.dataset.fullHtml = el.innerHTML; // 保留 badge 等内联元素
@@ -515,6 +518,8 @@ function toggleSide() {
 function initSide() {
   if (localStorage.getItem('sideCollapsed')) {
     document.querySelector('.side').classList.add('collapsed');
+    const tg = document.getElementById('sideToggle');
+    tg.textContent = '▶'; tg.title = '展开导航';
     document.querySelector('.logo').innerHTML = 's';
     document.querySelectorAll('.nav-item').forEach((el) => {
       if (!el.dataset.fullHtml) el.dataset.fullHtml = el.innerHTML;

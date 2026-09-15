@@ -10,7 +10,12 @@ body{font:14px/1.6 "Segoe UI",-apple-system,"Helvetica Neue",Arial,"PingFang SC"
 /* 表单控件统一继承正文字体（浏览器对 button/select/input 默认用 UA 字体，会显得不一致） */
 button,select,input,textarea{font-family:inherit}
 .layout{display:flex;min-height:100vh}
-.side{width:200px;background:#111827;color:#e5e7eb;padding:16px 0;flex-shrink:0;position:sticky;top:0;align-self:flex-start;height:100vh;overflow-y:auto}
+.side{width:200px;background:#111827;color:#e5e7eb;padding:16px 0 0;flex-shrink:0;position:sticky;top:0;align-self:flex-start;height:100vh;overflow-y:auto;display:flex;flex-direction:column}
+/* 侧栏收缩 trigger：底部通栏右对齐箭头（Ant Design Sider 样式），收缩后居中变右箭头 */
+.side-toggle{margin-top:auto;padding:10px 14px;text-align:right;cursor:pointer;color:#9ca3af;user-select:none;
+  background:#0b1220;border-top:1px solid #1f2937;position:sticky;bottom:0;font-size:13px}
+.side-toggle:hover{color:#fff}
+.side.collapsed .side-toggle{text-align:center}
 .logo{font-size:18px;font-weight:700;padding:0 20px 16px;color:#fff;letter-spacing:.5px}
 .logo span{color:#60a5fa}
 .nav-item{padding:10px 20px;cursor:pointer;color:#9ca3af;border-left:3px solid transparent;font-size:14px}
