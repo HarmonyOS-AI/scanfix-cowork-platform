@@ -135,8 +135,6 @@ th[data-sort]:hover{color:var(--pri)}
 .cfg-row{display:flex;gap:8px;align-items:center;padding:6px 0;border-bottom:1px solid var(--line);font-size:13px}
 .muted{color:var(--sub)}
 .subttl{font-size:13px;font-weight:600;color:var(--sub);margin:14px 0 8px;display:flex;gap:8px;align-items:center}
-.progress{height:6px;background:var(--gray-bg);border-radius:4px;overflow:hidden;min-width:70px}
-.progress i{display:block;height:100%;background:var(--ok)}
 .tl{border-left:2px solid var(--line);margin-left:8px;padding-left:18px}
 .tl-item{position:relative;margin-bottom:14px}
 .tl-item::before{content:'';position:absolute;left:-23px;top:6px;width:8px;height:8px;border-radius:50%;background:var(--pri)}
