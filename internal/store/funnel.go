@@ -263,6 +263,9 @@ type LibraryProgress struct {
 	GbTest    int `json:"gb_test_pass"`
 	PendingGroups     int      `json:"pending_groups"`
 	LatestPRStatus    string   `json:"latest_pr_status"`
+	PROpen            int      `json:"pr_open"`   // 评审中 PR 数
+	PRMerged          int      `json:"pr_merged"` // 已合入 PR 数
+	PRClosed          int      `json:"pr_closed"` // 已关闭 PR 数
 	BatchLabels       []string `json:"batch_labels"`
 }
 
@@ -308,6 +311,28 @@ func (s *Store) LibraryProgress(ctx context.Context, libraryID string) (*Library
 	_ = s.DB.QueryRowContext(ctx, `
 		SELECT COALESCE(status,'') FROM upstream_prs WHERE library_id=? AND deleted_at IS NULL
 		ORDER BY created_at DESC LIMIT 1`, libraryID).Scan(&p.LatestPRStatus)
+	prRows, err := s.DB.QueryContext(ctx, `
+		SELECT COALESCE(status,''), COUNT(*) FROM upstream_prs WHERE library_id=? AND deleted_at IS NULL GROUP BY status`, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	for prRows.Next() {
+		var st string
+		var n int
+		if err := prRows.Scan(&st, &n); err != nil {
+			prRows.Close()
+			return nil, err
+		}
+		switch st {
+		case "评审中":
+			p.PROpen = n
+		case "已合入":
+			p.PRMerged = n
+		case "已关闭":
+			p.PRClosed = n
+		}
+	}
+	prRows.Close()
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT branch_name
 		FROM scan_batches WHERE library_id=? AND deleted_at IS NULL ORDER BY created_at`, libraryID)
@@ -424,8 +449,18 @@ func (s *Store) AllLibraryProgress(ctx context.Context) (map[string]*LibraryProg
 			prows.Close()
 			return nil, err
 		}
-		if p, ok := out[id]; ok && p.LatestPRStatus == "" {
-			p.LatestPRStatus = st
+		if p, ok := out[id]; ok {
+			if p.LatestPRStatus == "" {
+				p.LatestPRStatus = st
+			}
+			switch st {
+			case "评审中":
+				p.PROpen++
+			case "已合入":
+				p.PRMerged++
+			case "已关闭":
+				p.PRClosed++
+			}
 		}
 	}
 	prows.Close()

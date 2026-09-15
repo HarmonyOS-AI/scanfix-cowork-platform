@@ -656,7 +656,13 @@ const DASH_COLUMNS = [
   { key: 'bb', label: '黑盒用例(开/测)', sortable: true, sortVal: (r) => r.p.bb_total || 0, render: (r) => `<span class="mono">${r.p.bb_dev_pass || 0}/${r.p.bb_total || 0} · ${r.p.bb_test_pass || 0}/${r.p.bb_total || 0}</span>` },
   { key: 'gb', label: '灰盒用例(开/测)', sortable: true, sortVal: (r) => r.p.gb_total || 0, render: (r) => `<span class="mono">${r.p.gb_dev_pass || 0}/${r.p.gb_total || 0} · ${r.p.gb_test_pass || 0}/${r.p.gb_total || 0}</span>` },
   { key: 'groups', label: '修复组', sortable: true, sortVal: (r) => r.p.pending_groups || 0, render: (r) => r.p.pending_groups ? tag('t-warn', `${r.p.pending_groups} 待确认`) : '<span class="mono">无待确认</span>' },
-  { key: 'pr', label: 'PR', render: (r) => prStatusTag(r.p.latest_pr_status) },
+  { key: 'pr', label: 'PR', render: (r) => {
+    const c = [];
+    if (r.p.pr_open) c.push(tag('t-purple', `${r.p.pr_open} 评审中`));
+    if (r.p.pr_merged) c.push(tag('t-ok', `${r.p.pr_merged} 已合入`));
+    if (r.p.pr_closed) c.push(tag('t-gray', `${r.p.pr_closed} 已关闭`));
+    return c.join(' ') || '<span class="mono">—</span>';
+  } },
   { key: '_act', label: '', always: true, render: (r) => r.enterBtn },
 ];
 LISTCOLS.dash = { label: '工作台 · 库列表', columns: DASH_COLUMNS.filter((c) => c.key !== '_act') };
