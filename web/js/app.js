@@ -2621,7 +2621,7 @@ async function pageStats() {
       <td class="mono">${m.case_dev_pass}/${m.case_total} · ${m.case_test_pass}/${m.case_total}</td>
     </tr>`).join('');
     renderIntoS(_s, `
-      <div class="hint blue" style="display:flex;align-items:center">过程漏斗：扫描 → 确认 → 修复 → 验证 → 合入，白盒 / 黑盒 / 灰盒三线分列，纵览各阶段流转与流失。
+      <div class="hint blue" style="display:flex;align-items:center">过程漏斗：扫描 → 确认 → 修复 → 验证 → 合入，白盒问题 / 白盒用例 / 黑盒用例 / 灰盒用例 四线分列，纵览各阶段流转与流失。
         <div class="spacer"></div>
         <a class="btn btn-sm" href="/api/export/whitebox.xlsx">导出白盒全量</a>
         <a class="btn btn-sm" href="/api/export/blackbox.xlsx" style="margin-left:8px">导出黑盒全量</a></div>
@@ -2637,6 +2637,14 @@ async function pageStats() {
           ${funRow('PR 已提交', w.pr_submitted, w.total, purple)}
           ${funRow('已合入', w.merged, w.total, purple)}
           ${funRow('原库测试通过', w.upstream_passed, w.total, 'var(--ok)')}
+        </div></div>
+        <div class="card"><div class="card-h"><b>白盒用例漏斗</b><span class="mono">${f.demo.total} 用例</span></div><div class="card-b">
+          ${funRow('生成用例', f.demo.total, f.demo.total)}
+          ${funRow('编译成功', f.demo.compile_ok, f.demo.total)}
+          ${funRow('开发通过', f.demo.dev_pass, f.demo.total)}
+          ${funRow('测试通过', f.demo.test_pass, f.demo.total)}
+          ${funRow('关联问题', f.demo.linked_issue, f.demo.total, red)}
+          ${funRow('随修复闭环', f.demo.closed, f.demo.total, 'var(--ok)')}
         </div></div>
         <div class="card"><div class="card-h"><b>黑盒用例漏斗</b><span class="mono">${bb.total} 用例</span></div><div class="card-b">
           ${funRow('生成用例', bb.total, bb.total)}

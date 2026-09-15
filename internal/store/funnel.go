@@ -49,6 +49,7 @@ type MatrixRow struct {
 // FunnelStats 统计页全部数据。
 type FunnelStats struct {
 	Whitebox WhiteboxFunnel `json:"whitebox"`
+	Demo     LineFunnel     `json:"demo"`
 	Blackbox LineFunnel     `json:"blackbox"`
 	Graybox  LineFunnel     `json:"graybox"`
 	Matrix   []MatrixRow    `json:"matrix"`
@@ -147,15 +148,12 @@ func (s *Store) StatsFunnel(ctx context.Context) (*FunnelStats, error) {
 		}
 	}
 
-	// 用例线漏斗（黑盒/灰盒 + demo 不进漏斗但计入矩阵用例总数）
+	// 用例线漏斗（白盒 demo/黑盒/灰盒 三线同口径；矩阵用例总数也含 demo）
 	caseStats := func(table string, lf *LineFunnel) error {
 		if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table+` WHERE deleted_at IS NULL`).Scan(&lf.Total); err != nil {
 			return err
 		}
-		compileCol := "demo_compile_status"
-		if table == "graybox_cases" {
-			compileCol = "''" // 灰盒强制编译，产物存在即通过
-		}
+		compileCol := map[string]string{"whitebox_demos": "compile_status", "blackbox_cases": "demo_compile_status", "graybox_cases": "''"}[table] // 灰盒强制编译，产物存在即通过
 		q := `SELECT
 			COALESCE(SUM(CASE WHEN ` + compileCol + `='success' THEN 1 ELSE 0 END),0),
 			COALESCE(SUM(CASE WHEN dev_result='通过' THEN 1 ELSE 0 END),0),
@@ -171,6 +169,9 @@ func (s *Store) StatsFunnel(ctx context.Context) (*FunnelStats, error) {
 				FROM graybox_cases WHERE deleted_at IS NULL`).Scan(&lf.DevPass, &lf.TestPass, &lf.LinkedIssue)
 		}
 		return s.DB.QueryRowContext(ctx, q).Scan(&lf.CompileOK, &lf.DevPass, &lf.TestPass, &lf.LinkedIssue)
+	}
+	if err := caseStats("whitebox_demos", &fs.Demo); err != nil {
+		return nil, err
 	}
 	if err := caseStats("blackbox_cases", &fs.Blackbox); err != nil {
 		return nil, err
@@ -200,6 +201,9 @@ func (s *Store) StatsFunnel(ctx context.Context) (*FunnelStats, error) {
 		return n, rows.Err()
 	}
 	var err2 error
+	if fs.Demo.Closed, err2 = closedCount("whitebox_demos"); err2 != nil {
+		return nil, err2
+	}
 	if fs.Blackbox.Closed, err2 = closedCount("blackbox_cases"); err2 != nil {
 		return nil, err2
 	}
