@@ -18,8 +18,12 @@ button,select,input,textarea{font-family:inherit}
 .nav-item.active{color:#fff;background:#1f2937;border-left-color:#60a5fa}
 .nav-group{padding:14px 20px 6px;font-size:11px;color:#6b7280;letter-spacing:1px}
 /* 侧栏收缩：窄条显示首字（title 悬浮全文），状态存 localStorage */
-.side-toggle{position:sticky;bottom:0;margin-top:20px;padding:10px;text-align:center;cursor:pointer;color:#6b7280;user-select:none;background:#111827}
-.side-toggle:hover{color:#fff}
+/* 侧栏收缩钮：骑跨侧栏右缘的圆形箭头（GitLab 式，一眼可辨） */
+.side{position:sticky}
+.side-toggle{position:absolute;right:-13px;top:50%;transform:translateY(-50%);width:26px;height:26px;border-radius:50%;
+  background:#1f2937;border:1px solid #374151;color:#9ca3af;font-size:13px;line-height:24px;text-align:center;
+  cursor:pointer;user-select:none;z-index:30;box-shadow:0 1px 4px rgba(0,0,0,.3)}
+.side-toggle:hover{color:#fff;border-color:#60a5fa}
 .side.collapsed{width:46px;padding:16px 0}
 .side.collapsed .logo{padding:0 0 16px;text-align:center;font-size:16px}
 .side.collapsed .nav-group{display:none}
