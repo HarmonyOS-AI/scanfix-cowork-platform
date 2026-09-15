@@ -17,6 +17,13 @@ button,select,input,textarea{font-family:inherit}
 .nav-item:hover{color:#fff;background:#1f2937}
 .nav-item.active{color:#fff;background:#1f2937;border-left-color:#60a5fa}
 .nav-group{padding:14px 20px 6px;font-size:11px;color:#6b7280;letter-spacing:1px}
+/* 侧栏收缩：窄条显示首字（title 悬浮全文），状态存 localStorage */
+.side-toggle{position:sticky;bottom:0;margin-top:20px;padding:10px;text-align:center;cursor:pointer;color:#6b7280;user-select:none;background:#111827}
+.side-toggle:hover{color:#fff}
+.side.collapsed{width:46px;padding:16px 0}
+.side.collapsed .logo{padding:0 0 16px;text-align:center;font-size:16px}
+.side.collapsed .nav-group{display:none}
+.side.collapsed .nav-item{padding:10px 0;text-align:center;border-left:none;border-left:3px solid transparent}
 .main{flex:1;display:flex;flex-direction:column;min-width:0}
 .topbar{background:var(--card);border-bottom:1px solid var(--line);padding:0 24px;height:52px;display:flex;align-items:center;gap:16px}
 .topbar .crumb b{color:var(--txt)}

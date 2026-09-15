@@ -494,6 +494,37 @@ function showLogin() {
   document.getElementById('loginBox').classList.remove('hidden');
   document.getElementById('main').classList.add('hidden');
 }
+// toggleSide 侧栏收缩/展开（窄条显示首字 + title 悬浮全文；状态存 localStorage）
+function toggleSide() {
+  const side = document.querySelector('.side');
+  const collapsed = side.classList.toggle('collapsed');
+  localStorage.setItem('sideCollapsed', collapsed ? '1' : '');
+  document.getElementById('sideToggle').textContent = collapsed ? '»' : '«';
+  document.querySelector('.logo').innerHTML = collapsed ? 's' : 'scan<span>fix</span>';
+  document.querySelectorAll('.nav-item').forEach((el) => {
+    if (!el.dataset.fullHtml) el.dataset.fullHtml = el.innerHTML; // 保留 badge 等内联元素
+    if (collapsed) {
+      el.textContent = [...el.textContent.trim()][0]; // 首字
+      el.title = el.textContent.trim() !== '' ? el.dataset.fullHtml.replace(/<[^>]+>/g, '').trim() : '';
+    } else {
+      el.innerHTML = el.dataset.fullHtml;
+      el.title = '';
+    }
+  });
+}
+// initSide：启动时恢复收缩状态
+function initSide() {
+  if (localStorage.getItem('sideCollapsed')) {
+    document.querySelector('.side').classList.add('collapsed');
+    document.getElementById('sideToggle').textContent = '»';
+    document.querySelector('.logo').innerHTML = 's';
+    document.querySelectorAll('.nav-item').forEach((el) => {
+      if (!el.dataset.fullHtml) el.dataset.fullHtml = el.innerHTML;
+      el.title = el.innerHTML.replace(/<[^>]+>/g, '').trim();
+      el.textContent = [...el.title][0];
+    });
+  }
+}
 function showMain() {
   document.getElementById('loginBox').classList.add('hidden');
   document.getElementById('main').classList.remove('hidden');
@@ -616,7 +647,7 @@ const DASH_COLUMNS = [
   { key: 'name', label: '库', sortable: true, sortVal: (r) => r.l.name, render: (r) => `<b>${esc(r.l.name)}</b> ${r.l.project_type ? tag('t-pri', r.l.project_type.toUpperCase()) : ''}<div class="mono" style="font-size:11px">${esc(r.path)}</div>` },
   { key: 'tags', label: '标签', render: (r) => tagsHTML(r.l.tags) },
   { key: 'owners', label: '责任人', sortable: true, sortVal: (r) => r.l.dev_owner || '', render: (r) => ownerCell(r.l.dev_owner, r.l.test_owner) },
-  { key: 'batches', label: '扫描批次', render: (r) => r.batchTags },
+  { key: 'batches', label: '扫描批次', thStyle: 'min-width:180px', render: (r) => r.batchTags },
   { key: 'findings', label: '白盒问题确认', sortable: true, sortVal: (r) => r.pct, render: (r) => `<span class="mono">${r.done}/${r.total}</span>` },
   { key: 'demo', label: '白盒用例(开/测)', sortable: true, sortVal: (r) => r.p.demo_total || 0, render: (r) => `<span class="mono">${r.p.demo_dev_pass || 0}/${r.p.demo_total || 0} · ${r.p.demo_test_pass || 0}/${r.p.demo_total || 0}</span>` },
   { key: 'bb', label: '黑盒用例(开/测)', sortable: true, sortVal: (r) => r.p.bb_total || 0, render: (r) => `<span class="mono">${r.p.bb_dev_pass || 0}/${r.p.bb_total || 0} · ${r.p.bb_test_pass || 0}/${r.p.bb_total || 0}</span>` },
@@ -3047,6 +3078,7 @@ async function submitAddBatch() {
 }
 
 // ---------- 初始化：已登录则直接进主界面 ----------
+initSide(); // 恢复侧栏收缩状态
 (async () => {
   try {
     me = await api('/api/auth/me');
