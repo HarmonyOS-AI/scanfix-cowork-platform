@@ -2626,7 +2626,7 @@ async function pageStats() {
         <a class="btn btn-sm" href="/api/export/whitebox.xlsx">导出白盒全量</a>
         <a class="btn btn-sm" href="/api/export/blackbox.xlsx" style="margin-left:8px">导出黑盒全量</a></div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;align-items:start">
-        <div class="card" style="grid-column:1/3"><div class="card-h"><b>白盒问题漏斗</b><span class="mono">全部库合计</span></div><div class="card-b">
+        <div class="card"><div class="card-h"><b>白盒问题漏斗</b><span class="mono">全部库合计</span></div><div class="card-b">
           ${funRow('扫描发现', w.total, w.total)}
           ${funRow('开发确认有效', w.dev_valid, w.total)}
           ${funRow('测试确认有效', w.test_valid, w.total)}
