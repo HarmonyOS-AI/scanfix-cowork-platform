@@ -609,6 +609,12 @@ func (s *Store) MergeGroupInto(ctx context.Context, targetID, sourceID string) (
 		`UPDATE upstream_prs SET fix_group_id=? WHERE fix_group_id=? AND deleted_at IS NULL`, targetID, sourceID); err != nil {
 		return false, err
 	}
+	// 先软删 source：否则下一步把 target 代表 pr_url 刷成 source 的 PR 地址时，
+	// 与仍存活的 source 行撞 (library_id, pr_url) 部分唯一索引。
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE fix_groups SET deleted_at=strftime('%s','now') WHERE id=?`, sourceID); err != nil {
+		return false, err
+	}
 	// target 代表 PR 信息刷新为最新 PR + commit 合计
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE fix_groups SET
@@ -617,10 +623,6 @@ func (s *Store) MergeGroupInto(ctx context.Context, targetID, sourceID string) (
 			pr_base_branch=COALESCE((SELECT p.target_branch FROM upstream_prs p WHERE p.fix_group_id=? AND p.deleted_at IS NULL ORDER BY p.created_at DESC LIMIT 1), pr_base_branch),
 			pr_commit_count=pr_commit_count+COALESCE((SELECT g2.pr_commit_count FROM fix_groups g2 WHERE g2.id=?), 0)
 		WHERE id=?`, targetID, targetID, targetID, sourceID, targetID); err != nil {
-		return false, err
-	}
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE fix_groups SET deleted_at=strftime('%s','now') WHERE id=?`, sourceID); err != nil {
 		return false, err
 	}
 	return true, tx.Commit()

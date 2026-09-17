@@ -38,6 +38,7 @@ type Case struct {
 	CaseKey           string `json:"case_key"`
 	Title             string `json:"title"`
 	FindingKey        string `json:"finding_key"` // demo 生成时直关联的 Finding key
+	FindingID         string `json:"finding_id"`  // demo 直关联的 Finding id（前端跳转用）
 	ModuleCode        string `json:"module_code"` // 黑盒 F-01
 	ModuleName        string `json:"module_name"`
 	ClassCode         string `json:"class_code"` // 灰盒 C01
@@ -76,7 +77,7 @@ const caseCols = `t.id,t.batch_id,t.case_key,COALESCE(t.title,''),
 const caseJoins = ` LEFT JOIN whitebox_findings rf ON rf.id=t.related_finding_id
 	LEFT JOIN whitebox_findings df ON df.id=t.derived_finding_id`
 
-// caseQuery 按类型拼查询：基础列 + 9 个类型特定槽位（demo: compile/hap/finding_key；
+// caseQuery 按类型拼查询：基础列 + 9 个类型特定槽位（demo: compile/hap/finding_key/finding_id；
 // blackbox: module_code/module_name/level/steps/expected/compile；graybox: class_code）。
 func caseQuery(typ, cond string) (string, error) {
 	if _, err := caseTable(typ); err != nil {
@@ -86,7 +87,7 @@ func caseQuery(typ, cond string) (string, error) {
 	from := ""
 	switch CaseType(typ) {
 	case CaseDemo:
-		slots = `,COALESCE(t.compile_status,''),COALESCE(t.hap_path,''),COALESCE(f.finding_key,''),'','','','','',''`
+		slots = `,COALESCE(t.compile_status,''),COALESCE(t.hap_path,''),COALESCE(f.finding_key,''),COALESCE(t.finding_id,''),'','','','',''`
 		from = ` FROM whitebox_demos t LEFT JOIN whitebox_findings f ON f.id=t.finding_id` + caseJoins
 	case CaseBlackbox:
 		slots = `,'','','',COALESCE(t.module_code,''),COALESCE(t.module_name,''),COALESCE(t.level,''),COALESCE(t.test_steps,''),COALESCE(t.expected_result,''),COALESCE(t.demo_compile_status,'')`
@@ -122,7 +123,7 @@ func (s *Store) queryCases(ctx context.Context, typ, cond string, args ...any) (
 		}
 		switch CaseType(typ) {
 		case CaseDemo:
-			c.CompileStatus, c.HapPath, c.FindingKey = s1, s2, s3
+			c.CompileStatus, c.HapPath, c.FindingKey, c.FindingID = s1, s2, s3, s4
 		case CaseBlackbox:
 			c.ModuleCode, c.ModuleName, c.Level, c.TestSteps, c.ExpectedResult, c.CompileStatus = s4, s5, s6, s7, s8, s9
 		case CaseGraybox:

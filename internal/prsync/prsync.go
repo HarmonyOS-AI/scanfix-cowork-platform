@@ -347,6 +347,12 @@ func syncLibrary(ctx context.Context, c *Client, st *store.Store, lib store.Libr
 	if err != nil {
 		return 0, 0, 0, nil, err
 	}
+	// 已入库 PR：滚动窗口只挡「新入库」的历史 PR；已入库的必须持续跟踪
+	//（否则创建早、近期才合入/关闭的 PR 会被窗口冻结——状态不更新、永不建组）。
+	existing, err := st.ListPRURLs(ctx, lib.ID)
+	if err != nil {
+		return 0, 0, 0, nil, err
+	}
 	var added, updated, skipped int
 	var events []GroupEvent
 	for _, pr := range prs {
@@ -371,8 +377,9 @@ func syncLibrary(ctx context.Context, c *Client, st *store.Store, lib store.Libr
 			skipped++
 			continue
 		}
-		// 降噪：已关闭（合入/未合入）的历史 PR 不跟踪——只收 open 或库登记后创建的。
-		if pr.State != "open" && pr.CreatedAt.Unix() < libEpoch {
+		// 降噪：已关闭（合入/未合入）的历史 PR 不入库——只收 open 或窗口内创建的；
+		// 但已入库的 PR 不受窗口限制（状态要跟踪到终态，且要补建组）。
+		if pr.State != "open" && pr.CreatedAt.Unix() < libEpoch && !existing[pr.HTMLURL] {
 			skipped++
 			continue
 		}
@@ -389,6 +396,9 @@ func syncLibrary(ctx context.Context, c *Client, st *store.Store, lib store.Libr
 				groupID = gid
 				if created {
 					events = append(events, GroupEvent{Lib: lib, GroupID: gid})
+					// groups 是进入 PR 循环前的快照：新建组要追加进去，
+					// 同轮后续同标题 PR（跨分支同修复）才能并进来，否则会各建一组。
+					groups = append(groups, store.FixGroup{ID: gid, Title: pr.Title, Source: "pr"})
 				}
 			}
 		}

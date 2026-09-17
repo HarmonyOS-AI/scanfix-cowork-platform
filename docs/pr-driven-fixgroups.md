@@ -173,3 +173,4 @@ CREATE UNIQUE INDEX uq_fix_groups_pr ON fix_groups(library_id, pr_url)
 - 迁移教训：新增「列 + 引用该列的索引」时，索引只能放迁移里建（老库启动时 schema.sql 先于迁移执行，列不存在会炸）；schema.sql 只建表列。
 - M3 实测（2026-09-09）：修复组详情 `editable` 原来要求组内有 commit——PR 组没有，会连确认按钮都不显示，已放行（`source='pr'` 即可确认/预审）；PR 组的「覆盖批次」列改显 `pr_base_branch`、commit 列显 `pr_commit_count`。
 - M2 实测（2026-09-09）：GitCode files API 的 `patch` 字段**两种形态**（直接字符串 / `{"diff": "..."}` 对象，二进制文件 diff 为提示文案），解析用 `json.RawMessage` + 双形态提取（`PRFile.PatchText()`）；预审接口（单组重试/批量重试）已兼容无 commit 的 PR 组（`source='pr'` 放行、`batchID` 传空）。
+- M1 补录（2026-09-15）：滚动窗口 `pr_since_days` 只挡「新入库」的历史 PR；**已入库 PR 不受窗口冻结**（否则创建早、近期才合入/关闭的 PR 状态永不更新、永不建组——生产曾冻住 24 条）。同轮同步新建组即时加入标题匹配快照，跨分支同标题 PR 同轮并成 1 组。`MergeGroupInto` 先软删 source 再刷 target 代表 pr_url（否则撞 `(library_id, pr_url)` 部分唯一索引）。

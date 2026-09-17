@@ -1081,7 +1081,9 @@ function filteredDemos() {
 // DEMO_COLUMNS 白盒 Demo 列定义
 const DEMO_COLUMNS = [
   { key: 'case_key', label: '用例', sortable: true, sortVal: (c) => c.case_key, cls: 'mono', render: (c) => `<span class="link mono" onclick="go('#/case/demo/${c.id}')">${esc(c.case_key)}</span>${c.title ? `<div style="font-size:12px;color:var(--sub)">${esc(c.title)}</div>` : ''}` },
-  { key: 'finding_key', label: '关联问题', cls: 'mono', render: (c) => esc(c.finding_key || '—') },
+  { key: 'finding_key', label: '关联问题', cls: 'mono', render: (c) => c.finding_id
+    ? `<span class="link mono" onclick="go('#/issue/${c.finding_id}')">${esc(c.finding_key)}</span>`
+    : esc(c.finding_key || '—') },
   { key: 'compile', label: '编译', sortable: true, sortVal: (c) => c.compile_status || '', render: (c) => compileTag(c.compile_status) },
   { key: 'hap', label: 'HAP', cls: 'mono', title: (c) => c.hap_path || '', render: (c) => esc(c.hap_path || '—') },
   { key: 'dev', label: '开发结果', render: (c) => ccCaseCell(c, 'dev', 'demo') + confirmSub(c.dev_by, c.dev_at) },
@@ -1353,6 +1355,161 @@ function rawToHTML(raw) {
     return `<pre class="raw">${esc(raw)}</pre>`;
   }
 }
+// 折叠的原始 JSON 备查块（结构化渲染之后附在末尾）
+function rawDetailsHTML(raw) {
+  if (!raw || raw === '{}') return '';
+  return `<details style="margin-top:4px"><summary style="cursor:pointer;color:var(--sub);font-size:13px">原始 JSON</summary>
+    <div class="card"><div class="card-b">${rawToHTML(raw)}</div></div></details>`;
+}
+// Finding raw 结构化渲染：对齐 VOD-SCAN 白盒结果页的分区（中文标题 + 结构列表）。
+// 识别不出 Finding v2 结构（兜底清单式产物）时回退原文平铺。
+function findingSectionsHTML(raw) {
+  let o = null;
+  try { o = JSON.parse(raw || ''); } catch {}
+  if (!o || typeof o !== 'object' || Array.isArray(o)) return rawToHTML(raw);
+  const has = (v) => v != null && v !== '' && !(Array.isArray(v) && v.length === 0);
+  const known = ['_review', 'description', 'feature', 'affected_api', 'affected_scope', 'user_scenario', 'user_symptom',
+    'expected_behavior', 'actual_behavior', 'root_cause', 'call_chain', 'fix_plan', 'evidence',
+    'external_validation', 'verification', 'static_boundary', 'open_questions'];
+  if (!known.some((k) => has(o[k]))) return rawToHTML(raw);
+  const p = (v) => `<p style="margin:0 0 6px;white-space:pre-wrap">${esc(String(v))}</p>`;
+  const kv = (k, v) => `<div class="k">${k}</div><div>${v}</div>`;
+  const locOf = (x) => (x && (x.file || x.symbol))
+    ? `<div class="mono">${esc(x.file || '')}${x.line ? ':' + x.line : ''}${x.symbol ? ' · ' + esc(String(x.symbol)) : ''}</div>` : '';
+  const strOf = (s) => esc(typeof s === 'object' && s !== null ? JSON.stringify(s) : String(s));
+  const secs = [];
+  const sec = (title, body) => { if (body) secs.push(`<div class="card"><div class="card-h"><b>${title}</b></div><div class="card-b">${body}</div></div>`); };
+  // 1 独立复核路径（AI 复核结论 + 闭合触发路线）
+  const rv = o._review;
+  if (rv && typeof rv === 'object') {
+    let h = '';
+    let meta = '';
+    if (has(rv.evidence_level)) meta += kv('证据等级', esc(String(rv.evidence_level)));
+    if (rv.trigger_path_count != null) meta += kv('闭合触发路线', esc(String(rv.trigger_path_count)) + ' 条');
+    if (meta) h += `<div class="kv">${meta}</div>`;
+    if (has(rv.decision_reason)) h += p(rv.decision_reason);
+    if (Array.isArray(rv.trigger_paths)) {
+      h += rv.trigger_paths.map((tp) => `<div style="margin-top:8px;padding:8px 12px;border-left:3px solid var(--pri);background:#fafbfc;border-radius:0 6px 6px 0">
+        <div><b>${esc(tp.path_id || '')}</b> ${tp.status === 'established' ? tag('t-ok', '已闭合') : esc(tp.status || '')}</div>
+        ${has(tp.summary) ? `<div style="margin:4px 0">${esc(tp.summary)}</div>` : ''}
+        ${Array.isArray(tp.route) && tp.route.length ? `<ol style="margin:4px 0 4px 18px">${tp.route.map((s) => `<li>${strOf(s)}</li>`).join('')}</ol>` : ''}
+        ${has(tp.result) ? `<div><b>结果：</b>${esc(tp.result)}</div>` : ''}
+      </div>`).join('');
+    }
+    sec('独立复核路径', h);
+  }
+  // 2 问题描述
+  if (has(o.description)) sec('问题描述', p(o.description));
+  // 3 功能、API 与影响范围
+  if (has(o.feature) || has(o.affected_api) || has(o.affected_scope)) {
+    const ft = o.feature || {}, ap = o.affected_api || {};
+    let rows = '';
+    if (has(ft.module_name)) rows += kv('模块', esc(ft.module_name) + (ft.module_id ? ` <span class="mono">${esc(ft.module_id)}</span>` : ''));
+    if (has(ft.feature_name)) rows += kv('功能点', esc(ft.feature_name));
+    if (has(ap.name)) rows += kv('受影响 API', `<span class="mono">${esc(ap.name)}</span>` + (ap.kind ? ` ${tag('t-gray', ap.kind)}` : ''));
+    if (has(ap.signature)) rows += kv('API 签名', `<span class="mono">${esc(ap.signature)}</span>`);
+    if (Array.isArray(o.affected_scope) && o.affected_scope.length) rows += kv('影响范围', esc(o.affected_scope.join('、')));
+    sec('功能、API 与影响范围', `<div class="kv">${rows}</div>`);
+  }
+  // 4 用户场景
+  if (has(o.user_scenario)) sec('用户场景', p(o.user_scenario));
+  // 5 预期与实际（含用户现象）
+  if (has(o.user_symptom) || has(o.expected_behavior) || has(o.actual_behavior)) {
+    let rows = '';
+    if (has(o.user_symptom)) rows += kv('用户现象', p(o.user_symptom));
+    if (has(o.expected_behavior)) rows += kv('预期', p(o.expected_behavior));
+    if (has(o.actual_behavior)) rows += kv('实际', p(o.actual_behavior));
+    sec('预期与实际', `<div class="kv">${rows}</div>`);
+  }
+  // 6 根因
+  if (has(o.root_cause)) sec('根因', p(o.root_cause));
+  // 7 调用链（按 order 排序，[角色] symbol · file:line + 说明）
+  if (Array.isArray(o.call_chain) && o.call_chain.length) {
+    const items = [...o.call_chain].sort((a, b) => (a.order || 0) - (b.order || 0));
+    sec('调用链', `<ol style="margin:0 0 0 18px">${items.map((s) => `<li style="margin-bottom:8px">
+      <div>${s.role ? tag('t-gray', s.role) + ' ' : ''}<b>${esc(s.symbol || '')}</b></div>
+      ${locOf(s)}
+      ${has(s.description) ? `<div>${esc(s.description)}</div>` : ''}
+    </li>`).join('')}</ol>`);
+  }
+  // 8 修复方案（主修复 + 补充修复 + 为何有效/副作用）
+  const fp = o.fix_plan;
+  if (fp && typeof fp === 'object') {
+    const fixOne = (f) => `<div style="margin-bottom:10px">
+      <div>${esc(f.change || '')}</div>
+      ${locOf(f)}
+      ${has(f.reason) ? `<div><b>理由：</b>${esc(f.reason)}</div>` : ''}
+      ${has(f.scope_or_limitation) ? `<div><b>限制：</b>${esc(f.scope_or_limitation)}</div>` : ''}
+    </div>`;
+    let h = '';
+    if (fp.primary_fix && has(fp.primary_fix.change)) h += '<div style="margin-bottom:4px"><b>主修复</b></div>' + fixOne(fp.primary_fix);
+    if (Array.isArray(fp.additional_fixes) && fp.additional_fixes.length)
+      h += '<div style="margin:6px 0 4px"><b>补充修复</b></div>' + fp.additional_fixes.map(fixOne).join('');
+    if (has(fp.why_it_works)) h += `<div><b>为何有效：</b>${esc(fp.why_it_works)}</div>`;
+    if (has(fp.side_effects_or_limitations)) h += `<div style="margin-top:4px"><b>副作用/限制：</b>${esc(fp.side_effects_or_limitations)}</div>`;
+    sec('修复方案', h);
+  }
+  // 9 源码证据（facts + 推理）
+  const ev = o.evidence;
+  if (ev && typeof ev === 'object' && ((Array.isArray(ev.facts) && ev.facts.length) || has(ev.reasoning))) {
+    let h = (ev.facts || []).map((f) => `<div style="margin-bottom:8px">
+      <div>${f.role ? tag('t-gray', f.role) + ' ' : ''}<span class="mono">${esc(f.statement || '')}</span></div>
+      ${locOf(f)}
+      ${has(f.reasoning) ? `<div>${esc(f.reasoning)}</div>` : ''}
+    </div>`).join('');
+    if (has(ev.reasoning)) h += `<div><b>推理：</b>${esc(ev.reasoning)}</div>`;
+    sec('源码证据', h);
+  }
+  // 10 功能异常外部验证条件
+  if (has(o.external_validation)) {
+    sec('功能异常外部验证条件', typeof o.external_validation === 'object'
+      ? `<div class="kv">${Object.entries(o.external_validation).map(([k, v]) => kv(k, strOf(v))).join('')}</div>`
+      : p(o.external_validation));
+  }
+  // 11 修复验证（是否需真机 + 步骤 + 断言）
+  const vf = o.verification;
+  if (vf && typeof vf === 'object') {
+    let h = '';
+    if (vf.runtime_required != null) h += `<div class="kv">${kv('验证方式', vf.runtime_required ? '需真机运行验证' : '静态验证即可')}</div>`;
+    if (Array.isArray(vf.steps) && vf.steps.length) h += `<div style="margin:6px 0 2px"><b>步骤</b></div><ol style="margin:0 0 6px 18px">${vf.steps.map((s) => `<li>${strOf(s)}</li>`).join('')}</ol>`;
+    if (Array.isArray(vf.expected_assertions) && vf.expected_assertions.length) h += `<div style="margin:6px 0 2px"><b>预期断言</b></div><ul style="margin:0 0 0 18px">${vf.expected_assertions.map((s) => `<li>${strOf(s)}</li>`).join('')}</ul>`;
+    sec('修复验证', h);
+  }
+  // 12 静态结论边界
+  if (has(o.static_boundary)) sec('静态结论边界', p(o.static_boundary));
+  // 13 待确认问题
+  if (Array.isArray(o.open_questions) && o.open_questions.length)
+    sec('待确认问题', `<ul style="margin:0 0 0 18px">${o.open_questions.map((s) => `<li>${strOf(s)}</li>`).join('')}</ul>`);
+  if (!secs.length) return rawToHTML(raw);
+  return secs.join('') + rawDetailsHTML(raw);
+}
+// 白盒 Demo raw 结构化渲染：前置条件/操作步骤/预期结果/正常预期/复现观察（对齐 VOD-SCAN 复现用例卡）。
+function demoBodyHTML(c) {
+  let o = null;
+  try { o = JSON.parse(c.raw || ''); } catch {}
+  const rawFallback = (c.raw && c.raw !== '{}')
+    ? `<div class="card"><div class="card-h"><b>原始数据</b></div><div class="card-b">${rawToHTML(c.raw)}</div></div>` : '';
+  if (!o || typeof o !== 'object' || Array.isArray(o)) return rawFallback;
+  const has = (v) => v != null && v !== '' && !(Array.isArray(v) && v.length === 0);
+  if (!['preconditions', 'testSteps', 'expectedResult', 'normalExpected', 'reproObservation'].some((k) => has(o[k]))) return rawFallback;
+  const kv = (k, v) => `<div class="k">${k}</div><div>${v}</div>`;
+  const text = (v) => Array.isArray(v)
+    ? `<ul style="margin:0 0 0 18px">${v.map((s) => `<li>${esc(String(s))}</li>`).join('')}</ul>`
+    : `<div style="white-space:pre-wrap">${esc(String(v))}</div>`;
+  let rows = '';
+  if (has(o.moduleName)) rows += kv('模块', esc(o.moduleName) + (o.moduleCode ? ` <span class="mono">${esc(o.moduleCode)}</span>` : ''));
+  if (has(o.preconditions)) rows += kv('前置条件', text(o.preconditions));
+  if (Array.isArray(o.testSteps) && o.testSteps.length) {
+    rows += kv('操作步骤', `<table><tr><th>#</th><th>操作</th><th>检查点</th></tr>` +
+      o.testSteps.map((s, i) => `<tr><td>${i + 1}</td><td>${esc(s.action || '')}</td><td>${esc(s.checkpoint || '')}</td></tr>`).join('') + `</table>`);
+  }
+  if (has(o.expectedResult)) rows += kv('预期结果', text(o.expectedResult));
+  if (has(o.normalExpected)) rows += kv('正常预期', text(o.normalExpected));
+  if (has(o.reproObservation)) rows += kv('复现观察', text(o.reproObservation));
+  if (has(o.postconditions)) rows += kv('后置条件', text(o.postconditions));
+  return `<div class="card"><div class="card-h"><b>复现用例内容（VOD-SCAN bug_demo）</b></div><div class="card-b"><div class="kv" style="grid-template-columns:110px 1fr">${rows}</div></div></div>`
+    + rawDetailsHTML(c.raw);
+}
 function issueAnalysisHTML(x) {
   return `
     <div style="display:grid;grid-template-columns:2fr 1fr;gap:16px;align-items:start">
@@ -1364,7 +1521,7 @@ function issueAnalysisHTML(x) {
             <div class="k">位置</div><div class="mono">${esc(x.file || '—')}${x.line ? ':' + x.line : ''}${x.symbol ? ' · ' + esc(x.symbol) : ''}</div>
           </div>
         </div></div>
-        <div class="card"><div class="card-h"><b>原始数据（raw）</b></div><div class="card-b">${rawToHTML(x.raw)}</div></div>
+        ${findingSectionsHTML(x.raw)}
       </div>
       <div style="position:sticky;top:16px">${issueConfirmPanel(x)}</div>
     </div>`;
@@ -1518,11 +1675,13 @@ async function pageCase(typ, id) {
       main = `
         <div class="card"><div class="card-h"><b>Demo 信息</b></div><div class="card-b">
         <div class="kv">
-          <div class="k">关联问题</div><div class="mono">${esc(c.finding_key || '—')}</div>
+          <div class="k">关联问题</div><div>${c.finding_id
+            ? `<span class="link mono" onclick="go('#/issue/${c.finding_id}')">${esc(c.finding_key)}</span>`
+            : `<span class="mono">${esc(c.finding_key || '—')}</span>`}</div>
           <div class="k">编译状态</div><div>${compileTag(c.compile_status)}</div>
           <div class="k">HAP 产物</div><div class="mono">${esc(c.hap_path || '—')}</div>
         </div></div></div>
-        ${c.raw && c.raw !== '{}' ? `<div class="card"><div class="card-h"><b>原始数据</b></div><div class="card-b">${rawToHTML(c.raw)}</div></div>` : ''}`;
+        ${demoBodyHTML(c)}`;
     } else {
       main = `<div class="card"><div class="card-h"><b>灰盒用例原文</b></div><div class="card-b">${rawToHTML(c.raw)}</div></div>`;
     }

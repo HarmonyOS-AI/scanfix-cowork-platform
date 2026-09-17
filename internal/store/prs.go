@@ -92,6 +92,26 @@ func (s *Store) ListPRs(ctx context.Context, libraryID string) ([]UpstreamPR, er
 	return out, rows.Err()
 }
 
+// ListPRURLs 该库未删除 PR 的 pr_url 集合（同步器判断「是否已入库」用：
+// 已入库的 PR 必须持续跟踪状态/建组，不受滚动窗口冻结）。
+func (s *Store) ListPRURLs(ctx context.Context, libraryID string) (map[string]bool, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT pr_url FROM upstream_prs WHERE library_id=? AND deleted_at IS NULL`, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var u string
+		if err := rows.Scan(&u); err != nil {
+			return nil, err
+		}
+		out[u] = true
+	}
+	return out, rows.Err()
+}
+
 // GetPR 单条。
 func (s *Store) GetPR(ctx context.Context, id string) (*UpstreamPR, error) {
 	row := s.DB.QueryRowContext(ctx, `
