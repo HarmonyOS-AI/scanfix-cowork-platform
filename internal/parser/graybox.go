@@ -11,20 +11,25 @@ import (
 	"scanfix/internal/store"
 )
 
+// grayboxCase graybox-cases.json 单条用例（ClassName 不入产物，入库快照前从父类回填）。
+type grayboxCase struct {
+	CaseID         string `json:"case_id"`
+	Title          string `json:"title"`
+	PublicAPI      string `json:"public_api"`
+	RiskCategory   string `json:"risk_category"`
+	Trigger        string `json:"trigger"`
+	ExpectedResult string `json:"expected_result"`
+	FailureResult  string `json:"failure_result"`
+	PagePath       string `json:"page_path"`
+	ClassName      string `json:"class_name,omitempty"`
+}
+
 // grayboxCasesJSON graybox-cases.json 结构（实测 flutter/sdk 库：kind=graybox-case-summary）。
 type grayboxCasesJSON struct {
 	Classes []struct {
-		ClassID   string `json:"class_id"`
-		ClassName string `json:"class_name"`
-		Cases     []struct {
-			CaseID         string `json:"case_id"`
-			Title          string `json:"title"`
-			PublicAPI      string `json:"public_api"`
-			RiskCategory   string `json:"risk_category"`
-			Trigger        string `json:"trigger"`
-			ExpectedResult string `json:"expected_result"`
-			FailureResult  string `json:"failure_result"`
-		} `json:"cases"`
+		ClassID   string        `json:"class_id"`
+		ClassName string        `json:"class_name"`
+		Cases     []grayboxCase `json:"cases"`
 	} `json:"classes"`
 }
 
@@ -38,7 +43,7 @@ func ParseGraybox(r *reader) ([]store.GrayboxIngest, error) {
 	return parseGrayboxMD(r)
 }
 
-// parseGrayboxJSON 结构化产物：classes[]→cases[]，raw 存单条 JSON 快照（含 trigger/expected/failure 等全字段）。
+// parseGrayboxJSON 结构化产物：classes[]→cases[]，raw 存单条 JSON 快照（含 trigger/expected/failure/page_path/class_name 全字段）。
 func parseGrayboxJSON(raw []byte) ([]store.GrayboxIngest, error) {
 	var d grayboxCasesJSON
 	if err := json.Unmarshal(raw, &d); err != nil {
@@ -59,6 +64,7 @@ func parseGrayboxJSON(raw []byte) ([]store.GrayboxIngest, error) {
 					classCode = parts[1]
 				}
 			}
+			c.ClassName = cls.ClassName
 			snap, _ := json.Marshal(c)
 			out = append(out, store.GrayboxIngest{
 				CaseKey:   key,

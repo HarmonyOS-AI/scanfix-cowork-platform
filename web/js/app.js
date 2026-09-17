@@ -1216,6 +1216,7 @@ function filteredBbs() {
 const BB_COLUMNS = [
   { key: 'case_key', label: '用例', sortable: true, sortVal: (c) => c.case_key, cls: 'mono', render: (c) => `<span class="link mono" onclick="go('#/case/blackbox/${c.id}')">${esc(c.case_key)}</span>` },
   { key: 'title', label: '标题', sortable: true, sortVal: (c) => c.title, cls: 'desc-cell', title: (c) => c.title, render: (c) => `<div class="clamp2">${esc(c.title)}</div>` },
+  { key: 'module', label: '模块', sortable: true, sortVal: (c) => c.module_code || '', render: (c) => `<div style="font-size:12px">${esc(c.module_name || '—')}</div>${c.module_code ? `<div class="mono">${esc(c.module_code)}</div>` : ''}` },
   { key: 'level', label: '等级', sortable: true, sortVal: (c) => c.level || '', render: (c) => severityTag(c.level) },
   { key: 'compile', label: 'Demo 编译', render: (c) => compileTag(c.compile_status) },
   { key: 'dev', label: '开发结果', render: (c) => ccCaseCell(c, 'dev', 'blackbox') + confirmSub(c.dev_by, c.dev_at) },
@@ -1271,6 +1272,7 @@ function filteredGbs() {
 const GB_COLUMNS = [
   { key: 'case_key', label: '用例', sortable: true, sortVal: (c) => c.case_key, cls: 'mono', render: (c) => `<span class="link mono" onclick="go('#/case/graybox/${c.id}')">${esc(c.case_key)}</span>` },
   { key: 'title', label: '场景', sortable: true, sortVal: (c) => c.title, cls: 'desc-cell', title: (c) => c.title, render: (c) => `<div class="clamp2">${esc(c.title)}</div>` },
+  { key: 'class', label: '归属类', cls: 'mono', render: (c) => { let n = ''; try { n = JSON.parse(c.raw || '{}').class_name || ''; } catch {} return esc(n || c.class_code || '—'); } },
   { key: 'dev', label: '开发结果', render: (c) => ccCaseCell(c, 'dev', 'graybox') + confirmSub(c.dev_by, c.dev_at) },
   { key: 'test', label: '测试结果', render: (c) => ccCaseCell(c, 'test', 'graybox') + confirmSub(c.test_by, c.test_at) },
 ];
@@ -1567,7 +1569,10 @@ function findingSectionsHTML(raw) {
   if (!secs.length) return rawToHTML(raw);
   return secs.join('') + rawDetailsHTML(raw);
 }
-// 白盒 Demo raw 结构化渲染：前置条件/操作步骤/预期结果/正常预期/复现观察（对齐 VOD-SCAN 复现用例卡）。
+// 白盒 Demo raw 结构化渲染：前置条件/操作步骤/预期结果等（对齐 VOD-SCAN 复现用例卡）。
+// 兼容两种产物：① bug-demo-cases/items/*.json（affected_api/steps/expected_behavior/
+// known_actual_behavior/demo_readiness/wiring.demo_files）；② testCases.ts（testSteps/
+// expectedResult/normalExpected/reproObservation）。
 function demoBodyHTML(c) {
   let o = null;
   try { o = JSON.parse(c.raw || ''); } catch {}
@@ -1575,23 +1580,55 @@ function demoBodyHTML(c) {
     ? `<div class="card"><div class="card-h"><b>原始数据</b></div><div class="card-b">${rawToHTML(c.raw)}</div></div>` : '';
   if (!o || typeof o !== 'object' || Array.isArray(o)) return rawFallback;
   const has = (v) => v != null && v !== '' && !(Array.isArray(v) && v.length === 0);
-  if (!['preconditions', 'testSteps', 'expectedResult', 'normalExpected', 'reproObservation'].some((k) => has(o[k]))) return rawFallback;
+  const steps = Array.isArray(o.testSteps) ? o.testSteps : (Array.isArray(o.steps) ? o.steps : []);
+  const expected = o.expectedResult || o.expected_behavior;
+  const known = o.reproObservation || o.known_actual_behavior;
+  const readiness = o.demo_readiness && typeof o.demo_readiness === 'object' ? o.demo_readiness : null;
+  const wiring = o.wiring && typeof o.wiring === 'object' ? o.wiring : null;
+  if (!['preconditions', 'expectedResult', 'expected_behavior', 'normalExpected', 'reproObservation', 'known_actual_behavior', 'affected_api'].some((k) => has(o[k])) && !steps.length && !readiness) return rawFallback;
   const kv = (k, v) => `<div class="k">${k}</div><div>${v}</div>`;
   const text = (v) => Array.isArray(v)
     ? `<ul style="margin:0 0 0 18px">${v.map((s) => `<li>${esc(String(s))}</li>`).join('')}</ul>`
     : `<div style="white-space:pre-wrap">${esc(String(v))}</div>`;
+  const readyMap = { runtime_pending: '待设备验证', blocked: '接线受阻', ready: '已生成' };
   let rows = '';
+  if (readiness && (readiness.status || readiness.reason))
+    rows += kv('用例状态', (readiness.status ? tag(readiness.status === 'ready' ? 't-ok' : readiness.status === 'blocked' ? 't-bad' : 't-warn', readyMap[readiness.status] || readiness.status) : '') + (readiness.reason ? ` ${esc(readiness.reason)}` : ''));
   if (has(o.moduleName)) rows += kv('模块', esc(o.moduleName) + (o.moduleCode ? ` <span class="mono">${esc(o.moduleCode)}</span>` : ''));
+  if (has(o.affected_api)) rows += kv('公开 API', `<span class="mono">${esc(o.affected_api)}</span>`);
   if (has(o.preconditions)) rows += kv('前置条件', text(o.preconditions));
-  if (Array.isArray(o.testSteps) && o.testSteps.length) {
+  if (steps.length) {
     rows += kv('操作步骤', `<table><tr><th>#</th><th>操作</th><th>检查点</th></tr>` +
-      o.testSteps.map((s, i) => `<tr><td>${i + 1}</td><td>${esc(s.action || '')}</td><td>${esc(s.checkpoint || '')}</td></tr>`).join('') + `</table>`);
+      steps.map((s, i) => `<tr><td>${i + 1}</td><td>${esc(s.action || '')}</td><td>${esc(s.checkpoint || '')}</td></tr>`).join('') + `</table>`);
   }
-  if (has(o.expectedResult)) rows += kv('预期结果', text(o.expectedResult));
+  if (has(expected)) rows += kv('预期结果', text(expected));
   if (has(o.normalExpected)) rows += kv('正常预期', text(o.normalExpected));
-  if (has(o.reproObservation)) rows += kv('复现观察', text(o.reproObservation));
+  if (has(known)) rows += kv(has(o.reproObservation) ? '复现观察' : '扫描判断', text(known));
   if (has(o.postconditions)) rows += kv('后置条件', text(o.postconditions));
+  if (wiring && Array.isArray(wiring.demo_files) && wiring.demo_files.length)
+    rows += kv('Demo 文件', `<ul style="margin:0 0 0 18px">${wiring.demo_files.map((f) => `<li><span class="mono">${esc(String(f))}</span></li>`).join('')}</ul>`);
   return `<div class="card"><div class="card-h"><b>复现用例内容（VOD-SCAN bug_demo）</b></div><div class="card-b"><div class="kv" style="grid-template-columns:110px 1fr">${rows}</div></div></div>`
+    + rawDetailsHTML(c.raw);
+}
+// 灰盒用例 raw 结构化渲染（graybox-cases.json 快照：归属类/风险类别/公开API/触发步骤/预期/失败表现/用例页面）；
+// md 表格兜底产物（raw 是 markdown 行，非 JSON）回退原文。
+function grayboxBodyHTML(c) {
+  let o = null;
+  try { o = JSON.parse(c.raw || ''); } catch {}
+  const fallback = `<div class="card"><div class="card-h"><b>灰盒用例原文</b></div><div class="card-b">${rawToHTML(c.raw)}</div></div>`;
+  if (!o || typeof o !== 'object' || Array.isArray(o)) return fallback;
+  const has = (v) => v != null && v !== '';
+  const kv = (k, v) => `<div class="k">${k}</div><div>${v}</div>`;
+  let rows = '';
+  if (has(o.class_name) || c.class_code) rows += kv('归属类', esc(o.class_name || '') + (c.class_code ? ` <span class="mono">${esc(c.class_code)}</span>` : ''));
+  if (has(o.risk_category)) rows += kv('风险类别', esc(o.risk_category));
+  if (has(o.public_api)) rows += kv('公开 API', `<span class="mono">${esc(o.public_api)}</span>`);
+  if (has(o.trigger)) rows += kv('触发步骤', `<div style="white-space:pre-wrap">${esc(o.trigger)}</div>`);
+  if (has(o.expected_result)) rows += kv('预期结果', `<div style="white-space:pre-wrap">${esc(o.expected_result)}</div>`);
+  if (has(o.failure_result)) rows += kv('失败表现', `<div style="white-space:pre-wrap">${esc(o.failure_result)}</div>`);
+  if (has(o.page_path)) rows += kv('用例页面', `<span class="mono">${esc(o.page_path)}</span>`);
+  if (!rows) return fallback;
+  return `<div class="card"><div class="card-h"><b>灰盒用例（VOD-SCAN graybox-cases.json）</b></div><div class="card-b"><div class="kv" style="grid-template-columns:110px 1fr">${rows}</div></div></div>`
     + rawDetailsHTML(c.raw);
 }
 function issueAnalysisHTML(x) {
@@ -1748,12 +1785,25 @@ async function pageCase(typ, id) {
     if (typ === 'blackbox') {
       let steps = [];
       try { steps = JSON.parse(c.test_steps || '[]'); } catch {}
+      let ro = {};
+      try { ro = JSON.parse(c.raw || '{}'); } catch {}
+      const has = (v) => v != null && v !== '' && !(Array.isArray(v) && v.length === 0);
+      const arrText = (v) => Array.isArray(v) ? v.join('、') : String(v);
       main = `
-        <div class="card"><div class="card-h"><b>用例步骤（VOD-SCAN test-cases.json）</b></div><div class="card-b" style="padding:0">
+        <div class="card"><div class="card-h"><b>用例内容（VOD-SCAN test-cases.json）</b></div><div class="card-b">
+        <div class="kv" style="grid-template-columns:110px 1fr">
+          ${c.module_name ? `<div class="k">模块</div><div>${esc(c.module_name)} <span class="mono">${esc(c.module_code || '')}</span></div>` : ''}
+          ${has(ro.caseType) ? `<div class="k">用例类型</div><div>${esc(arrText(ro.caseType))}</div>` : ''}
+          ${has(ro.assertionStrength) ? `<div class="k">断言强度</div><div>${esc(arrText(ro.assertionStrength))}</div>` : ''}
+          ${has(ro.coveredApis) ? `<div class="k">覆盖 API</div><div class="mono">${esc(arrText(ro.coveredApis))}</div>` : ''}
+          ${has(ro.defectClasses) ? `<div class="k">缺陷类别</div><div>${esc(arrText(ro.defectClasses))}</div>` : ''}
+          ${has(ro.preconditions) ? `<div class="k">前置条件</div><div style="white-space:pre-wrap">${esc(arrText(ro.preconditions))}</div>` : ''}
+        </div>
         <table><tr><th>#</th><th>操作</th><th>检查点</th></tr>
           ${steps.map((s, i) => `<tr><td>${i + 1}</td><td>${esc(s.action || '')}</td><td>${esc(s.checkpoint || '')}</td></tr>`).join('') || emptyRow(3)}
         </table>
-        <div style="padding:12px 18px;font-size:13px"><b>预期结果：</b>${esc(c.expected_result || '—')}</div>
+        <div style="padding:12px 18px 4px;font-size:13px"><b>预期结果：</b>${esc(c.expected_result || '—')}</div>
+        ${has(ro.postconditions) ? `<div style="padding:0 18px 12px;font-size:13px"><b>后置条件：</b>${esc(arrText(ro.postconditions))}</div>` : ''}
         </div></div>`;
     } else if (typ === 'demo') {
       main = `
@@ -1767,7 +1817,7 @@ async function pageCase(typ, id) {
         </div></div></div>
         ${demoBodyHTML(c)}`;
     } else {
-      main = `<div class="card"><div class="card-h"><b>灰盒用例原文</b></div><div class="card-b">${rawToHTML(c.raw)}</div></div>`;
+      main = grayboxBodyHTML(c);
     }
     const failed = c.dev_result === '不通过' || c.test_result === '不通过';
     renderIntoS(_s, `
