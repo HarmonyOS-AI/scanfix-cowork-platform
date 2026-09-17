@@ -561,8 +561,10 @@ func (s *Store) SetGroupStatusFromPR(ctx context.Context, groupID, prStatus stri
 		_, err = s.DB.ExecContext(ctx, `
 			UPDATE fix_groups SET status='修复完成' WHERE id=? AND deleted_at IS NULL AND status<>'修复完成'`, groupID)
 	case "已关闭":
+		// spec D5：closed（未合入）→ 组回「修复中」。覆盖两种情形：
+		// 曾「修复完成」被回退；或组内 PR 全部关闭未合入（多为重发替代），不能停「待确认」。
 		_, err = s.DB.ExecContext(ctx, `
-			UPDATE fix_groups SET status='修复中' WHERE id=? AND deleted_at IS NULL AND status='修复完成'`, groupID)
+			UPDATE fix_groups SET status='修复中' WHERE id=? AND deleted_at IS NULL AND status IN ('待确认','修复完成')`, groupID)
 	}
 	return err
 }

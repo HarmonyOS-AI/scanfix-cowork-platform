@@ -203,6 +203,147 @@ func normProblemType(s string) string {
 	return ""
 }
 
+// ---------- 复核台账（review-ledger.json） ----------
+
+// ledgerDoc review-ledger.json 顶层结构（{count, items[]}）。
+type ledgerDoc struct {
+	Items []ledgerItem `json:"items"`
+}
+
+// ledgerItem 一条复核处置记录（字段与 VOD-SCAN review-ledger.json 同构）。
+type ledgerItem struct {
+	FindingRef      string          `json:"finding_ref"`
+	SourceScanner   string          `json:"source_scanner"`
+	OriginalID      string          `json:"original_id"`
+	OriginalTitle   string          `json:"original_title"`
+	OriginalSymptom string          `json:"original_symptom"`
+	Decision        string          `json:"decision"`         // retain/drop
+	DecisionStage   string          `json:"decision_stage"`   // external-input = 外部输入处置
+	Disposition     string          `json:"disposition"`      // covered/out_of_scope
+	ProblemType     string          `json:"problem_type"`
+	DecisionReason  json.RawMessage `json:"decision_reason"`  // 可能是字符串或 {status,reason} 对象
+	CallerImpact    json.RawMessage `json:"caller_impact"`
+	TriggerPaths    json.RawMessage `json:"trigger_paths"`
+	Dedup           json.RawMessage `json:"dedup"`
+}
+
+// ledgerText 取文本字段：字符串直取，对象按 status/conclusion/reason/detail 拼，数组顿号连接
+//（对齐 VOD-SCAN _gate_text 的容错口径）。
+func ledgerText(raw json.RawMessage) string {
+	if len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return strings.TrimSpace(s)
+	}
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) == nil {
+		for _, k := range []string{"status", "state"} {
+			if v := ledgerText(m[k]); v != "" {
+				for _, dk := range []string{"reason", "conclusion", "detail"} {
+					if d := ledgerText(m[dk]); d != "" {
+						return v + " · " + d
+					}
+				}
+				return v
+			}
+		}
+		for _, dk := range []string{"reason", "conclusion", "detail"} {
+			if d := ledgerText(m[dk]); d != "" {
+				return d
+			}
+		}
+		return string(raw)
+	}
+	var arr []json.RawMessage
+	if json.Unmarshal(raw, &arr) == nil {
+		parts := make([]string, 0, len(arr))
+		for _, it := range arr {
+			if t := ledgerText(it); t != "" {
+				parts = append(parts, t)
+			}
+		}
+		return strings.Join(parts, "、")
+	}
+	return ""
+}
+
+// ledgerDedupText 去重关系文本：duplicate → target · reason（对齐 VOD-SCAN _dedup_text）。
+func ledgerDedupText(raw json.RawMessage) string {
+	if len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) != nil {
+		return ledgerText(raw)
+	}
+	action := ledgerText(m["action"])
+	target := ledgerText(m["duplicate_of"])
+	reason := ledgerText(m["reason"])
+	head := action
+	if action == "duplicate" && target != "" {
+		head = "duplicate → " + target
+	}
+	if reason != "" {
+		if head != "" {
+			return head + " · " + reason
+		}
+		return reason
+	}
+	return head
+}
+
+// ParseReviewLedger 解析复核台账（review/current/manifest.json → runs/<id>/stages/review-ledger.json）。
+// 无 review 产物或台账缺失返回空切片（老批次没有台账属正常）。
+func ParseReviewLedger(r *reader) ([]store.LedgerIngest, error) {
+	raw, ok, err := r.show(".ohos-scan/review/current/manifest.json")
+	if err != nil || !ok {
+		return nil, err
+	}
+	var mf reviewManifest
+	if err := json.Unmarshal(raw, &mf); err != nil || mf.ReviewRunID == "" {
+		return nil, nil
+	}
+	lgRaw, ok, err := r.show(".ohos-scan/review/runs/" + mf.ReviewRunID + "/stages/review-ledger.json")
+	if err != nil || !ok {
+		return nil, err
+	}
+	var doc ledgerDoc
+	if err := json.Unmarshal(lgRaw, &doc); err != nil {
+		slog.Warn("复核台账解析失败，跳过", "err", err.Error())
+		return nil, nil
+	}
+	out := make([]store.LedgerIngest, 0, len(doc.Items))
+	for _, it := range doc.Items {
+		if it.FindingRef == "" {
+			continue
+		}
+		row := store.LedgerIngest{
+			FindingRef:      it.FindingRef,
+			SourceScanner:   it.SourceScanner,
+			OriginalID:      it.OriginalID,
+			OriginalTitle:   it.OriginalTitle,
+			OriginalSymptom: it.OriginalSymptom,
+			Decision:        it.Decision,
+			ProblemType:     it.ProblemType,
+			DecisionReason:  ledgerText(it.DecisionReason),
+			DedupText:       ledgerDedupText(it.Dedup),
+		}
+		if it.DecisionStage == "external-input" {
+			row.Disposition = it.Disposition
+		}
+		if len(it.CallerImpact) > 0 && string(it.CallerImpact) != "null" {
+			row.CallerImpact = string(it.CallerImpact)
+		}
+		if len(it.TriggerPaths) > 0 && string(it.TriggerPaths) != "null" {
+			row.TriggerPaths = string(it.TriggerPaths)
+		}
+		out = append(out, row)
+	}
+	return out, nil
+}
+
 func mustJSON(v any) string {
 	b, err := json.Marshal(v)
 	if err != nil {

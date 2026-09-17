@@ -19,6 +19,16 @@ func (s *Server) listCases(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, out)
 }
 
+// listReviewLedger 复核台账：GET /api/batches/{id}/review-ledger
+func (s *Server) listReviewLedger(w http.ResponseWriter, r *http.Request) {
+	out, err := s.st.ListReviewLedger(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, out)
+}
+
 // getCase 用例详情：GET /api/cases/{type}/{id}
 func (s *Server) getCase(w http.ResponseWriter, r *http.Request) {
 	c, err := s.st.GetCase(r.Context(), r.PathValue("type"), r.PathValue("id"))

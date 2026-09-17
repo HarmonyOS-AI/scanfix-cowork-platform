@@ -77,6 +77,16 @@ func ParseBatch(ctx context.Context, st *store.Store, gm *gitfetch.Manager, m *g
 		}
 	}
 
+	// 1b. 复核台账（review-ledger.json，老批次无台账属正常）
+	ledger, err := ParseReviewLedger(r)
+	if err != nil {
+		fail("review-ledger", err)
+	} else if len(ledger) > 0 {
+		if _, err := st.UpsertReviewLedger(ctx, b.ID, ledger); err != nil {
+			fail("review-ledger 入库", err)
+		}
+	}
+
 	// 2. 白盒 Bug Demo（依赖白盒问题做 finding 关联）
 	demos, err := ParseBugDemo(r)
 	if err != nil {

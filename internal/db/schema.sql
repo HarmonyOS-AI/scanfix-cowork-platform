@@ -125,6 +125,28 @@ CREATE TABLE IF NOT EXISTS whitebox_demos (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_wb_demos ON whitebox_demos(batch_id, case_key) WHERE deleted_at IS NULL;
 
+-- 白盒复核台账（review-ledger.json：每条原始 Finding 的复核处置决策，纯产物无人工列）
+CREATE TABLE IF NOT EXISTS whitebox_review_ledger (
+  id              TEXT PRIMARY KEY,
+  batch_id        TEXT NOT NULL REFERENCES scan_batches(id),
+  finding_ref     TEXT NOT NULL,           -- 原始 Finding 引用，如 crash:C03-DEDUP-001
+  source_scanner  TEXT,                    -- crash/malfunction/history-patterns/library-check
+  original_id     TEXT,                    -- 原始 Finding id
+  original_title  TEXT,
+  original_symptom TEXT,
+  decision        TEXT,                    -- retain/drop
+  disposition     TEXT,                    -- 外部输入处置：covered/out_of_scope（decision_stage=external-input 时）
+  problem_type    TEXT,
+  decision_reason TEXT,
+  caller_impact   TEXT,                    -- JSON {status,caller,symptom}
+  trigger_paths   TEXT,                    -- JSON [{path_id,status,summary,route[],result}]
+  dedup_text      TEXT,                    -- 直接去重：duplicate → target · reason
+  created_at      INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  updated_at      INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  deleted_at      INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_wb_ledger ON whitebox_review_ledger(batch_id, finding_ref) WHERE deleted_at IS NULL;
+
 -- 黑盒用例（F-01-01）
 CREATE TABLE IF NOT EXISTS blackbox_cases (
   id                  TEXT PRIMARY KEY,
@@ -333,6 +355,9 @@ CREATE TRIGGER IF NOT EXISTS trg_wb_findings_updated AFTER UPDATE ON whitebox_fi
 CREATE TRIGGER IF NOT EXISTS trg_wb_demos_updated AFTER UPDATE ON whitebox_demos
   FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
   BEGIN UPDATE whitebox_demos SET updated_at = strftime('%s','now') WHERE id = NEW.id; END;
+CREATE TRIGGER IF NOT EXISTS trg_wb_ledger_updated AFTER UPDATE ON whitebox_review_ledger
+  FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
+  BEGIN UPDATE whitebox_review_ledger SET updated_at = strftime('%s','now') WHERE id = NEW.id; END;
 CREATE TRIGGER IF NOT EXISTS trg_bb_cases_updated AFTER UPDATE ON blackbox_cases
   FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
   BEGIN UPDATE blackbox_cases SET updated_at = strftime('%s','now') WHERE id = NEW.id; END;

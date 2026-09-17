@@ -24,9 +24,13 @@ func Open(dbPath, preMigrateBackupDir string) (*sql.DB, error) {
 			return nil, fmt.Errorf("创建数据目录失败: %w", err)
 		}
 	}
-	// modernc.org/sqlite 通过 _pragma 连接参数设置每条连接的 PRAGMA
+	// modernc.org/sqlite 通过 _pragma 连接参数设置每条连接的 PRAGMA。
+	// _txlock=immediate：显式事务一律 BEGIN IMMEDIATE——在 BEGIN 就抢写锁，
+	// busy_timeout 才会生效；否则「先读后写」的延迟事务升级时撞 SNAPSHOT 冲突，
+	// 直接报 SQLITE_BUSY 不重试（生产并发同步曾因此每 3 天约 1750 次批次入库失败）。
 	dsn := "file:" + dbPath + "?" + url.Values{
 		"_pragma": {"busy_timeout(30000)", "journal_mode(WAL)", "foreign_keys(1)"},
+		"_txlock": {"immediate"},
 	}.Encode()
 
 	d, err := sql.Open("sqlite", dsn)

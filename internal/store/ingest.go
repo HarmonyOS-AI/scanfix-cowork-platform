@@ -54,6 +54,103 @@ type GrayboxIngest struct {
 	Raw       string
 }
 
+// LedgerIngest 一条待入库复核台账（review-ledger.json 单条，纯产物无人工列）。
+type LedgerIngest struct {
+	FindingRef      string
+	SourceScanner   string
+	OriginalID      string
+	OriginalTitle   string
+	OriginalSymptom string
+	Decision        string // retain/drop
+	Disposition     string // 外部输入处置：covered/out_of_scope
+	ProblemType     string
+	DecisionReason  string
+	CallerImpact    string // JSON
+	TriggerPaths    string // JSON
+	DedupText       string
+}
+
+// LedgerEntry 复核台账行（API 输出）。
+type LedgerEntry struct {
+	ID              string `json:"id"`
+	FindingRef      string `json:"finding_ref"`
+	SourceScanner   string `json:"source_scanner"`
+	OriginalID      string `json:"original_id"`
+	OriginalTitle   string `json:"original_title"`
+	OriginalSymptom string `json:"original_symptom"`
+	Decision        string `json:"decision"`
+	Disposition     string `json:"disposition"`
+	ProblemType     string `json:"problem_type"`
+	DecisionReason  string `json:"decision_reason"`
+	CallerImpact    string `json:"caller_impact"` // JSON 串，前端解析
+	TriggerPaths    string `json:"trigger_paths"` // JSON 串，前端解析
+	DedupText       string `json:"dedup_text"`
+}
+
+// UpsertReviewLedger 按 (batch_id,finding_ref) 自然键 upsert 复核台账（单事务，全列覆盖——无人工列）。
+func (s *Store) UpsertReviewLedger(ctx context.Context, batchID string, items []LedgerIngest) (int, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	n := 0
+	for _, it := range items {
+		if it.FindingRef == "" {
+			continue
+		}
+		res, err := tx.ExecContext(ctx, `
+			UPDATE whitebox_review_ledger SET source_scanner=?,original_id=?,original_title=?,original_symptom=?,
+				decision=?,disposition=?,problem_type=?,decision_reason=?,caller_impact=?,trigger_paths=?,dedup_text=?
+			WHERE batch_id=? AND finding_ref=? AND deleted_at IS NULL`,
+			nz(it.SourceScanner), nz(it.OriginalID), nz(it.OriginalTitle), nz(it.OriginalSymptom),
+			nz(it.Decision), nz(it.Disposition), nz(it.ProblemType), nz(it.DecisionReason),
+			nz(it.CallerImpact), nz(it.TriggerPaths), nz(it.DedupText), batchID, it.FindingRef)
+		if err != nil {
+			return n, err
+		}
+		if affected, _ := res.RowsAffected(); affected > 0 {
+			n++
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO whitebox_review_ledger(id,batch_id,finding_ref,source_scanner,original_id,original_title,
+				original_symptom,decision,disposition,problem_type,decision_reason,caller_impact,trigger_paths,dedup_text)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			newID(), batchID, it.FindingRef, nz(it.SourceScanner), nz(it.OriginalID), nz(it.OriginalTitle),
+			nz(it.OriginalSymptom), nz(it.Decision), nz(it.Disposition), nz(it.ProblemType), nz(it.DecisionReason),
+			nz(it.CallerImpact), nz(it.TriggerPaths), nz(it.DedupText)); err != nil {
+			return n, err
+		}
+		n++
+	}
+	return n, tx.Commit()
+}
+
+// ListReviewLedger 批次的复核台账（按 finding_ref 排序）。
+func (s *Store) ListReviewLedger(ctx context.Context, batchID string) ([]LedgerEntry, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT id,finding_ref,COALESCE(source_scanner,''),COALESCE(original_id,''),COALESCE(original_title,''),
+			COALESCE(original_symptom,''),COALESCE(decision,''),COALESCE(disposition,''),COALESCE(problem_type,''),
+			COALESCE(decision_reason,''),COALESCE(caller_impact,''),COALESCE(trigger_paths,''),COALESCE(dedup_text,'')
+		FROM whitebox_review_ledger WHERE batch_id=? AND deleted_at IS NULL ORDER BY finding_ref`, batchID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []LedgerEntry{}
+	for rows.Next() {
+		var e LedgerEntry
+		if err := rows.Scan(&e.ID, &e.FindingRef, &e.SourceScanner, &e.OriginalID, &e.OriginalTitle,
+			&e.OriginalSymptom, &e.Decision, &e.Disposition, &e.ProblemType, &e.DecisionReason,
+			&e.CallerImpact, &e.TriggerPaths, &e.DedupText); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
 // TestSuiteCaseIngest 一条待入库验证测试集用例。
 type TestSuiteCaseIngest struct {
 	CaseKey string

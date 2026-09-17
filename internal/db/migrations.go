@@ -279,6 +279,43 @@ var migrations = []migration{
 			return err
 		},
 	},
+	{
+		// 白盒复核台账表（review-ledger.json 落库；schema.sql 同构，新库走 schema，老库走这里）。
+		ID: "0018_review_ledger",
+		Up: func(ctx context.Context, d *sql.DB) error {
+			stmts := []string{
+				`CREATE TABLE IF NOT EXISTS whitebox_review_ledger (
+				  id              TEXT PRIMARY KEY,
+				  batch_id        TEXT NOT NULL REFERENCES scan_batches(id),
+				  finding_ref     TEXT NOT NULL,
+				  source_scanner  TEXT,
+				  original_id     TEXT,
+				  original_title  TEXT,
+				  original_symptom TEXT,
+				  decision        TEXT,
+				  disposition     TEXT,
+				  problem_type    TEXT,
+				  decision_reason TEXT,
+				  caller_impact   TEXT,
+				  trigger_paths   TEXT,
+				  dedup_text      TEXT,
+				  created_at      INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+				  updated_at      INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+				  deleted_at      INTEGER
+				)`,
+				`CREATE UNIQUE INDEX IF NOT EXISTS uq_wb_ledger ON whitebox_review_ledger(batch_id, finding_ref) WHERE deleted_at IS NULL`,
+				`CREATE TRIGGER IF NOT EXISTS trg_wb_ledger_updated AFTER UPDATE ON whitebox_review_ledger
+				  FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
+				  BEGIN UPDATE whitebox_review_ledger SET updated_at = strftime('%s','now') WHERE id = NEW.id; END`,
+			}
+			for _, q := range stmts {
+				if _, err := d.ExecContext(ctx, q); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	},
 }
 
 // runMigrations 按 schema_migrations 台账幂等重放未应用的迁移；迁移前对当前库做 VACUUM INTO 快照。

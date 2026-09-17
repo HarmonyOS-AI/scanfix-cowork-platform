@@ -904,6 +904,7 @@ async function pageBatch(batchId) {
       api(`/api/batches/${batchId}/cases?tab=graybox`),
     ]);
     PG.lib = lib;
+    PG.batchId = batchId;
     PG.findings = findings; PG.findingsBatch = batchId;
     PG.demos = demos; PG.bbs = bbs; PG.gbs = gbs;
     PG.caseListBatch = batchId;
@@ -987,11 +988,17 @@ const WB_COLUMNS = [
 ];
 LISTCOLS.batch_wb = { label: '批次 · 白盒问题', columns: WB_COLUMNS };
 function wbTabHTML() {
+  const view = PG.wbView || 'list';
+  const toggle = `<div class="filter-bar" style="margin-bottom:8px">
+    <button class="btn btn-sm ${view === 'list' ? 'btn-pri' : ''}" onclick="PG.wbView='list';switchBatchTab('wb')">问题列表</button>
+    <button class="btn btn-sm ${view === 'ledger' ? 'btn-pri' : ''}" onclick="PG.wbView='ledger';switchBatchTab('wb')">复核台账</button>
+  </div>`;
+  if (view === 'ledger') return toggle + ledgerTabHTML();
   const f = PG.wbFilter;
   const statuses = [...new Set(PG.findings.map((x) => x.derived_status || '待确认'))];
   const ptypes = [...new Set(PG.findings.map((x) => x.problem_type).filter(Boolean))];
   const list = applyClientSort(filteredFindings(), WB_COLUMNS, f);
-  return `
+  return toggle + `
     <div class="filter-bar">
       ${fItem('综合状态', `<select style="width:auto" onchange="PG.wbFilter.status=this.value;switchBatchTab('wb')">${sel(f.status, statuses, '全部')}</select>`)}
       ${fItem('问题类型', `<select style="width:auto" onchange="PG.wbFilter.ptype=this.value;switchBatchTab('wb')">${sel(f.ptype, ptypes, '全部')}</select>`)}
@@ -1004,6 +1011,83 @@ function wbTabHTML() {
     <div class="card"><div class="card-b" style="padding:0">
     ${tableHTML('batch_wb', WB_COLUMNS, list, f)}
     </div></div>`;
+}
+
+// ---------- 批次页：复核台账视图（review-ledger.json 落库数据） ----------
+// 懒加载 + 按批次缓存
+async function loadLedger(batchId) {
+  try {
+    PG.ledger = await api(`/api/batches/${batchId}/review-ledger`);
+    PG.ledgerBatch = batchId;
+  } catch (err) { PG.ledger = []; PG.ledgerBatch = batchId; }
+  if (PG.batchId === batchId && PG.wbView === 'ledger') switchBatchTab('wb');
+}
+// 台账结论标签：外部输入处置 > retain/drop（drop 再分 调用方不可观察/不成立丢弃）
+function ledgerConclTag(r) {
+  if (r.disposition === 'covered') return tag('t-gray', '已被覆盖');
+  if (r.disposition === 'out_of_scope') return tag('t-gray', '不在修复范围');
+  if (r.decision === 'retain') return tag('t-ok', '已确认');
+  let ci = {};
+  try { ci = JSON.parse(r.caller_impact || '{}'); } catch {}
+  if (ci.status === 'weak') return tag('t-warn', '调用方不可观察');
+  return tag('t-bad', '不成立丢弃');
+}
+function ledgerTabHTML() {
+  if (PG.ledgerBatch !== PG.batchId) {
+    loadLedger(PG.batchId);
+    return '<div class="empty">复核台账加载中…</div>';
+  }
+  const rows = PG.ledger || [];
+  if (!rows.length) return '<div class="empty">本批次无复核台账（复核未产出 review-ledger.json，或老批次未重扫）</div>';
+  const cnt = { retain: 0, weak: 0, drop: 0, covered: 0, scope: 0, dup: 0 };
+  rows.forEach((r) => {
+    if (r.disposition === 'covered') cnt.covered++;
+    else if (r.disposition === 'out_of_scope') cnt.scope++;
+    else if (r.decision === 'retain') cnt.retain++;
+    else {
+      let ci = {};
+      try { ci = JSON.parse(r.caller_impact || '{}'); } catch {}
+      if (ci.status === 'weak') cnt.weak++; else cnt.drop++;
+    }
+    if ((r.dedup_text || '').startsWith('duplicate')) cnt.dup++;
+  });
+  const stat = (n, label) => `<span style="text-align:center"><b style="font-size:18px">${n}</b><div style="font-size:12px;color:var(--sub)">${label}</div></span>`;
+  const impactLabel = { clear_error: '调用方明确报错', potential_crash: '调用方潜在崩溃', weak: '调用方不可观察的数据偏差', not_applicable: '问题不成立' };
+  return `
+    <div class="card"><div class="card-b" style="display:flex;gap:28px;flex-wrap:wrap">
+      ${stat(rows.length, '复核总数')}${stat(cnt.retain, '已确认')}${stat(cnt.weak, '调用方不可观察')}${stat(cnt.drop, '不成立丢弃')}${stat(cnt.covered, '已被覆盖')}${stat(cnt.scope, '不在修复范围')}${stat(cnt.dup, '直接去重')}
+    </div></div>
+    ${rows.map((r, i) => {
+      let ci = {};
+      try { ci = JSON.parse(r.caller_impact || '{}'); } catch {}
+      let paths = [];
+      try { paths = JSON.parse(r.trigger_paths || '[]'); } catch {}
+      return `<details class="card" style="margin-bottom:8px">
+      <summary style="cursor:pointer;display:flex;gap:12px;align-items:center;padding:10px 14px;list-style:none">
+        <span class="mono">${String(i + 1).padStart(2, '0')}</span>
+        <span class="mono" style="white-space:nowrap">${esc(r.finding_ref)}</span>
+        <span style="flex:1;min-width:0"><b>${esc(r.original_title || '')}</b>
+          ${r.original_symptom ? `<div style="font-size:12px;color:var(--sub)" class="clamp2">${esc(r.original_symptom)}</div>` : ''}</span>
+        ${ledgerConclTag(r)}${r.problem_type ? problemTypeTag(r.problem_type) : ''}
+      </summary>
+      <div style="padding:0 14px 12px">
+        ${r.decision_reason ? `<div style="background:#fafbfc;border-radius:6px;padding:8px 12px;margin-bottom:8px"><b>复核结论：</b>${esc(r.decision_reason)}</div>` : ''}
+        ${ci.caller ? `<div class="kv" style="margin-bottom:8px">
+          <div class="k">调用方影响</div><div>${esc(impactLabel[ci.status] || ci.status || '')}</div>
+          <div class="k">调用方</div><div>${esc(ci.caller)}</div>
+          <div class="k">调用方现象</div><div>${esc(ci.symptom || '')}</div>
+        </div>` : ''}
+        ${paths.length ? `<div style="margin-bottom:4px"><b>触发路线（已闭合 ${paths.length} 条）</b></div>` + paths.map((p) => `
+          <div style="margin:6px 0;padding:8px 12px;border-left:3px solid var(--pri);background:#fafbfc;border-radius:0 6px 6px 0">
+            <div><b>${esc(p.path_id || '')}</b> ${p.status === 'established' ? tag('t-ok', '已闭合') : esc(p.status || '')}</div>
+            ${p.summary ? `<div style="margin:4px 0">${esc(p.summary)}</div>` : ''}
+            ${Array.isArray(p.route) && p.route.length ? `<ol style="margin:4px 0 4px 18px">${p.route.map((s) => `<li>${esc(String(s))}</li>`).join('')}</ol>` : ''}
+            ${p.result ? `<div><b>结果：</b>${esc(p.result)}</div>` : ''}
+          </div>`).join('') : ''}
+        ${r.dedup_text ? `<div style="margin-top:6px">${tag('t-gray', '直接去重')} <span class="mono">${esc(r.dedup_text)}</span></div>` : ''}
+      </div>
+    </details>`;
+    }).join('')}`;
 }
 // 双角色确认单元格：已确认=彩色 tag；未确认=虚线按钮；有权限可点击弹确认，无权限纯文本
 function ccFindCell(x, role) {
