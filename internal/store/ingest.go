@@ -6,6 +6,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"strings"
 )
 
@@ -68,6 +69,106 @@ type LedgerIngest struct {
 	CallerImpact    string // JSON
 	TriggerPaths    string // JSON
 	DedupText       string
+}
+
+// ReportIngest 一条待入库批次报告（md 原文）。
+type ReportIngest struct {
+	Kind    string
+	Title   string
+	Content string
+}
+
+// ReportMeta 报告清单项（API 输出，不含正文）。
+type ReportMeta struct {
+	Kind  string `json:"kind"`
+	Title string `json:"title"`
+	Size  int    `json:"size"`
+}
+
+// UpsertReports 按 (batch_id,kind) 自然键 upsert 批次报告（单事务；纯产物全列覆盖；
+// 本批缺失的报告种类软删——产物消失则页面不再展示）。
+func (s *Store) UpsertReports(ctx context.Context, batchID string, items []ReportIngest) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	seen := map[string]bool{}
+	for _, it := range items {
+		if it.Kind == "" {
+			continue
+		}
+		seen[it.Kind] = true
+		res, err := tx.ExecContext(ctx, `
+			UPDATE batch_reports SET title=?,content=? WHERE batch_id=? AND kind=? AND deleted_at IS NULL`,
+			it.Title, it.Content, batchID, it.Kind)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO batch_reports(id,batch_id,kind,title,content) VALUES(?,?,?,?,?)`,
+			newID(), batchID, it.Kind, it.Title, it.Content); err != nil {
+			return err
+		}
+	}
+	// 本批没有的报告种类软删（重扫后产物结构变化的收敛）
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE batch_reports SET deleted_at=strftime('%s','now')
+		WHERE batch_id=? AND deleted_at IS NULL AND kind NOT IN (SELECT value FROM json_each(?))`,
+		batchID, mustJSONKeys(seen)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// mustJSONKeys 集合转 JSON 数组（kind 白名单值，无注入风险）。
+func mustJSONKeys(m map[string]bool) string {
+	ks := make([]string, 0, len(m))
+	for k := range m {
+		ks = append(ks, k)
+	}
+	b, _ := json.Marshal(ks)
+	return string(b)
+}
+
+// ListReports 批次报告清单（不含正文）。
+func (s *Store) ListReports(ctx context.Context, batchID string) ([]ReportMeta, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT kind,title,length(content) FROM batch_reports
+		WHERE batch_id=? AND deleted_at IS NULL ORDER BY rowid`, batchID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ReportMeta{}
+	for rows.Next() {
+		var m ReportMeta
+		if err := rows.Scan(&m.Kind, &m.Title, &m.Size); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// GetReport 单份报告正文（不存在返回 nil, nil）。
+func (s *Store) GetReport(ctx context.Context, batchID, kind string) (*ReportMeta, string, error) {
+	var m ReportMeta
+	var content string
+	err := s.DB.QueryRowContext(ctx, `
+		SELECT kind,title,content FROM batch_reports WHERE batch_id=? AND kind=? AND deleted_at IS NULL`,
+		batchID, kind).Scan(&m.Kind, &m.Title, &content)
+	if err == sql.ErrNoRows {
+		return nil, "", nil
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	m.Size = len(content)
+	return &m, content, nil
 }
 
 // LedgerEntry 复核台账行（API 输出）。

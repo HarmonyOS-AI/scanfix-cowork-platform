@@ -149,8 +149,16 @@ func ParseBatch(ctx context.Context, st *store.Store, gm *gitfetch.Manager, m *g
 		}
 	}
 
+	// 6. 批次报告（.ohos-scan/ 下 md 报告原文落库）
+	reports, err := ParseReports(r)
+	if err != nil {
+		fail("reports", err)
+	} else if err := st.UpsertReports(ctx, b.ID, reports); err != nil {
+		fail("reports 入库", err)
+	}
+
 	slog.Info("产物解析完成", "batch", b.BranchName,
 		"whitebox", len(findings), "bugdemo", len(demos),
-		"blackbox", len(bbCases), "graybox", len(gbCases), "testsuite", ok)
+		"blackbox", len(bbCases), "graybox", len(gbCases), "testsuite", ok, "reports", len(reports))
 	return firstErr
 }

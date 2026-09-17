@@ -83,6 +83,8 @@ func (s *Server) Handler() http.Handler {
 	// 用例三表（demo/blackbox/graybox）
 	mux.HandleFunc("GET /api/batches/{id}/cases", s.auth(s.listCases, false))
 	mux.HandleFunc("GET /api/batches/{id}/review-ledger", s.auth(s.listReviewLedger, false))
+	mux.HandleFunc("GET /api/batches/{id}/reports", s.auth(s.listReports, false))
+	mux.HandleFunc("GET /api/batches/{id}/reports/{kind}", s.auth(s.getReport, false))
 	mux.HandleFunc("GET /api/cases/{type}/{id}", s.auth(s.getCase, false))
 	mux.HandleFunc("PUT /api/cases/{type}/{id}/dev-confirm", s.auth(s.caseConfirm("dev"), false))
 	mux.HandleFunc("PUT /api/cases/{type}/{id}/test-confirm", s.auth(s.caseConfirm("test"), false))

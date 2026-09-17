@@ -38,7 +38,7 @@ internal/store/           纯 SQL 数据访问（13 个文件）：nz/nzi NULL �
 internal/auth/            三角色会话：cookie + Bearer/X-API-Token；CanConfirmAsDev/CanConfirmAsTest 是确认接口的权限门。
 internal/api/             路由（Go 1.22+ method+path 语法）+ auth 中间件 + SPA 回退；handler 分散在 handlers.go 与 9 个专题 *_handlers.go（cases/issue/fixgroup/testsuite/pr/family/export/backup/sync）；docs.go 内嵌 openapi.yaml 提供 /api/docs 在线文档。
 internal/gitfetch/        私仓 mirror 管理（clone/update/purge、git show/ls-tree 读产物、凭证 redact）+ commit 识别（基线定位、三级判定（作者黑名单→作者白名单→前缀黑名单→纯产物目录）、--no-merges、unquoteGitPath）+ Syncer 调度器（定时/手动，ParseBatch 钩子已装配 parser.ParseBatch）+ syncAllBranches 全分支增量收集（`sync.all_branches` 默认 true：登记扫描分支之外的分支按「最早基线时间之后 + 不在扫描分支上」收集增量，`git log branch --since=T ^refs/heads/<扫描分支> --no-merges`，SHA 全库去重，按分支名含框架版本归属批次）。
-internal/parser/          五类产物解析器：whitebox（review 优先/crash+malfunction 兜底）、bugdemo（三格式：bug-demo-cases/index.json、testCases.ts+chunk、cases.ts CaseMeta）、blackbox（test-cases.json+demo-gen 编译状态）、graybox（仅报告表格行）、testsuite（fix_verify）；ParseBatch 编排，单类失败继续。
+internal/parser/          产物解析器：whitebox（review 优先/crash+malfunction 兜底）、bugdemo（三格式：bug-demo-cases/index.json、testCases.ts+chunk、cases.ts CaseMeta）、blackbox（test-cases.json+demo-gen 编译状态）、graybox（graybox-cases.json 优先/报告表格行兜底）、testsuite（fix_verify）、review-ledger（复核台账 review-ledger.json）、reports（四份 md 报告原文）；ParseBatch 编排，单类失败继续。
 internal/aggregate/       修复组聚合（同作者+时间窗+标题包含/编辑距离≥0.7 或文件 Jaccard≥0.5，增量归组）+ 问题族规则自动关联（file+symbol 一致+标题相似→挂族/建族，解析后自动执行）。
 internal/precheck/        pi agent AI 预审：新组→异步 job，全局串行+同库 debounce，多后端降级（opencode.backends：kimi-for-coding 主 / volceapi 备，fallback/roundrobin 可配；backends 空时退化为单后端 opencode 旧语义），容错解析 JSON links 落 fix_links source=ai，失败/登录过期降级 failed+admin 告警；暴露 RunPrompt/ParseJSONOutput 供 AI 归族复用。
 internal/prsync/          原库 PR 白名单自动拉取（sync.pr_auto_pull 开关）：作者白名单 pr_author_whitelist（GitCode login，命中时放开分支限制；空时退化为分支白名单：目标分支∈批次 base_branch 且源分支∈扫描/base 分支）+ 滚动窗口 pr_since_days（>0 时按「最近 N 天创建」口径，open 始终收）；pr_url 自然键 upsert 不覆盖人工字段；标题归一化自动关联修复组；closed→已关闭；同步末尾清理非白名单自动 PR。
@@ -60,7 +60,7 @@ docs/                     scanfix-design.md（设计依据）、scanfix-prototyp
 - 白盒（review 优先，crash/malfunction 兜底）：`.ohos-scan/review/current/manifest.json`（其 run_path 等是**扫描机绝对路径**，只用 `review_run_id` 拼相对路径 `review/runs/<id>/`）→ `stages/review-findings.json`（索引：id/finding_key/file/title/problem_type/evidence_level/finding_ref/source_scanner）→ `stages/findings/review-finding-*.json`（单条，与原始 Finding 同构 + `_review` 复核子对象）。单条关键字段：`defect_kind`（中文缺陷类别）、`checklist_category`、`primary_location{file,line,symbol,reason}`、`user_symptom/expected_behavior/actual_behavior`、根因链 = `root_cause` 字符串 + `call_chain[{order,role,file,line,symbol,description}]`（**无 failure_sink/observable_result 顶层字段**）、复现 = `verification{steps[],expected_assertions[],runtime_required}`、`fix_plan{primary_fix,...}`、**`evidence_level` 在 `_review` 子对象里不在顶层**。fallback `crash|malfunction/<run>/stages/findings/index.json`（清单式，单条在 file 指向文件，字段=review 单条去掉 _review）。**Finding id 不规整**（`C03-M05-P01-01` 两位与 `C03-M06-P01-001` 三位混用）；扫描不完整的库可能连 index.json 都没有。
 - 白盒 Demo：仓库根 `bug_demo/`（modal 连目录都没有）。**三种格式并存**：① mmkv 式 `data/testCases.ts`+`data/cases/chunk_*.ts`（TestCase 含 id/displayId/title/level(可空串)/moduleCode/testSteps/expectedResult/normalExpected/reproObservation）；② sound 式极简 `data/types.ts` CaseRow + **优先解析 `bug_demo/bug-demo-cases/index.json`**（JSON 索引 + items/*.json，20 字段最全）；③ masked-view 式单文件 `data/cases.ts` CaseMeta。datetimepicker/flash-list 等**只有工程无用例数据**。HAP 在 `bug_demo/` 或仓库根 `outputs/` 下找（优先文件名含 whitebox，如 `outputs/*whitebox*.hap`；名不统一 `entry-default-unsigned.hap` 或 `*-whitebox-demo-signed.hap`，部分 signed）；排除暂存目录 `.bug_demo.building-*`。用例 key = `BUG-DEMO-{problem_type}-{finding_id}`（三格式一致）。
 - 黑盒：`.ohos-scan/test-cases.json`（suite{id,name,app_package,app_card} → modules[]{moduleCode,moduleName,priority,test_cases[]} → 用例 `{id:"F-01-01",title,level,caseType,coveredApis[],coveredPaths[],coveredCompositions[],assertionStrength,defectClasses[],preconditions,test_steps[{action,checkpoint}],expected_result,postconditions}`）+ `.ohos-scan/demo-gen.json`（`compilationStatus/hapPath/statistics{modules,testCases,wiredCases(计数数字非列表),generatedFiles}/gates/moduleDefects`）。
-- 灰盒：`.ohos-scan/graybox-report.md`。**只有 5 库的报告有用例表格**（modal / orientation / doc-viewer / image-resizer / image-picker；表头 `| 用例 | 标题 | 归属公开成员 | 风险路径（源码依据） |` 4 列，行如 `| GB-C01-001 | … |`）；其余库报告无表格，用例明细散在 ohos_graybox 的 TS 里（格式各异）→ 解析策略：有表格按行提取，无表格留空，**不解析 ohos_graybox TS**（脆弱）。
+- 灰盒：`.ohos-scan/graybox-cases.json` **优先**（flutter/sdk 新库有，classes[]→cases[] 含 public_api/trigger/expected_result/failure_result/page_path/risk_category）；md 兜底：`.ohos-scan/graybox-report.md`。**只有 5 库的报告有用例表格**（modal / orientation / doc-viewer / image-resizer / image-picker；表头 `| 用例 | 标题 | 归属公开成员 | 风险路径（源码依据） |` 4 列，行如 `| GB-C01-001 | … |`）；其余库报告无表格，用例明细散在 ohos_graybox 的 TS 里（格式各异）→ 解析策略：有表格按行提取，无表格留空，**不解析 ohos_graybox TS**（脆弱）。
 - 验证测试集（开发提交）：仓库根 `fix_verify/test-cases.json`（VOD-SCAN 全库无此约定，纯 scanfix 侧约定，模板由平台提供）。
 - VOD-SCAN 的 chore 提交（排除规则，config `sync.exclude_prefixes`/`exclude_authors`）：实测前缀 `chore(vodscan):`/`chore: 提交扫描 HAP 产物`/`chore: add .ohos-scan`/`chore: upload HAP outputs`/`chore: prepare br_`/`feat: add bug_demo(whitebox)`；**作者是真人不能按人过滤**；localize 库历史混入 98 个 `vodscan@local` 工具开发提交（message 无规律）→ 靠 exclude_authors 排除。
 - 二期 Excel 契约：VOD-SCAN `src/vodscan_web/whitebox/export.py`，BLACKBOX 21 列、**WHITEBOX 实际 20 列**（注释自称 21 有误）。PR 自动拉取二期参考 `gitcode_pr_spy/`（导出/分析/功能点三脚本）。
@@ -84,13 +84,14 @@ docs/                     scanfix-design.md（设计依据）、scanfix-prototyp
 - 确认操作必须区分角色列：`CanConfirmAsDev()`（admin/dev）/`CanConfirmAsTest()`（admin/test）。
 - **安全**：config.json 是明文凭证（用户口令、API token、GitCode token）——`chmod 600`、不入 git、不打进二进制；凭证全在 config.json 不落地数据库。自动化走 `Authorization: Bearer <token>` 或 `X-API-Token`，UI 走 cookie 会话。
 
-## 域模型（13 张业务表）
+## 域模型（15 张业务表）
 
 ```
 libraries（库：private_repo_url=B + upstream_repo_url=A + dev_owner/test_owner）
  └─ scan_batches（批次 = 库×扫描分支，framework_version/batch_date 人工标注，baseline_sha=产物基线）
      ├─ whitebox_findings / whitebox_demos / blackbox_cases / graybox_cases（四类条目，各带 dev_*/test_* 双列）
      │   └─ 用例三表有 related_finding_id（关联既有问题）/derived_finding_id（转出 case_found 问题）
+     ├─ whitebox_review_ledger（复核台账：review-ledger.json，纯产物）+ batch_reports（四份 md 报告原文）
      ├─ test_suites → test_suite_cases（验证测试集，(batch_id,path) 唯一，重提交=更新）
      └─ fix_commits ──归属──> fix_groups（跨批次聚合；完成组关闭不再聚合）
                                 └─ fix_links（group/commit ↔ 四类条目；commit 行=覆盖组级）

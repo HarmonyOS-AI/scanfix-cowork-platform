@@ -465,7 +465,7 @@ func cascadeDeleteBatches(ctx context.Context, tx *sql.Tx, cond string, args ...
 	famRows.Close()
 	for _, t := range []string{
 		"whitebox_findings", "whitebox_demos", "blackbox_cases", "graybox_cases",
-		"whitebox_review_ledger", "test_suites", "fix_commits",
+		"whitebox_review_ledger", "batch_reports", "test_suites", "fix_commits",
 	} {
 		if _, err := tx.ExecContext(ctx, `UPDATE `+t+` SET deleted_at=strftime('%s','now')
 			WHERE deleted_at IS NULL AND batch_id IN (SELECT id FROM scan_batches WHERE `+cond+` AND deleted_at IS NULL)`, args...); err != nil {

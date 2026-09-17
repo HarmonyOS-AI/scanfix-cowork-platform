@@ -29,6 +29,30 @@ func (s *Server) listReviewLedger(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, out)
 }
 
+// listReports 批次报告清单：GET /api/batches/{id}/reports（不含正文）
+func (s *Server) listReports(w http.ResponseWriter, r *http.Request) {
+	out, err := s.st.ListReports(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, out)
+}
+
+// getReport 单份报告正文：GET /api/batches/{id}/reports/{kind}
+func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
+	meta, content, err := s.st.GetReport(r.Context(), r.PathValue("id"), r.PathValue("kind"))
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if meta == nil {
+		writeErr(w, 404, "报告不存在")
+		return
+	}
+	writeJSON(w, 200, map[string]any{"kind": meta.Kind, "title": meta.Title, "content": content})
+}
+
 // getCase 用例详情：GET /api/cases/{type}/{id}
 func (s *Server) getCase(w http.ResponseWriter, r *http.Request) {
 	c, err := s.st.GetCase(r.Context(), r.PathValue("type"), r.PathValue("id"))

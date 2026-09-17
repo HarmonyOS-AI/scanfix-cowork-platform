@@ -939,6 +939,7 @@ async function pageBatch(batchId) {
         <div class="tab" data-btab="demo" onclick="switchBatchTab('demo')">白盒 Demo <span class="badge">${demos.length}</span></div>
         <div class="tab" data-btab="bb" onclick="switchBatchTab('bb')">黑盒用例 <span class="badge">${bbs.length}</span></div>
         <div class="tab" data-btab="gb" onclick="switchBatchTab('gb')">灰盒用例 <span class="badge">${gbs.length}</span></div>
+        <div class="tab" data-btab="report" onclick="switchBatchTab('report')">报告</div>
       </div>
       ${b.sync_status === 'failed' ? `<div class="hint">⚠ 本批次同步失败（${esc(b.sync_error || '未知原因')}），四类条目可能无数据或停留在旧数据。修复后可在 admin 页重新同步；force push 导致的基线失效可用重置基线接口。</div>` : ''}
       <div id="batchTabBody"></div>`);
@@ -953,6 +954,7 @@ function switchBatchTab(tab) {
   if (tab === 'wb') { body.innerHTML = wbTabHTML(); bindSort(body, PG.wbFilter, () => switchBatchTab('wb')); }
   else if (tab === 'demo') { body.innerHTML = demoTabHTML(); bindSort(body, PG.demoFilter, () => switchBatchTab('demo')); }
   else if (tab === 'bb') { body.innerHTML = bbTabHTML(); bindSort(body, PG.bbFilter, () => switchBatchTab('bb')); }
+  else if (tab === 'report') { body.innerHTML = reportTabHTML(); }
   else { body.innerHTML = gbTabHTML(); bindSort(body, PG.gbFilter, () => switchBatchTab('gb')); }
 }
 
@@ -1192,6 +1194,98 @@ function demoTabHTML() {
     <div class="card"><div class="card-b" style="padding:0">
     ${tableHTML('batch_demo', DEMO_COLUMNS, list, f)}
     </div></div>`;
+}
+
+// ---------- 批次页：报告 tab（batch_reports md 原文 + 极简渲染） ----------
+PG.reportState = PG.reportState || { list: null, batch: '', kind: '', content: null, loading: false };
+async function loadReports() {
+  const bid = PG.batchId;
+  if (PG.reportState.loading) return;
+  PG.reportState.loading = true;
+  let list = [];
+  try { list = await api(`/api/batches/${bid}/reports`); } catch {}
+  PG.reportState = { list, batch: bid, kind: '', content: null, loading: false };
+  if (PG.batchId !== bid || PG.batchTab !== 'report') return;
+  if (list.length) selectReport(list[0].kind);
+  else switchBatchTab('report');
+}
+async function selectReport(kind) {
+  const bid = PG.batchId;
+  PG.reportState.kind = kind;
+  PG.reportState.content = null;
+  switchBatchTab('report');
+  let content = '';
+  try { content = (await api(`/api/batches/${bid}/reports/${kind}`)).content || ''; }
+  catch (err) { content = '加载失败：' + err.message; }
+  if (PG.batchId !== bid) return;
+  PG.reportState.content = content;
+  if (PG.batchTab === 'report') switchBatchTab('report');
+}
+function reportTabHTML() {
+  const st = PG.reportState;
+  if (!st.list || st.batch !== PG.batchId) { loadReports(); return '<div class="empty">报告加载中…</div>'; }
+  if (!st.list.length) return '<div class="empty">本批次无报告产物（.ohos-scan/ 下无 test-analysis / case-review / demo-gen / graybox 报告）</div>';
+  const nav = st.list.map((r) => `<button class="btn btn-sm ${st.kind === r.kind ? 'btn-pri' : ''}" style="white-space:nowrap" onclick="selectReport('${r.kind}')">${esc(r.title)} <span class="mono">${(r.size / 1024).toFixed(0)}K</span></button>`).join('');
+  const body = st.content == null
+    ? '<div class="empty">加载中…</div>'
+    : `<div class="card"><div class="card-b" style="font-size:13px;line-height:1.7">${mdToHTML(st.content)}</div></div>`;
+  return `<div class="filter-bar">${nav}</div>${body}`;
+}
+// 极简 markdown 渲染（批次报告展示）：标题/表格/列表/围栏代码块/粗体/行内代码/链接。先整体转义防注入。
+function mdToHTML(src) {
+  const lines = String(src || '').replace(/\r\n?/g, '\n').split('\n');
+  const inline = (t) => esc(t)
+    .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
+    .replace(/\[([^\]\n]+)\]\((https?:[^)\s]+)\)/g, '<a class="link" href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+  const out = [];
+  let i = 0, listTag = null;
+  const closeList = () => { if (listTag) { out.push(`</${listTag}>`); listTag = null; } };
+  while (i < lines.length) {
+    const line = lines[i];
+    if (/^```/.test(line)) { // 围栏代码块
+      closeList();
+      const buf = [];
+      i++;
+      while (i < lines.length && !/^```/.test(lines[i])) buf.push(lines[i++]);
+      i++;
+      out.push(`<pre class="raw">${esc(buf.join('\n'))}</pre>`);
+      continue;
+    }
+    if (/^\s*\|/.test(line) && i + 1 < lines.length && /^\s*\|[\s:|-]+\|?\s*$/.test(lines[i + 1])) { // 表格
+      closeList();
+      const row = (l) => l.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
+      const head = row(line);
+      i += 2;
+      const rows = [];
+      while (i < lines.length && /^\s*\|/.test(lines[i])) rows.push(row(lines[i++]));
+      out.push(`<table><tr>${head.map((c) => `<th>${inline(c)}</th>`).join('')}</tr>` +
+        rows.map((r) => `<tr>${r.map((c) => `<td>${inline(c)}</td>`).join('')}</tr>`).join('') + '</table>');
+      continue;
+    }
+    const h = line.match(/^(#{1,4})\s+(.*)$/); // 标题
+    if (h) {
+      closeList();
+      const lv = h[1].length;
+      out.push(`<div style="font-size:${lv === 1 ? 18 : lv === 2 ? 16 : 14}px;font-weight:600;margin:${lv <= 2 ? '14px' : '8px'} 0 6px">${inline(h[2])}</div>`);
+      i++;
+      continue;
+    }
+    const ulm = line.match(/^\s*[-*]\s+(.*)$/); // 无序列表
+    const olm = line.match(/^\s*\d+[.、]\s+(.*)$/); // 有序列表
+    if (ulm || olm) {
+      const want = ulm ? 'ul' : 'ol';
+      if (listTag !== want) { closeList(); out.push(`<${want} style="margin:4px 0 4px 18px">`); listTag = want; }
+      out.push(`<li>${inline((ulm || olm)[1])}</li>`);
+      i++;
+      continue;
+    }
+    closeList();
+    if (line.trim()) out.push(`<p style="margin:4px 0;white-space:pre-wrap">${inline(line)}</p>`);
+    i++;
+  }
+  closeList();
+  return out.join('');
 }
 
 // ---------- 批次页：黑盒用例 tab（按模块分组） ----------

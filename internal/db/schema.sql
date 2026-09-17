@@ -147,6 +147,19 @@ CREATE TABLE IF NOT EXISTS whitebox_review_ledger (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_wb_ledger ON whitebox_review_ledger(batch_id, finding_ref) WHERE deleted_at IS NULL;
 
+-- 批次报告（.ohos-scan/ 下的 md 报告原文，纯产物）
+CREATE TABLE IF NOT EXISTS batch_reports (
+  id         TEXT PRIMARY KEY,
+  batch_id   TEXT NOT NULL REFERENCES scan_batches(id),
+  kind       TEXT NOT NULL,              -- test_analysis/case_review/demo_gen/graybox
+  title      TEXT NOT NULL,              -- 展示名（黑盒分析报告 等）
+  content    TEXT NOT NULL,              -- markdown 全文
+  created_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  updated_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  deleted_at INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_batch_reports ON batch_reports(batch_id, kind) WHERE deleted_at IS NULL;
+
 -- 黑盒用例（F-01-01）
 CREATE TABLE IF NOT EXISTS blackbox_cases (
   id                  TEXT PRIMARY KEY,
@@ -358,6 +371,9 @@ CREATE TRIGGER IF NOT EXISTS trg_wb_demos_updated AFTER UPDATE ON whitebox_demos
 CREATE TRIGGER IF NOT EXISTS trg_wb_ledger_updated AFTER UPDATE ON whitebox_review_ledger
   FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
   BEGIN UPDATE whitebox_review_ledger SET updated_at = strftime('%s','now') WHERE id = NEW.id; END;
+CREATE TRIGGER IF NOT EXISTS trg_batch_reports_updated AFTER UPDATE ON batch_reports
+  FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
+  BEGIN UPDATE batch_reports SET updated_at = strftime('%s','now') WHERE id = NEW.id; END;
 CREATE TRIGGER IF NOT EXISTS trg_bb_cases_updated AFTER UPDATE ON blackbox_cases
   FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
   BEGIN UPDATE blackbox_cases SET updated_at = strftime('%s','now') WHERE id = NEW.id; END;
