@@ -280,34 +280,6 @@ var migrations = []migration{
 		},
 	},
 	{
-		// 批次报告表（.ohos-scan/ 下四份 md 报告原文落库；schema.sql 同构）。
-		ID: "0019_batch_reports",
-		Up: func(ctx context.Context, d *sql.DB) error {
-			stmts := []string{
-				`CREATE TABLE IF NOT EXISTS batch_reports (
-				  id         TEXT PRIMARY KEY,
-				  batch_id   TEXT NOT NULL REFERENCES scan_batches(id),
-				  kind       TEXT NOT NULL,
-				  title      TEXT NOT NULL,
-				  content    TEXT NOT NULL,
-				  created_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),
-				  updated_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),
-				  deleted_at INTEGER
-				)`,
-				`CREATE UNIQUE INDEX IF NOT EXISTS uq_batch_reports ON batch_reports(batch_id, kind) WHERE deleted_at IS NULL`,
-				`CREATE TRIGGER IF NOT EXISTS trg_batch_reports_updated AFTER UPDATE ON batch_reports
-				  FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
-				  BEGIN UPDATE batch_reports SET updated_at = strftime('%s','now') WHERE id = NEW.id; END`,
-			}
-			for _, q := range stmts {
-				if _, err := d.ExecContext(ctx, q); err != nil {
-					return err
-				}
-			}
-			return nil
-		},
-	},
-	{
 		// 白盒复核台账表（review-ledger.json 落库；schema.sql 同构，新库走 schema，老库走这里）。
 		ID: "0018_review_ledger",
 		Up: func(ctx context.Context, d *sql.DB) error {
@@ -335,6 +307,34 @@ var migrations = []migration{
 				`CREATE TRIGGER IF NOT EXISTS trg_wb_ledger_updated AFTER UPDATE ON whitebox_review_ledger
 				  FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
 				  BEGIN UPDATE whitebox_review_ledger SET updated_at = strftime('%s','now') WHERE id = NEW.id; END`,
+			}
+			for _, q := range stmts {
+				if _, err := d.ExecContext(ctx, q); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	},
+	{
+		// 批次报告表（.ohos-scan/ 下四份 md 报告原文落库；schema.sql 同构）。
+		ID: "0019_batch_reports",
+		Up: func(ctx context.Context, d *sql.DB) error {
+			stmts := []string{
+				`CREATE TABLE IF NOT EXISTS batch_reports (
+				  id         TEXT PRIMARY KEY,
+				  batch_id   TEXT NOT NULL REFERENCES scan_batches(id),
+				  kind       TEXT NOT NULL,
+				  title      TEXT NOT NULL,
+				  content    TEXT NOT NULL,
+				  created_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+				  updated_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+				  deleted_at INTEGER
+				)`,
+				`CREATE UNIQUE INDEX IF NOT EXISTS uq_batch_reports ON batch_reports(batch_id, kind) WHERE deleted_at IS NULL`,
+				`CREATE TRIGGER IF NOT EXISTS trg_batch_reports_updated AFTER UPDATE ON batch_reports
+				  FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
+				  BEGIN UPDATE batch_reports SET updated_at = strftime('%s','now') WHERE id = NEW.id; END`,
 			}
 			for _, q := range stmts {
 				if _, err := d.ExecContext(ctx, q); err != nil {

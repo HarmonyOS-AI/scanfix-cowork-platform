@@ -563,8 +563,13 @@ func (s *Store) SetGroupStatusFromPR(ctx context.Context, groupID, prStatus stri
 	case "已关闭":
 		// spec D5：closed（未合入）→ 组回「修复中」。覆盖两种情形：
 		// 曾「修复完成」被回退；或组内 PR 全部关闭未合入（多为重发替代），不能停「待确认」。
+		// 兄弟守卫：组内已有「已合入」PR（修复已上岸）时不回退——closed 多为废弃的重发副本，
+		// 且同步按序逐条处理，无守卫时终态依赖处理顺序会 flap。
 		_, err = s.DB.ExecContext(ctx, `
-			UPDATE fix_groups SET status='修复中' WHERE id=? AND deleted_at IS NULL AND status IN ('待确认','修复完成')`, groupID)
+			UPDATE fix_groups SET status='修复中'
+			WHERE id=? AND deleted_at IS NULL AND status IN ('待确认','修复完成')
+			  AND NOT EXISTS (SELECT 1 FROM upstream_prs p
+			    WHERE p.fix_group_id=fix_groups.id AND p.deleted_at IS NULL AND p.status='已合入')`, groupID)
 	}
 	return err
 }

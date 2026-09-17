@@ -439,3 +439,79 @@ paths:
       summary: 全库进度一次返回（工作台用，消灭 N+1）
       responses:
         '200': { description: '{library_id: {...}}' }
+  /api/batches:
+    get:
+      summary: 全局批次列表（admin「库与批次」同步状态页用）
+      responses:
+        '200': { description: 批次数组（含库名/同步状态/条目计数） }
+  /api/batches/{id}/review-ledger:
+    get:
+      summary: 批次白盒复核台账（review-ledger.json 落库；含 decision/disposition/调用方影响/触发路线/去重关系）
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: 台账数组 }
+  /api/batches/{id}/reports:
+    get:
+      summary: 批次报告清单（.ohos-scan/ 下 md 报告；不含正文）
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: '[{kind,title,size}]' }
+  /api/batches/{id}/reports/{kind}:
+    get:
+      summary: 单份批次报告正文（kind=test_analysis/case_review/demo_gen/graybox）
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: kind, in: path, required: true, schema: { type: string } }
+      responses:
+        '200': { description: '{kind,title,content}' }
+        '404': { description: 报告不存在 }
+  /api/families:
+    get:
+      summary: 全局问题族列表（跨库；问题族页默认视图）
+      responses:
+        '200': { description: 问题族数组 }
+  /api/fix-groups/{id}/pr-commits:
+    get:
+      summary: PR 组 commit 清单（代理 GitCode pulls/{n}/commits，5 分钟缓存；失败 502 降级）
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: '[{sha,message,author,date,html_url}]' }
+  /api/admin/regroup-prs:
+    post:
+      summary: 存量 PR 组按标题相似度重排并组（admin；链接/PR 随迁目标组并去重，源组软删）
+      responses:
+        '200': { description: '{merged}' }
+  /api/user-aliases:
+    get:
+      summary: 人员别名映射列表（登录即可；前端展示名解析用）
+      responses:
+        '200': { description: 映射数组 }
+    post:
+      summary: 新建别名映射（admin；body {platform_username,gitcode_login,git_author?,note?}）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [platform_username, gitcode_login]
+              properties:
+                platform_username: { type: string, description: 平台用户名（config users 中文名） }
+                gitcode_login: { type: string, description: GitCode 登录名（PR 作者口径） }
+                git_author: { type: string, description: git author name/email（commit 口径，可选） }
+                note: { type: string }
+      responses:
+        '200': { description: '{id}' }
+  /api/user-aliases/{id}:
+    put:
+      summary: 更新别名映射（admin；空串=清空该列）
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: '{status}' }
+        '404': { description: 映射不存在 }
+    delete:
+      summary: 删除别名映射（admin，软删）
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: 已删除 }
+        '404': { description: 映射不存在 }
