@@ -746,6 +746,9 @@ async function pageDash() {
     const df = PG.dashFilter;
     if (!Array.isArray(df.todo)) df.todo = df.todo ? [df.todo] : []; // 兼容旧的单值状态
     if (!Array.isArray(df.tags)) df.tags = [];
+    // 标签选项随库类型收敛；已选标签不在类型内时清掉（防选项与筛选自相矛盾）
+    const dashTagOpts = libTagOptions(libs.filter((l) => !df.type || l.project_type === df.type));
+    df.tags = df.tags.filter((t) => dashTagOpts.includes(t));
     const rows = libs
       .filter((l) => {
         if (df.type && l.project_type !== df.type) return false;
@@ -793,7 +796,7 @@ async function pageDash() {
       <div class="filter-bar">
         ${fItem('库类型', `<select id="d_type" style="width:auto"><option value="">全部</option>${['rn', 'flutter', 'sdk'].map((t) => `<option value="${t}" ${df.type === t ? 'selected' : ''}>${t.toUpperCase()}</option>`).join('')}</select>`)}
         ${fItem('负责人', `<input type="text" id="d_owner" placeholder="开发/测试" style="width:120px" value="${esc(df.owner || '')}">`)}
-        ${fItem('标签', msHTML('d_tags', libTagOptions(libs), df.tags || []))}
+        ${fItem('标签', msHTML('d_tags', dashTagOpts, df.tags || []))}
         ${fItem('待办', msHTML('d_todo', ['有待确认问题', '有待确认修复组'], df.todo))}
         ${fItem('批次分支', `<input type="text" id="d_branch" placeholder="如 0.72" style="width:110px" value="${esc(df.branch || '')}">`)}
         ${fItem('关键字', `<input type="text" id="d_q" placeholder="库名/地址/负责人" style="width:170px" value="${esc(df.q || '')}">`)}
@@ -2104,6 +2107,9 @@ async function pageFixGroups() {
     const libById = {}; libs.forEach((l) => { libById[l.id] = l; });
     // 「库」选择器随库类型收敛；已选库不在类型内时清掉（否则选项与数据筛选自相矛盾）
     if (ff.library_id && ff.lib_type && lt[ff.library_id] !== ff.lib_type) ff.library_id = '';
+    // 标签选项同样随库类型收敛 + 已选标签剪枝
+    const fgTagOpts = libTagOptions(typeLibs(libs, lt, ff.lib_type));
+    if (Array.isArray(ff.tags)) ff.tags = ff.tags.filter((t) => fgTagOpts.includes(t));
     const list = groups.filter((g) =>
       libHasTag(libById[g.library_id] || {}, ff.tags) &&
       (!ff.status.length || ff.status.includes(g.status)) &&
@@ -2123,7 +2129,7 @@ async function pageFixGroups() {
       <div class="filter-bar">
         ${fItem('库', `<input type="hidden" id="fg_lib">${pickHTML('fgLib', typeLibs(libs, lt, ff.lib_type).map((l) => ({ id: l.id, name: l.name })), ff.library_id, '全部', (id) => { document.getElementById('fg_lib').value = id; })}`)}
         ${fItem('库类型', `<select id="fg_type" style="width:auto">${libTypeOpts(ff.lib_type || '')}</select>`)}
-        ${fItem('标签', msHTML('fg_tags', libTagOptions(libs), ff.tags))}
+        ${fItem('标签', msHTML('fg_tags', fgTagOpts, ff.tags))}
         ${fItem('修复状态', msHTML('fg_status', ['待确认', '修复中', '修复完成'], ff.status))}
         ${fItem('AI 预审', msHTML('fg_ai', FG_AI_OPTS, ff.ai))}
         ${fItem('来源', msHTML('fg_source', [['pr', 'PR 驱动'], ['commit', '扫描']], ff.source))}
@@ -2504,11 +2510,14 @@ async function pageAllFindings() {
     const lt = libTypeMap(libs);
     // 「库」选择器随库类型收敛；已选库不在类型内时清掉
     if (f.library_id && f.lib_type && lt[f.library_id] !== f.lib_type) f.library_id = '';
+    // 标签选项同样随库类型收敛 + 已选标签剪枝
+    const afTagOpts = libTagOptions(typeLibs(libs, lt, f.lib_type));
+    f.tags = (f.tags || []).filter((t) => afTagOpts.includes(t));
     renderIntoS(_s, `
       <div class="filter-bar">
         ${fItem('库', `<input type="hidden" id="af_lib">${pickHTML('afLib', typeLibs(libs, lt, f.lib_type).map((l) => ({ id: l.id, name: l.name })), f.library_id, '全部', (id) => { document.getElementById('af_lib').value = id; })}`)}
         ${fItem('库类型', `<select id="af_type" style="width:auto">${libTypeOpts(f.lib_type || '')}</select>`)}
-        ${fItem('标签', msHTML('af_tags', libTagOptions(libs), f.tags || []))}
+        ${fItem('标签', msHTML('af_tags', afTagOpts, f.tags || []))}
         ${fItem('问题族', `<select id="af_fam" style="width:auto"><option value="">全部</option>${[['none', '未挂族'], ['any', '已挂族'], ['cross', '跨版本共性族']].map(([v, t]) => `<option value="${v}" ${v === (f.family || '') ? 'selected' : ''}>${t}</option>`).join('')}</select>`)}
         ${fItem('综合状态', msHTML('af_derived', meta.derived_statuses || [], f.derived))}
         ${fItem('等级', msHTML('af_sev', meta.severities || [], f.severity))}
@@ -2844,6 +2853,9 @@ async function pagePRs() {
     const libById = {}; libs.forEach((l) => { libById[l.id] = l; });
     // 「库」选择器随库类型收敛；已选库不在类型内时清掉
     if (pf.library_id && pf.lib_type && lt[pf.library_id] !== pf.lib_type) pf.library_id = '';
+    // 标签选项同样随库类型收敛 + 已选标签剪枝
+    const prTagOpts = libTagOptions(typeLibs(libs, lt, pf.lib_type));
+    if (Array.isArray(pf.tags)) pf.tags = pf.tags.filter((t) => prTagOpts.includes(t));
     const filtered = prs.filter((p) =>
       libHasTag(libById[p.library_id] || {}, pf.tags) &&
       (!pf.library_id || p.library_id === pf.library_id) &&
@@ -2857,7 +2869,7 @@ async function pagePRs() {
       <div class="filter-bar">
         ${fItem('库', `<input type="hidden" id="pr_lib_f">${pickHTML('prLib', typeLibs(libs, lt, pf.lib_type).map((l) => ({ id: l.id, name: l.name })), pf.library_id, '全部', (id) => { document.getElementById('pr_lib_f').value = id; })}`)}
         ${fItem('库类型', `<select id="pr_type" style="width:auto">${libTypeOpts(pf.lib_type || '')}</select>`)}
-        ${fItem('标签', msHTML('pr_tags', libTagOptions(libs), pf.tags))}
+        ${fItem('标签', msHTML('pr_tags', prTagOpts, pf.tags))}
         ${fItem('状态', msHTML('pr_status', ['评审中', '已合入', '已关闭'], pf.status))}
         ${fItem('原库测试', msHTML('pr_result', ['待定', '通过', '不通过', '无结果'], pf.result))}
         ${fItem('目标分支', `<input type="text" id="pr_branch" style="width:110px" value="${esc(pf.branch || '')}">`)}
