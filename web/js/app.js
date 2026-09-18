@@ -1176,14 +1176,13 @@ function filteredDemos() {
     return true;
   });
 }
-// DEMO_COLUMNS 白盒 Demo 列定义
+// DEMO_COLUMNS 白盒 Demo 列定义（HAP 路径是批次级产物、整列雷同，不单列；详情页 Demo 信息里看）
 const DEMO_COLUMNS = [
   { key: 'case_key', label: '用例', sortable: true, sortVal: (c) => c.case_key, cls: 'mono', render: (c) => `<span class="link mono" onclick="go('#/case/demo/${c.id}')">${esc(c.case_key)}</span>${c.title ? `<div style="font-size:12px;color:var(--sub)">${esc(c.title)}</div>` : ''}` },
   { key: 'finding_key', label: '关联问题', cls: 'mono', render: (c) => c.finding_id
     ? `<span class="link mono" onclick="go('#/issue/${c.finding_id}')">${esc(c.finding_key)}</span>`
     : esc(c.finding_key || '—') },
   { key: 'compile', label: '编译', sortable: true, sortVal: (c) => c.compile_status || '', render: (c) => compileTag(c.compile_status) },
-  { key: 'hap', label: 'HAP', cls: 'mono', title: (c) => c.hap_path || '', render: (c) => esc(c.hap_path || '—') },
   { key: 'dev', label: '开发结果', render: (c) => ccCaseCell(c, 'dev', 'demo') + confirmSub(c.dev_by, c.dev_at) },
   { key: 'test', label: '测试结果', render: (c) => ccCaseCell(c, 'test', 'demo') + confirmSub(c.test_by, c.test_at) },
 ];
