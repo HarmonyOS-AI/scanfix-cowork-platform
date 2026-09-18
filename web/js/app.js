@@ -68,6 +68,8 @@ function libHasTag(lib, sel) {
 
 // 库 id → project_type 映射（各列表页客户端筛选用）
 function libTypeMap(libs) { const m = {}; libs.forEach((l) => { m[l.id] = l.project_type || ''; }); return m; }
+// typeLibs 按库类型过滤库列表（「库类型」筛选要联动「库」选择器的选项与已选值）
+function typeLibs(libs, lt, t) { return t ? libs.filter((l) => (lt[l.id] || '') === t) : libs; }
 
 // ==================== 通用列表组件（对齐姊妹工程：列定义驱动 + 列配置 + 多选下拉 + 表头排序 + 分页器） ====================
 // 列定义：{key,label,render(row),sortable?,defVisible?,always?,cls?,thStyle?,title?(row)}；rows 为空自动渲染暂无数据。
@@ -2100,6 +2102,8 @@ async function pageFixGroups() {
     if (!Array.isArray(ff.source)) ff.source = [];
     if (!Array.isArray(ff.tags)) ff.tags = [];
     const libById = {}; libs.forEach((l) => { libById[l.id] = l; });
+    // 「库」选择器随库类型收敛；已选库不在类型内时清掉（否则选项与数据筛选自相矛盾）
+    if (ff.library_id && ff.lib_type && lt[ff.library_id] !== ff.lib_type) ff.library_id = '';
     const list = groups.filter((g) =>
       libHasTag(libById[g.library_id] || {}, ff.tags) &&
       (!ff.status.length || ff.status.includes(g.status)) &&
@@ -2117,7 +2121,7 @@ async function pageFixGroups() {
         ${canDev() && groups.some((g) => g.ai_precheck_status === 'failed' || !g.ai_precheck_status) ? '<button class="btn btn-sm" onclick="retryAllPrecheck()">重试全部失败/未预审</button>' : ''}
         ${isAdmin() ? '<button class="btn btn-sm" onclick="regroupPRs()">重排 PR 组</button>' : ''}</div>
       <div class="filter-bar">
-        ${fItem('库', `<input type="hidden" id="fg_lib">${pickHTML('fgLib', libs.map((l) => ({ id: l.id, name: l.name })), ff.library_id, '全部', (id) => { document.getElementById('fg_lib').value = id; })}`)}
+        ${fItem('库', `<input type="hidden" id="fg_lib">${pickHTML('fgLib', typeLibs(libs, lt, ff.lib_type).map((l) => ({ id: l.id, name: l.name })), ff.library_id, '全部', (id) => { document.getElementById('fg_lib').value = id; })}`)}
         ${fItem('库类型', `<select id="fg_type" style="width:auto">${libTypeOpts(ff.lib_type || '')}</select>`)}
         ${fItem('标签', msHTML('fg_tags', libTagOptions(libs), ff.tags))}
         ${fItem('修复状态', msHTML('fg_status', ['待确认', '修复中', '修复完成'], ff.status))}
@@ -2497,9 +2501,12 @@ async function pageAllFindings() {
     const [d, libs, meta] = await Promise.all([
       api(`/api/findings?${afQS(f)}`), api('/api/libraries'), api('/api/meta/filters'),
     ]);
+    const lt = libTypeMap(libs);
+    // 「库」选择器随库类型收敛；已选库不在类型内时清掉
+    if (f.library_id && f.lib_type && lt[f.library_id] !== f.lib_type) f.library_id = '';
     renderIntoS(_s, `
       <div class="filter-bar">
-        ${fItem('库', `<input type="hidden" id="af_lib">${pickHTML('afLib', libs.map((l) => ({ id: l.id, name: l.name })), f.library_id, '全部', (id) => { document.getElementById('af_lib').value = id; })}`)}
+        ${fItem('库', `<input type="hidden" id="af_lib">${pickHTML('afLib', typeLibs(libs, lt, f.lib_type).map((l) => ({ id: l.id, name: l.name })), f.library_id, '全部', (id) => { document.getElementById('af_lib').value = id; })}`)}
         ${fItem('库类型', `<select id="af_type" style="width:auto">${libTypeOpts(f.lib_type || '')}</select>`)}
         ${fItem('标签', msHTML('af_tags', libTagOptions(libs), f.tags || []))}
         ${fItem('问题族', `<select id="af_fam" style="width:auto"><option value="">全部</option>${[['none', '未挂族'], ['any', '已挂族'], ['cross', '跨版本共性族']].map(([v, t]) => `<option value="${v}" ${v === (f.family || '') ? 'selected' : ''}>${t}</option>`).join('')}</select>`)}
@@ -2572,6 +2579,9 @@ async function pageFamilies() {
     const [libs, fams0] = await Promise.all([api('/api/libraries'), famP]);
     let fams = fams0;
     if (!PG.famLib && PG.famType) fams = fams.filter((f) => f.library_type === PG.famType);
+    const lt = libTypeMap(libs);
+    // 「库」选择器随库类型收敛；已选库不在类型内时清掉并重取（famLib 决定数据源）
+    if (PG.famLib && PG.famType && lt[PG.famLib] !== PG.famType) { PG.famLib = ''; pageFamilies(); return; }
     if (PG.famCross === 'cross') fams = fams.filter((f) => f.is_cross_version);
     if (PG.famCross === 'single') fams = fams.filter((f) => !f.is_cross_version);
     if (PG.famQ) {
@@ -2600,7 +2610,7 @@ async function pageFamilies() {
     renderIntoS(_s, `
       <div class="hint blue">同一问题跨批次/跨版本再现归为一族，族内确认状态独立、共性上下文共享。<b>跨版本共性族优先修复</b>（按覆盖版本数排序）。成员确认在各批次内独立进行。</div>
       <div class="filter-bar">
-        ${fItem('库', pickHTML('famLib', libs.map((l) => ({ id: l.id, name: l.name })), PG.famLib, '全部', (id) => { PG.famLib = id; pageFamilies(); }))}
+        ${fItem('库', pickHTML('famLib', typeLibs(libs, lt, PG.famType).map((l) => ({ id: l.id, name: l.name })), PG.famLib, '全部', (id) => { PG.famLib = id; pageFamilies(); }))}
         ${fItem('库类型', `<select style="width:auto" onchange="PG.famType=this.value;pageFamilies()">${libTypeOpts(PG.famType)}</select>`)}
         ${fItem('版本共性', `<select style="width:auto" onchange="PG.famCross=this.value;pageFamilies()">
           <option value="">全部</option>
@@ -2832,6 +2842,8 @@ async function pagePRs() {
     if (!Array.isArray(pf.tags)) pf.tags = [];
     const lt = libTypeMap(libs);
     const libById = {}; libs.forEach((l) => { libById[l.id] = l; });
+    // 「库」选择器随库类型收敛；已选库不在类型内时清掉
+    if (pf.library_id && pf.lib_type && lt[pf.library_id] !== pf.lib_type) pf.library_id = '';
     const filtered = prs.filter((p) =>
       libHasTag(libById[p.library_id] || {}, pf.tags) &&
       (!pf.library_id || p.library_id === pf.library_id) &&
@@ -2843,7 +2855,7 @@ async function pagePRs() {
     const sorted = applyClientSort(filtered, PR_COLUMNS, pf);
     renderIntoS(_s, `
       <div class="filter-bar">
-        ${fItem('库', `<input type="hidden" id="pr_lib_f">${pickHTML('prLib', libs.map((l) => ({ id: l.id, name: l.name })), pf.library_id, '全部', (id) => { document.getElementById('pr_lib_f').value = id; })}`)}
+        ${fItem('库', `<input type="hidden" id="pr_lib_f">${pickHTML('prLib', typeLibs(libs, lt, pf.lib_type).map((l) => ({ id: l.id, name: l.name })), pf.library_id, '全部', (id) => { document.getElementById('pr_lib_f').value = id; })}`)}
         ${fItem('库类型', `<select id="pr_type" style="width:auto">${libTypeOpts(pf.lib_type || '')}</select>`)}
         ${fItem('标签', msHTML('pr_tags', libTagOptions(libs), pf.tags))}
         ${fItem('状态', msHTML('pr_status', ['评审中', '已合入', '已关闭'], pf.status))}
