@@ -93,7 +93,7 @@ func main() {
 	var afterSync []func(context.Context)
 	if cfg.Sync.AutoDiscover {
 		afterSync = append(afterSync, func(ctx context.Context) {
-			newLibs, newBatches, err := gitfetch.Discover(ctx, st, gm, cfg.Git.Token, cfg.Sync.DiscoverOrg)
+			newLibs, newBatches, err := gitfetch.Discover(ctx, st, gm, cfg.Git.Token, cfg.Sync.DiscoverOrg, cfg.Sync.DiscoverExclude)
 			if err != nil {
 				slog.Error("自动发现失败", "err", err.Error())
 				return

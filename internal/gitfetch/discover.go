@@ -105,9 +105,16 @@ func isAlnum(c byte) bool {
 }
 
 // Discover 自动发现注册。返回新登记库数、新登记批次数。
-func Discover(ctx context.Context, st *store.Store, gm *Manager, token, org string) (int, int, error) {
+// exclude 为排除仓名集合（测试用例仓等非扫描对象，防删除后被重新登记）。
+func Discover(ctx context.Context, st *store.Store, gm *Manager, token, org, excludeCSV string) (int, int, error) {
 	if org == "" {
 		org = "example-scan"
+	}
+	exclude := map[string]bool{}
+	for _, n := range strings.Split(excludeCSV, ",") {
+		if n = strings.TrimSpace(n); n != "" {
+			exclude[n] = true
+		}
 	}
 	repos, err := listOrgRepos(ctx, token, org)
 	if err != nil {
@@ -159,7 +166,7 @@ func Discover(ctx context.Context, st *store.Store, gm *Manager, token, org stri
 
 	// ① 未登记仓
 	for _, r := range repos {
-		if r.Path == "" {
+		if r.Path == "" || exclude[r.Path] {
 			continue
 		}
 		privateURL := "https://gitcode.com/" + org + "/" + r.Path

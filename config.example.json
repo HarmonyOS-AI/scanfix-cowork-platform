@@ -57,7 +57,8 @@
     "commit_scan": false,
     "pr_grouping": true,
     "auto_discover": false,
-    "discover_org": "example-scan"
+    "discover_org": "example-scan",
+    "discover_exclude": ""
   },
   "opencode": {
     "bin": "opencode",

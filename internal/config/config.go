@@ -47,6 +47,7 @@ type Sync struct {
 	PRGrouping            *bool  `json:"pr_grouping"`             // PR 驱动建组（默认开；关=只收 PR 不建组，纯观察）
 	AutoDiscover          bool   `json:"auto_discover"`           // 组织仓+日期分支自动发现注册（待人工确认，编辑保存即确认），默认关
 	DiscoverOrg           string `json:"discover_org"`            // 自动发现的 GitCode 组织（默认 example-scan）
+	DiscoverExclude       string `json:"discover_exclude"`        // 自动发现排除的仓名（逗号分隔，如测试用例仓等非扫描对象）
 }
 
 // PrecheckBackend 一个预审后端（CLI 调用方式；按序降级或轮换分路由）。
