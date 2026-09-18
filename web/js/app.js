@@ -2083,8 +2083,10 @@ const FG_COLUMNS = [
     ? (safeUrl(g.pr_url) ? `<a href="${esc(g.pr_url)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">${tag('t-purple', 'PR #' + g.pr_number)}</a>` : tag('t-purple', 'PR'))
     : tag('t-gray', '扫描') },
   { key: 'batches', label: '覆盖分支/批次', render: (g) => g.source === 'pr'
-    ? (g.pr_base_branch ? tag('t-gray', g.pr_base_branch) : '<span class="mono">—</span>')
-    : ((g.batch_labels || []).map((b) => tag('t-gray', b)).join(' ') || '<span class="mono">—</span>') },
+    ? (g.pr_base_branch ? `<span class="tag t-gray btag">${esc(g.pr_base_branch)}</span>` : '<span class="mono">—</span>')
+    : ((g.batch_labels || []).length
+      ? `<div class="btags">${(g.batch_labels || []).map((b) => `<span class="tag t-gray btag">${esc(b)}</span>`).join('')}</div>`
+      : '<span class="mono">—</span>') },
   { key: 'authors', label: '作者', sortable: true, sortVal: (g) => (g.authors || []).join(','), render: (g) => (g.authors || []).map((a) => `<div class="own-row">${esc(aliasName(a))}</div>`).join('') || '<span class="mono">—</span>' },
   { key: 'commit_count', label: 'commit', sortable: true, sortVal: (g) => g.source === 'pr' ? g.pr_commit_count : g.commit_count, cls: 'mono', render: (g) => String(g.source === 'pr' ? g.pr_commit_count : g.commit_count) },
   { key: 'ai', label: 'AI 预审', sortable: true, sortVal: (g) => g.ai_precheck_status || '', render: (g) => aiPrecheckTag(g.ai_precheck_status) },
