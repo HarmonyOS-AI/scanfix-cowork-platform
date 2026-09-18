@@ -134,7 +134,15 @@ func main() {
 		os.Exit(1)
 	}
 	srv := api.NewServer(st, am, bk, sy, agg, pc, webRoot, webui.OpenAPISpec)
-	httpSrv := &http.Server{Addr: cfg.Server.Addr, Handler: srv.Handler()}
+	// 超时基线（服务对公网开放）：ReadHeader/Read/Idle 防慢速攻击与连接占用；
+	// 不设 WriteTimeout——导出大报表/长响应不被掐断。
+	httpSrv := &http.Server{
+		Addr:              cfg.Server.Addr,
+		Handler:           srv.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
 
 	// HTTPS：无域名 IP 直连场景，证书不存在则按本机 IP + 配置 IP 自动签发自签名证书。
 	if cfg.Server.TLSEnabled {

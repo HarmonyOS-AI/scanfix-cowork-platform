@@ -68,12 +68,12 @@ var validTargetTypes = map[string]bool{
 	"whitebox_finding": true, "whitebox_demo": true, "blackbox_case": true, "graybox_case": true,
 }
 
-// targetKeySQL fix_links → 目标条目 key 的关联查询片段。
+// targetKeySQL fix_links → 目标条目 key 的关联查询片段（过滤已软删目标，防删批后出空白 chip）。
 const targetKeySQL = `COALESCE(
-  (SELECT finding_key FROM whitebox_findings w WHERE w.id=l.target_id AND l.target_type='whitebox_finding'),
-  (SELECT case_key FROM whitebox_demos d WHERE d.id=l.target_id AND l.target_type='whitebox_demo'),
-  (SELECT case_key FROM blackbox_cases b WHERE b.id=l.target_id AND l.target_type='blackbox_case'),
-  (SELECT case_key FROM graybox_cases g WHERE g.id=l.target_id AND l.target_type='graybox_case'),
+  (SELECT finding_key FROM whitebox_findings w WHERE w.id=l.target_id AND l.target_type='whitebox_finding' AND w.deleted_at IS NULL),
+  (SELECT case_key FROM whitebox_demos d WHERE d.id=l.target_id AND l.target_type='whitebox_demo' AND d.deleted_at IS NULL),
+  (SELECT case_key FROM blackbox_cases b WHERE b.id=l.target_id AND l.target_type='blackbox_case' AND b.deleted_at IS NULL),
+  (SELECT case_key FROM graybox_cases g WHERE g.id=l.target_id AND l.target_type='graybox_case' AND g.deleted_at IS NULL),
   '')`
 
 func (s *Store) queryLinks(ctx context.Context, cond string, args ...any) ([]FixLink, error) {
@@ -210,8 +210,9 @@ type FixLinkInput struct {
 	TargetID   string `json:"target_id"`
 }
 
-// ConfirmFixGroup 组级确认：单事务重写组级 fix_links（source=dev）+ 状态 + 归因。
-// status ∈ 修复中|修复完成；AI 预审预选保留不动（ai_precheck_* 由预审 job 维护）。
+// ConfirmFixGroup 组级确认：单事务更新状态 + 归因；links 三态——nil=不动关联，
+// 非 nil（含空数组）=重写组级 dev 源 fix_links（AI 预审预选 source='ai' 不动）。
+// status ∈ 修复中|修复完成；ai_precheck_* 由预审 job 维护。
 func (s *Store) ConfirmFixGroup(ctx context.Context, id, status string, links []FixLinkInput, by string) (bool, error) {
 	if status != "修复中" && status != "修复完成" {
 		return false, fmt.Errorf("status 非法（应为 修复中|修复完成）")
@@ -236,15 +237,19 @@ func (s *Store) ConfirmFixGroup(ctx context.Context, id, status string, links []
 		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM fix_links WHERE owner_type='group' AND owner_id=?`, id); err != nil {
-		return false, err
-	}
-	for _, l := range links {
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO fix_links(id,owner_type,owner_id,target_type,target_id,source) VALUES(?,?,?,?,?,'dev')`,
-			newID(), "group", id, l.TargetType, l.TargetID); err != nil {
+	// links 三态：nil（请求未带该字段）=不动关联；非 nil（含空数组）=重写 dev 源关联。
+	// DELETE 只清 source='dev'：AI 预审预选（source='ai'）不归人工确认管，不能连带抹掉。
+	if links != nil {
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM fix_links WHERE owner_type='group' AND owner_id=? AND source='dev'`, id); err != nil {
 			return false, err
+		}
+		for _, l := range links {
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO fix_links(id,owner_type,owner_id,target_type,target_id,source) VALUES(?,?,?,?,?,'dev')`,
+				newID(), "group", id, l.TargetType, l.TargetID); err != nil {
+				return false, err
+			}
 		}
 	}
 	res, err := tx.ExecContext(ctx, `

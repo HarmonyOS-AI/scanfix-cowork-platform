@@ -33,10 +33,10 @@ VOD-SCAN 扫描修复协作平台：定时拉取私仓（gitcode.com/example-sca
 cmd/server/main.go        装配流程：config.Load → db.Open(建库+迁移+迁移前快照) → store/auth/backup → api.NewServer → HTTP/TLS。先看这个。
 webfs.go                  go:embed web/ → webui.Files（包名即 scanfix）。
 internal/config/          读 config.json：server/users/tokens + git(GitCode 凭证/repos_dir)/sync(interval/concurrency/exclude_prefixes/exclude_authors/all_branches/commit_author_whitelist/pr_auto_pull/pr_author_whitelist/pr_since_days)/opencode(bin/timeout/max_entries/diff_kb/debounce_minutes/backends 多后端)/aggregate(window_hours/jaccard/title_ratio)；校验至少 1 个 admin。
-internal/db/              schema.sql（15 个 CREATE TABLE：13 张业务表 + audit_log + schema_migrations，权威 DDL）+ migrations.go 版本化迁移框架。
-internal/store/           纯 SQL 数据访问（13 个文件）：nz/nzi NULL 辅助、Audit、库/批次 CRUD（含级联软删）、Finding/用例/修复组/测试集/PR/问题族、ingest 自然键 upsert、export Excel 查询、Stats/漏斗、AuditLog。
+internal/db/              schema.sql（19 个 CREATE TABLE：17 张业务表 + audit_log + schema_migrations，权威 DDL）+ migrations.go 版本化迁移框架。
+internal/store/           纯 SQL 数据访问（15 个文件）：nz/nzi NULL 辅助、Audit、库/批次 CRUD（含级联软删）、Finding/用例/修复组/测试集/PR/问题族/人员别名、ingest 自然键 upsert（含复核台账/批次报告）、export Excel 查询、Stats/漏斗、AuditLog。
 internal/auth/            三角色会话：cookie + Bearer/X-API-Token；CanConfirmAsDev/CanConfirmAsTest 是确认接口的权限门。
-internal/api/             路由（Go 1.22+ method+path 语法）+ auth 中间件 + SPA 回退；handler 分散在 handlers.go 与 9 个专题 *_handlers.go（cases/issue/fixgroup/testsuite/pr/family/export/backup/sync）；docs.go 内嵌 openapi.yaml 提供 /api/docs 在线文档。
+internal/api/             路由（Go 1.22+ method+path 语法）+ auth 中间件 + SPA 回退；handler 分散在 handlers.go 与 10 个专题 *_handlers.go（alias/backup/cases/export/family/fixgroup/issue/pr/sync/testsuite）；docs.go 内嵌 openapi.yaml 提供 /api/docs 在线文档。
 internal/gitfetch/        私仓 mirror 管理（clone/update/purge、git show/ls-tree 读产物、凭证 redact）+ commit 识别（基线定位、三级判定（作者黑名单→作者白名单→前缀黑名单→纯产物目录）、--no-merges、unquoteGitPath）+ Syncer 调度器（定时/手动，ParseBatch 钩子已装配 parser.ParseBatch）+ syncAllBranches 全分支增量收集（`sync.all_branches` 默认 true：登记扫描分支之外的分支按「最早基线时间之后 + 不在扫描分支上」收集增量，`git log branch --since=T ^refs/heads/<扫描分支> --no-merges`，SHA 全库去重，按分支名含框架版本归属批次）。
 internal/parser/          产物解析器：whitebox（review 优先/crash+malfunction 兜底）、bugdemo（三格式：bug-demo-cases/index.json、testCases.ts+chunk、cases.ts CaseMeta）、blackbox（test-cases.json+demo-gen 编译状态）、graybox（graybox-cases.json 优先/报告表格行兜底）、testsuite（fix_verify）、review-ledger（复核台账 review-ledger.json）、reports（四份 md 报告原文）；ParseBatch 编排，单类失败继续。
 internal/aggregate/       修复组聚合（同作者+时间窗+标题包含/编辑距离≥0.7 或文件 Jaccard≥0.5，增量归组）+ 问题族规则自动关联（file+symbol 一致+标题相似→挂族/建族，解析后自动执行）。
@@ -49,7 +49,7 @@ deploy/                   systemd/scanfix.service + nginx/scanfix.conf（:8081�
 docs/                     scanfix-design.md（设计依据）、scanfix-prototype.html（前端基准）、openapi.yaml（API 契约）。
 ```
 
-已实现的 API 面（`internal/api/server.go` 路由表）：health、登录/me、库与批次 CRUD（admin 写）+ `POST /api/libraries/assign-owners`（统一委派负责人）、白盒问题 `GET /api/batches/{id}/findings` + 全局问题总表 `GET /api/findings`（跨库检索+筛选分页）+ `PUT /api/findings/{id}/dev-confirm|test-confirm` + 详情 `GET /api/issues/{id}`（四 tab 聚合+时间线）、用例三表 `GET /api/batches/{id}/cases?tab=demo|blackbox|graybox` + `GET /api/cases/{type}/{id}` + `PUT /api/cases/{type}/{id}/dev-confirm|test-confirm` + `POST .../to-issue`（转问题/关联）、修复组 `GET/PUT/DELETE /api/fix-groups[/...]`（四多选关联+状态+reopen+人工并组移出）+ `PUT /api/fix-groups/{id}/commits` + `PUT /api/fix-commits/{id}/links`（单 commit 覆盖）+ `POST|DELETE /api/fix-groups/{id}/links`（问题详情挂/摘组）+ `POST /api/fix-groups/{id}/precheck`（单组重试）+ `GET /api/libraries/{id}/link-candidates`、测试集 `GET /api/batches/{id}/test-suites` + `PUT /api/test-suite-cases/{id}/verify|dev-verify` + 模板下载 + `GET /api/test-suites/counts`、目标库 PR `GET|POST /api/upstream-prs` + `PUT|DELETE /api/upstream-prs/{id}`（状态 dev/admin，原库测试结果三角色）、统计 `GET /api/stats` + `/api/stats/funnel`（三线漏斗+按库矩阵）+ `/api/stats/members`（按人产出，?from/to）+ `/api/libraries/{id}/progress` + `GET /api/libraries-progress`（全库进度一次算齐）、问题族 `GET|POST /api/libraries/{id}/families` + `POST /api/libraries/{id}/families/ai-merge`（AI 归族）+ `PUT|DELETE /api/families/{id}` + `PUT /api/families/{id}/findings` + `DELETE /api/families/{id}/findings/{findingId}`（挂摘自动重算 cross_versions）、`GET /api/meta/filters`、Excel 导出 `GET /api/export/whitebox.xlsx|blackbox.xlsx`（二期；`?batch_id=`/`?library_id=` 限定范围，登录即可，列契约对齐 VOD-SCAN export.py：白盒 20 列/黑盒 21 列）、同步 `POST /api/sync/run`(admin)/`POST /api/batches/{id}/reset-baseline`/`GET /api/sync/status`、`POST /api/admin/reaggregate` + `POST /api/admin/precheck-retry-failed`（批量重试失败/未预审组）、admin 备份/审计接口。
+已实现的 API 面：**以 `internal/api/server.go` 路由表（84 端点）+ `docs/openapi.yaml` 为准**（`/api/docs` 在线文档按 14 个业务域分组）。2026-09-17 实测手工清单漂移 23 条，不再维护文字清单。
 
 ## VOD-SCAN 产物结构（解析器输入；2026-09-01 逐字段二次核实）
 
@@ -84,7 +84,7 @@ docs/                     scanfix-design.md（设计依据）、scanfix-prototyp
 - 确认操作必须区分角色列：`CanConfirmAsDev()`（admin/dev）/`CanConfirmAsTest()`（admin/test）。
 - **安全**：config.json 是明文凭证（用户口令、API token、GitCode token）——`chmod 600`、不入 git、不打进二进制；凭证全在 config.json 不落地数据库。自动化走 `Authorization: Bearer <token>` 或 `X-API-Token`，UI 走 cookie 会话。
 
-## 域模型（15 张业务表）
+## 域模型（19 张表：17 业务 + audit_log + schema_migrations）
 
 ```
 libraries（库：private_repo_url=B + upstream_repo_url=A + dev_owner/test_owner）
@@ -95,7 +95,7 @@ libraries（库：private_repo_url=B + upstream_repo_url=A + dev_owner/test_owne
      ├─ test_suites → test_suite_cases（验证测试集，(batch_id,path) 唯一，重提交=更新）
      └─ fix_commits ──归属──> fix_groups（跨批次聚合；完成组关闭不再聚合）
                                 └─ fix_links（group/commit ↔ 四类条目；commit 行=覆盖组级）
-issue_families（问题族：cross_versions 由族内批次自动计算）+ upstream_prs + audit_log
+issue_families（问题族：cross_versions 由族内批次自动计算）+ upstream_prs + audit_log + user_aliases（人员别名）+ app_settings（运行期配置）
 ```
 
 关键口径（2026-08-31 二次评审定稿，详见设计文档 6.2 状态推进事件表）：
@@ -124,9 +124,9 @@ issue_families（问题族：cross_versions 由族内批次自动计算）+ upst
 - **性能（09-11）**：GetFixGroup 按 id 直查；迁移 0012 补 fix_commits/upstream_prs/fix_groups 关联索引；ListFamilies 消 N+1；问题总表 SQL 分页下推；HTTP gzip + 静态资源内容 ETag/304；`/api/batches`、`/api/families` 聚合端点收敛前端扇出；全站页面请求链并发化 + `/api/stats` 5s 缓存在途合并。
 - **问题族（09-11）**：建族不写套话备注（迁移 0010 清理存量）；自动建族标题不截断（迁移 0011 回填存量）。
 - **PR 状态（09-11）**：移除人工「被拒」，对齐 GitCode 三态（迁移 0013）；回退=原库测试不通过自动重开组，PR 被拒由开发手动「重开」。
-- **UX 评审**：100 条问题清单在 `todo/20260911.md`（P0 三条已修：#25 转问题默认选中、#30 被拒预告、#86 口径——其中 #30 即被拒移除）。
+- **UX 评审**：100 条问题清单在 `todo/20260911.md`（2026-09-17 已分诊重排为 T0/T1/T2/P2；已修仅 #30/#88（迁移 0013 移除「被拒」）；**#25/#86/#10 曾误标已修，实际未修**，列入 T0）。
 
-**遗留待办**：commit_author_whitelist 待用户提供我方 git author 清单配生产；feature-gap（暂缓）；待确认通知提醒；图片附件+灯箱（可移植 autofix attachments）；PR 驱动修复组 M4 灰度观察；UX 清单 `todo/20260911.md` 剩余 97 条按批修。
+**遗留待办**：commit_author_whitelist 待用户提供我方 git author 清单配生产；feature-gap（暂缓）；待确认通知提醒；图片附件+灯箱（可移植 autofix attachments）；PR 驱动修复组 M4 灰度观察；UX 清单 `todo/20260911.md` 按 T0（8 条正确性）→T1（4 条卡死/草稿）→T2 专项包 顺序修。
 
 **前端约定（2026-09-09 定，09-11 补字体回退）**：
 - **字体栈**：正文 `"Segoe UI",-apple-system,"Helvetica Neue",Arial,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif`；等宽 `ui-monospace,Menlo,Consolas,monospace` **末尾必须接正文中文字体回退**（mono 里的中文如「无待确认」无等宽字形，否则回退浏览器默认字体跨机不一致）；`pre,code` 同样。按钮列不要挂 `.mono`（按钮 font-family:inherit 会继承等宽栈）。

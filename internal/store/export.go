@@ -49,14 +49,18 @@ func fileLine(file string, line int) string {
 	return file
 }
 
-// latestPRForFinding 问题经 组级 fix_links→fix_groups→upstream_prs 的最新一条关联 PR
-// （与 loadFindingChain 的口径一致：只走组级 link）。无关联返回 ok=false。
+// latestPRForFinding 问题经 fix_links→fix_groups→upstream_prs 的最新一条关联 PR。
+// 口径与 loadFindingChain/loadChainsBatch 一致：组级 + commit 级关联、只认 source='dev'
+//（AI 预审预选不推进状态机，不计入导出；设计 8.2）。无关联返回 ok=false。
 func (s *Store) latestPRForFinding(ctx context.Context, findingID string) (url, status string, ok bool, err error) {
 	err = s.DB.QueryRowContext(ctx, `
 		SELECT p.pr_url, COALESCE(p.status,'')
 		FROM upstream_prs p WHERE p.deleted_at IS NULL AND p.fix_group_id IN (
-			SELECT l.owner_id FROM fix_links l WHERE l.owner_type='group' AND l.target_type='whitebox_finding' AND l.target_id=?
-		) ORDER BY p.created_at DESC LIMIT 1`, findingID).Scan(&url, &status)
+			SELECT l.owner_id FROM fix_links l WHERE l.owner_type='group' AND l.target_type='whitebox_finding' AND l.target_id=? AND l.source='dev'
+			UNION
+			SELECT c.fix_group_id FROM fix_links l JOIN fix_commits c ON c.id=l.owner_id
+			WHERE l.owner_type='commit' AND l.target_type='whitebox_finding' AND l.target_id=? AND l.source='dev' AND c.deleted_at IS NULL
+		) ORDER BY p.created_at DESC LIMIT 1`, findingID, findingID).Scan(&url, &status)
 	if err == sql.ErrNoRows {
 		return "", "", false, nil
 	}

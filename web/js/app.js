@@ -587,6 +587,16 @@ async function refreshNavBadge(force) {
 
 // ---------- 路由（hash 驱动，刷新保持） ----------
 function go(hash) { location.hash = hash; }
+// 未保存确认内容守卫（F1）：确认面板（data-confirm 卡片）内有输入即标脏，
+// 上一条/下一条跳转前提示，避免填到一半被静默丢弃。路由重渲染时复位。
+function navGuard(hash) {
+  if (PG.confirmDirty && !confirm('确认面板有未保存的内容，离开将丢失。确定离开？')) return;
+  PG.confirmDirty = false;
+  go(hash);
+}
+document.addEventListener('input', (e) => {
+  if (e.target.closest && e.target.closest('[data-confirm]')) PG.confirmDirty = true;
+});
 window.onhashchange = route;
 function setCrumb(html) { document.getElementById('crumb').innerHTML = `<b>${html}</b>`; }
 function setNav(name) {
@@ -610,6 +620,7 @@ function pageError(err) { renderInto(errHint('加载失败：' + err.message)); 
 function route() {
   if (!me) return;
   PG._seq = (PG._seq || 0) + 1; // 每次路由换代次令牌
+  PG.confirmDirty = false; // 页面重渲染即丢弃旧面板的脏标记
   closeModal(); // 关掉悬挂弹窗
   // 同页重载（确认保存等）保持滚动位置；真正跳页回顶部
   const h0 = location.hash || '#/dash';
@@ -1419,8 +1430,8 @@ async function pageIssue(id) {
     renderIntoS(_s, `
       <div style="display:flex;gap:12px;align-items:center;margin-bottom:14px;flex-wrap:wrap">
         <button class="btn btn-sm" onclick="go('#/batch/${x.batch_id}')">← 返回</button>
-        ${prev ? `<button class="btn btn-sm" onclick="go('#/issue/${prev.id}')">‹ 上一条</button>` : '<button class="btn btn-sm" disabled>‹ 上一条</button>'}
-        ${next ? `<button class="btn btn-sm" onclick="go('#/issue/${next.id}')">下一条 ›</button>` : '<button class="btn btn-sm" disabled>下一条 ›</button>'}
+        ${prev ? `<button class="btn btn-sm" onclick="navGuard('#/issue/${prev.id}')">‹ 上一条</button>` : '<button class="btn btn-sm" disabled>‹ 上一条</button>'}
+        ${next ? `<button class="btn btn-sm" onclick="navGuard('#/issue/${next.id}')">下一条 ›</button>` : '<button class="btn btn-sm" disabled>下一条 ›</button>'}
         ${idx >= 0 ? `<span class="mono">${idx + 1} / ${nav.length}</span>` : ''}
         <b style="font-size:17px">${esc(x.finding_key)}</b>
         ${problemTypeTag(x.problem_type)}${x.dev_severity ? severityTag(x.dev_severity) : ''}${statusTag(x.derived_status)}
@@ -1779,7 +1790,7 @@ function issueConfirmPanel(x) {
       <div class="f-row"><label>${isDev ? '说明' : '备注'}</label><textarea id="ic_${role}_note">${esc(note || '')}</textarea></div>
       <button class="btn btn-pri btn-sm" onclick="issueConfirmSave('${role}')">${done ? '修改确认' : '保存确认'}</button>`;
   };
-  return `<div class="card"><div class="card-h"><b>问题确认</b></div><div class="card-b">
+  return `<div class="card" data-confirm><div class="card-h"><b>问题确认</b></div><div class="card-b">
     ${sec('dev', '开发确认')}
     <div style="border-top:1px solid var(--line);margin:14px 0"></div>
     ${sec('test', '测试确认')}
@@ -1917,8 +1928,8 @@ async function pageCase(typ, id) {
     renderIntoS(_s, `
       <div style="display:flex;gap:12px;align-items:center;margin-bottom:14px;flex-wrap:wrap">
         <button class="btn btn-sm" onclick="go('#/batch/${c.batch_id}')">← 返回</button>
-        ${prev ? `<button class="btn btn-sm" onclick="go('#/case/${typ}/${prev.id}')">‹ 上一条</button>` : '<button class="btn btn-sm" disabled>‹ 上一条</button>'}
-        ${next ? `<button class="btn btn-sm" onclick="go('#/case/${typ}/${next.id}')">下一条 ›</button>` : '<button class="btn btn-sm" disabled>下一条 ›</button>'}
+        ${prev ? `<button class="btn btn-sm" onclick="navGuard('#/case/${typ}/${prev.id}')">‹ 上一条</button>` : '<button class="btn btn-sm" disabled>‹ 上一条</button>'}
+        ${next ? `<button class="btn btn-sm" onclick="navGuard('#/case/${typ}/${next.id}')">下一条 ›</button>` : '<button class="btn btn-sm" disabled>下一条 ›</button>'}
         ${idx >= 0 ? `<span class="mono">${idx + 1} / ${nav.length}</span>` : ''}
         <b style="font-size:17px">${esc(c.case_key)}</b>
         ${tag('t-pri', caseTypeName[typ] || typ)}${severityTag(c.level)}${compileTag(c.compile_status)}
@@ -1994,7 +2005,7 @@ function caseConfirmPanel(c, typ) {
       <div class="f-row"><label>${isDev ? '说明' : '备注'}</label><textarea id="cc_${role}_note">${esc(note || '')}</textarea></div>
       <button class="btn btn-pri btn-sm" onclick="caseConfirmSave('${typ}','${role}')">${done ? '修改结果' : '保存结果'}</button>`;
   };
-  return `<div class="card"><div class="card-h"><b>执行确认</b></div><div class="card-b">
+  return `<div class="card" data-confirm><div class="card-h"><b>执行确认</b></div><div class="card-b">
     ${sec('dev', '开发执行')}
     <div style="border-top:1px solid var(--line);margin:14px 0"></div>
     ${sec('test', '测试执行')}

@@ -231,6 +231,13 @@ func (s *Store) UpdatePR(ctx context.Context, id string, in PRInput, by string) 
 			return nil, err
 		}
 	}
+	// 人工改 PR 状态与自动同步同口径联动组状态（ merged→修复完成 / closed→修复中 ）：
+	// 之前只有自动路径联动，人工改「已合入」组状态不动（D2）。
+	if in.Status != nil && cur.FixGroupID != "" {
+		if err := s.SetGroupStatusFromPR(ctx, cur.FixGroupID, cur.Status); err != nil {
+			return nil, err
+		}
+	}
 	return s.GetPR(ctx, id)
 }
 
