@@ -3,25 +3,44 @@ info:
   title: scanfix API
   version: 0.1.0
   description: VOD-SCAN 扫描修复协作平台 API。认证：UI 走 cookie 会话，自动化走 Bearer / X-API-Token。
+tags:
+  - { name: 系统, description: 健康检查与在线文档 }
+  - { name: 认证, description: 登录/会话/当前用户 }
+  - { name: 库与批次, description: 库登记、批次注册与同步状态 }
+  - { name: 白盒问题, description: 扫描问题列表/详情/双角色确认 }
+  - { name: 复核台账与报告, description: AI 复核处置台账（review-ledger）与批次 md 报告 }
+  - { name: 用例, description: 白盒 demo/黑盒/灰盒用例与执行确认 }
+  - { name: 验证测试集, description: 开发提交的 fix_verify 测试集与验证点选 }
+  - { name: 修复组, description: PR/commit 驱动的修复组、AI 预审与关联 }
+  - { name: 问题族, description: 跨版本问题聚类（族） }
+  - { name: 目标库 PR, description: 原库 PR 跟踪（白名单自动拉取 + 人工录入） }
+  - { name: 统计, description: 漏斗/成员产出/库进度 }
+  - { name: 同步, description: 手动触发与状态查询 }
+  - { name: 导出, description: Excel 导出（跟随筛选） }
+  - { name: 配置与管理, description: 元数据、问题类型、人员别名、备份、审计、重排等 admin 运维 }
 paths:
   /api/health:
     get:
+      tags: [系统]
       summary: 健康检查
       responses:
         '200':
           description: ok
   /api/docs:
     get:
+      tags: [系统]
       summary: 在线 API 文档（内嵌渲染 openapi.yaml）
       responses:
         '200': { description: HTML }
   /api/openapi.yaml:
     get:
+      tags: [系统]
       summary: 本 OpenAPI 规格原文
       responses:
         '200': { description: YAML }
   /api/auth/login:
     post:
+      tags: [认证]
       summary: 登录（种会话 cookie）
       requestBody:
         required: true
@@ -38,20 +57,24 @@ paths:
         '401': { description: 用户名或密码错误 }
   /api/auth/me:
     get:
+      tags: [认证]
       summary: 当前身份
       responses:
         '200': { description: 身份信息 }
   /api/auth/logout:
     post:
+      tags: [认证]
       summary: 登出（销毁会话 cookie）
       responses:
         '200': { description: 已登出 }
   /api/libraries:
     get:
+      tags: [库与批次]
       summary: 库列表
       responses:
         '200': { description: 库数组 }
     post:
+      tags: [库与批次]
       summary: 注册库（admin）
       requestBody:
         required: true
@@ -72,28 +95,33 @@ paths:
         '201': { description: 已创建 }
   /api/libraries/{id}:
     get:
+      tags: [库与批次]
       summary: 库详情
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
       responses:
         '200': { description: 库 }
         '404': { description: 不存在 }
     put:
+      tags: [库与批次]
       summary: 更新库（admin；名称/owner/仓库地址等）
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
       responses:
         '200': { description: 已更新 }
     delete:
+      tags: [库与批次]
       summary: 删除库（admin；单事务级联软删全部子表，并清理 mirror 目录）
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
       responses:
         '200': { description: 已删除 }
   /api/libraries/{id}/batches:
     get:
+      tags: [库与批次]
       summary: 库的扫描批次列表
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
       responses:
         '200': { description: 批次数组 }
     post:
+      tags: [库与批次]
       summary: 登记扫描批次（admin；框架版本/批次日期人工标注）
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
       requestBody:
@@ -113,35 +141,41 @@ paths:
         '201': { description: 已创建 }
   /api/batches/{id}:
     get:
+      tags: [库与批次]
       summary: 批次详情
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
       responses:
         '200': { description: 批次 }
         '404': { description: 不存在 }
     put:
+      tags: [库与批次]
       summary: 更新批次（admin；框架版本/批次日期/base_branch/product_path 等人工标注字段；自动发现批次编辑保存即确认）
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
       responses:
         '200': { description: 已更新 }
     delete:
+      tags: [库与批次]
       summary: 删除批次（admin；单事务级联软删该批次四类条目/测试集/fix_commits）
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
       responses:
         '200': { description: 已删除 }
   /api/batches/{id}/reset-baseline:
     post:
+      tags: [库与批次]
       summary: 重置产物基线（admin；force push/分支重建致基线祖先校验失败后，清空基线与 head 重新定位）
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
       responses:
         '200': { description: 已重置 }
   /api/batches/{id}/findings:
     get:
+      tags: [白盒问题]
       summary: 批次白盒问题列表（含开发/测试双列）
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
       responses:
         '200': { description: 问题数组 }
   /api/findings/{id}/dev-confirm:
     put:
+      tags: [白盒问题]
       summary: 开发确认（dev/admin）
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
       requestBody:
@@ -162,6 +196,7 @@ paths:
         '200': { description: 已保存 }
   /api/findings/{id}/test-confirm:
     put:
+      tags: [白盒问题]
       summary: 测试确认（test/admin）
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
       requestBody:
@@ -178,70 +213,83 @@ paths:
         '200': { description: 已保存 }
   /api/stats:
     get:
+      tags: [统计]
       summary: 概览统计
       responses:
         '200': { description: 统计对象 }
   /api/batches/{id}/cases:
     get:
+      tags: [用例]
       summary: 批次用例列表（?tab=demo|blackbox|graybox，双角色列）
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
       responses:
         '200': { description: 用例数组 }
   /api/cases/{type}/{id}:
     get:
+      tags: [用例]
       summary: 用例详情（type=demo|blackbox|graybox）
       responses:
         '200': { description: 用例 }
         '404': { description: 不存在 }
   /api/cases/{type}/{id}/dev-confirm:
     put:
+      tags: [用例]
       summary: 用例开发列确认（dev/admin，body {result,note,ptype,severity,root_cause,ref_links}——后四个对齐白盒问题确认字段，迁移 0008 起；转出问题时继承）
       responses:
         '200': { description: ok }
         '403': { description: 需要开发角色 }
   /api/cases/{type}/{id}/test-confirm:
     put:
+      tags: [用例]
       summary: 用例测试列确认（test/admin，body {result,note}）
       responses:
         '200': { description: ok }
         '403': { description: 需要测试角色 }
   /api/cases/{type}/{id}/to-issue:
     post:
+      tags: [用例]
       summary: 用例转问题/关联问题（三角色；body {finding_id?}，空=转出 case_found 新问题）
       responses:
         '200': { description: '{finding_id}' }
   /api/issues/{id}:
     get:
+      tags: [白盒问题]
       summary: 问题详情聚合（raw + 确认记录 + 修复组/commits + 验证链 + 时间线）
       responses:
         '200': { description: 详情 }
         '404': { description: 不存在 }
   /api/fix-groups:
     get:
+      tags: [修复组]
       summary: 修复组列表（?library_id=&status=，status 为中文取值 待确认|修复中|修复完成）
       responses:
         '200': { description: 组数组 }
   /api/fix-groups/{id}:
     get:
+      tags: [修复组]
       summary: 修复组详情（commits + 组级 links + commit 覆盖）
       responses:
         '200': { description: '{group, commit_overrides}' }
     put:
+      tags: [修复组]
       summary: 组级确认（dev/admin；body {status,links[]}，status 中文枚举 修复中|修复完成；action=reopen 重开完成组）
       responses:
         '200': { description: ok }
         '403': { description: 需要开发角色 }
     delete:
+      tags: [修复组]
       summary: 删除修复组（dev/admin；软删，组内 commit 保留但不可见）
       responses:
         '200': { description: ok }
   /api/fix-groups/{id}/commits:
     put:
+      tags: [修复组]
       summary: 人工并组/移出（dev/admin；body {commit_id,target_group_id?}，空 target=移出新组）
       responses:
         '200': { description: '{fix_group_id}' }
   /api/fix-commits/{id}/links:
     put:
+      tags: [修复组]
       summary: 单 commit 覆盖关联（dev/admin；body {links[]}，commit 级 fix_links 替代组级继承）
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
       responses:
@@ -249,137 +297,165 @@ paths:
         '403': { description: 需要开发角色 }
   /api/libraries/{id}/link-candidates:
     get:
+      tags: [修复组]
       summary: 修复组四多选下拉的候选条目（该库未闭环四类条目）
       responses:
         '200': { description: '{whitebox_finding:[],whitebox_demo:[],blackbox_case:[],graybox_case:[]}' }
   /api/batches/{id}/test-suites:
     get:
+      tags: [验证测试集]
       summary: 批次验证测试集（含用例与双列验证状态）
       responses:
         '200': { description: 测试集数组 }
   /api/test-suite-cases/{id}/verify:
     put:
+      tags: [验证测试集]
       summary: 测试集验证（test/admin，body {result,note}）
       responses:
         '200': { description: ok }
   /api/test-suite-cases/{id}/dev-verify:
     put:
+      tags: [验证测试集]
       summary: 测试集开发自验（dev/admin，body {result,note}）
       responses:
         '200': { description: ok }
   /api/test-suites/template:
     get:
+      tags: [验证测试集]
       summary: 下载 fix_verify/test-cases.json 空模板
       responses:
         '200': { description: 模板 JSON }
   /api/test-suites/counts:
     get:
+      tags: [验证测试集]
       summary: 测试集计数（按批次聚合的 suite/case 数与验证进度）
       responses:
         '200': { description: 计数对象 }
   /api/upstream-prs:
     get:
+      tags: [目标库 PR]
       summary: 原库 PR 列表（?library_id=）
       responses:
         '200': { description: PR 数组 }
     post:
+      tags: [目标库 PR]
       summary: 人工录入 PR（dev/admin；body {library_id,pr_url,pr_title?,target_branch?,fix_group_id?,status?}）
       responses:
         '201': { description: 创建成功 }
   /api/upstream-prs/{id}:
     put:
+      tags: [目标库 PR]
       summary: 更新 PR（状态等 dev/admin；upstream_test_result/note 三角色均可）
       responses:
         '200': { description: 更新后 PR }
     delete:
+      tags: [目标库 PR]
       summary: 删除 PR 记录（dev/admin；仅删平台记录）
       responses:
         '200': { description: ok }
   /api/stats/funnel:
     get:
+      tags: [统计]
       summary: 三线漏斗 + 按库过程矩阵（口径见设计 6.2）
       responses:
         '200': { description: '{whitebox,blackbox,graybox,matrix}' }
   /api/libraries/{id}/progress:
     get:
+      tags: [统计]
       summary: 库进度概览（工作台列表行）
       responses:
         '200': { description: 进度 }
   /api/sync/run:
     post:
+      tags: [同步]
       summary: 手动触发全量同步（admin；进行中返回 409）
       responses:
         '202': { description: 已开始 }
         '409': { description: 同步进行中 }
   /api/sync/status:
     get:
+      tags: [同步]
       summary: 同步器状态（running/last_run_at/last_error）
       responses:
         '200': { description: 状态 }
   /api/libraries/{id}/families:
     get:
+      tags: [问题族]
       summary: 库内问题族列表（按跨版本覆盖排序，含成员 key）
       responses:
         '200': { description: 族数组 }
     post:
+      tags: [问题族]
       summary: 人工建族（dev/admin，body {title,note?}）
       responses:
         '201': { description: 创建成功 }
   /api/families/{id}:
     put:
+      tags: [问题族]
       summary: 修改问题族标题/备注（dev/admin）
       responses:
         '200': { description: ok }
     delete:
+      tags: [问题族]
       summary: 删族（dev/admin；族内问题自动摘除，不删问题）
       responses:
         '200': { description: ok }
   /api/families/{id}/findings:
     put:
+      tags: [问题族]
       summary: 挂族（dev/admin，body {finding_id}；同库校验，挂后自动重算 cross_versions）
       responses:
         '200': { description: ok }
   /api/families/{id}/findings/{findingId}:
     delete:
+      tags: [问题族]
       summary: 摘族（dev/admin；摘后自动重算 cross_versions）
       responses:
         '200': { description: ok }
   /api/meta/problem-types:
     get:
+      tags: [配置与管理]
       summary: 问题类型枚举（确认面板下拉用；app_settings 配置，缺省内置 崩溃/功能异常/性能/兼容性）
       responses:
         '200': { description: 字符串数组 }
   /api/admin/problem-types:
     put:
+      tags: [配置与管理]
       summary: 设置问题类型枚举（admin；body {types[]}，去空去重保序，至少一个）
       responses:
         '200': { description: 已保存 }
   /api/meta/filters:
     get:
+      tags: [配置与管理]
       summary: 前端筛选器候选值（枚举 + 实际存在的框架版本）
       responses:
         '200': { description: 元数据 }
   /api/admin/reaggregate:
     post:
+      tags: [配置与管理]
       summary: 重聚修复组（admin；解散「待确认且无关联无确认」朴素组按聚合规则重组）
       responses:
         '200': { description: 每库 解散/新建/移动 统计 }
   /api/admin/precheck-retry-failed:
     post:
+      tags: [配置与管理]
       summary: 批量重试失败/未预审组（admin；对全部 failed 或从未预审的非空组逐个入队，全局串行）
       responses:
         '200': { description: '{enqueued}' }
   /api/admin/backups:
     get:
+      tags: [配置与管理]
       summary: 备份快照列表（admin）
       responses:
         '200': { description: 备份文件数组 }
     post:
+      tags: [配置与管理]
       summary: 立即执行一次备份（admin；VACUUM INTO 快照）
       responses:
         '200': { description: 已备份 }
   /api/admin/backups/{name}:
     get:
+      tags: [配置与管理]
       summary: 下载备份文件（admin）
       parameters: [{ name: name, in: path, required: true, schema: { type: string } }]
       responses:
@@ -387,77 +463,92 @@ paths:
         '404': { description: 不存在 }
   /api/admin/audit-log:
     get:
+      tags: [配置与管理]
       summary: 审计日志（admin；?limit= 等筛选）
       responses:
         '200': { description: 审计行数组 }
   /api/fix-groups/{id}/precheck:
     post:
+      tags: [修复组]
       summary: 手动重试 AI 预审（dev/admin；绕过 debounce 立即执行，202 已受理）
       responses:
         '202': { description: 已开始 }
   /api/export/whitebox.xlsx:
     get:
+      tags: [导出]
       summary: 导出白盒问题 Excel（20 列契约；筛选参数与 /api/findings 完全一致（跟随当前筛选全量导出，分页参数忽略））
       responses:
         '200': { description: xlsx 文件 }
   /api/export/blackbox.xlsx:
     get:
+      tags: [导出]
       summary: 导出黑盒用例 Excel（21 列契约；?batch_id=|library_id= 限定范围）
       responses:
         '200': { description: xlsx 文件 }
   /api/libraries/{id}/families/ai-merge:
     post:
+      tags: [问题族]
       summary: AI 归族（dev/admin；pi 分析未挂族问题，挂既有族或建族，返回 {attached,created,skipped}）
       responses:
         '200': { description: 归族结果 }
   /api/fix-groups/{id}/links:
     post:
+      tags: [修复组]
       summary: 添加单条组级关联（dev/admin；body {target_type,target_id}，幂等）
       responses:
         '200': { description: '{created}' }
     delete:
+      tags: [修复组]
       summary: 移除单条组级关联（dev/admin；body {target_type,target_id}）
       responses:
         '200': { description: '{removed}' }
   /api/findings:
     get:
+      tags: [白盒问题]
       summary: 全局问题总表（跨库检索；?library_id/lib_type/family/derived_status/severity/verdict/owner/q/confirmed_by/from/to/sort/desc/page/page_size；derived_status/severity/verdict 支持逗号分隔多值（IN，verdict 为任一列命中，待确认含 NULL）；lib_type=库类型 rn/flutter/sdk；family=none/any/cross 问题族归属；owner=库负责人模糊；sort 白名单 updated_at/finding_key/title/library/severity/dev_verdict/test_verdict；from/to 为 updated_at 的 Unix 秒）
       responses:
         '200': { description: '{total, items}' }
   /api/stats/members:
     get:
+      tags: [统计]
       summary: 按人产出统计（?from=&to= Unix 秒；聚合确认/执行/验证/组确认/PR 录入归因列）
       responses:
         '200': { description: '{username: {...}}' }
   /api/libraries/assign-owners:
     post:
+      tags: [库与批次]
       summary: 批量统一委派开发/测试负责人（admin；body {library_ids[],dev_owner?,test_owner?}，留空不改）
       responses:
         '200': { description: '{assigned}' }
   /api/libraries-progress:
     get:
+      tags: [统计]
       summary: 全库进度一次返回（工作台用，消灭 N+1）
       responses:
         '200': { description: '{library_id: {...}}' }
   /api/batches:
     get:
+      tags: [库与批次]
       summary: 全局批次列表（admin「库与批次」同步状态页用）
       responses:
         '200': { description: 批次数组（含库名/同步状态/条目计数） }
   /api/batches/{id}/review-ledger:
     get:
+      tags: [复核台账与报告]
       summary: 批次白盒复核台账（review-ledger.json 落库；含 decision/disposition/调用方影响/触发路线/去重关系）
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
       responses:
         '200': { description: 台账数组 }
   /api/batches/{id}/reports:
     get:
+      tags: [复核台账与报告]
       summary: 批次报告清单（.ohos-scan/ 下 md 报告；不含正文）
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
       responses:
         '200': { description: '[{kind,title,size}]' }
   /api/batches/{id}/reports/{kind}:
     get:
+      tags: [复核台账与报告]
       summary: 单份批次报告正文（kind=test_analysis/case_review/demo_gen/graybox）
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
@@ -467,26 +558,31 @@ paths:
         '404': { description: 报告不存在 }
   /api/families:
     get:
+      tags: [问题族]
       summary: 全局问题族列表（跨库；问题族页默认视图）
       responses:
         '200': { description: 问题族数组 }
   /api/fix-groups/{id}/pr-commits:
     get:
+      tags: [修复组]
       summary: PR 组 commit 清单（代理 GitCode pulls/{n}/commits，5 分钟缓存；失败 502 降级）
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
       responses:
         '200': { description: '[{sha,message,author,date,html_url}]' }
   /api/admin/regroup-prs:
     post:
+      tags: [配置与管理]
       summary: 存量 PR 组按标题相似度重排并组（admin；链接/PR 随迁目标组并去重，源组软删）
       responses:
         '200': { description: '{merged}' }
   /api/user-aliases:
     get:
+      tags: [配置与管理]
       summary: 人员别名映射列表（登录即可；前端展示名解析用）
       responses:
         '200': { description: 映射数组 }
     post:
+      tags: [配置与管理]
       summary: 新建别名映射（admin；body {platform_username,gitcode_login,git_author?,note?}）
       requestBody:
         required: true
@@ -504,12 +600,14 @@ paths:
         '200': { description: '{id}' }
   /api/user-aliases/{id}:
     put:
+      tags: [配置与管理]
       summary: 更新别名映射（admin；空串=清空该列）
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
       responses:
         '200': { description: '{status}' }
         '404': { description: 映射不存在 }
     delete:
+      tags: [配置与管理]
       summary: 删除别名映射（admin，软删）
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
       responses:
