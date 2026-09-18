@@ -674,9 +674,8 @@ const DASH_COLUMNS = [
     if (r.p.pr_closed) c.push(tag('t-gray', `${r.p.pr_closed} 已关闭`));
     return c.join(' ') || '<span class="mono">—</span>';
   } },
-  { key: '_act', label: '', always: true, render: (r) => r.enterBtn },
 ];
-LISTCOLS.dash = { label: '工作台 · 库列表', columns: DASH_COLUMNS.filter((c) => c.key !== '_act') };
+LISTCOLS.dash = { label: '工作台 · 库列表', columns: DASH_COLUMNS };
 // DASH_CHK 勾选列（仅 admin 拼入列首；批量指派/删除用）
 const DASH_CHK = { key: '_chk', label: '', always: true, thStyle: 'width:30px',
   render: (r) => `<input type="checkbox" class="libchk" value="${r.l.id}" onclick="event.stopPropagation()">` };
@@ -773,15 +772,12 @@ async function pageDash() {
         const batches = exMap[l.id]?.batches || [];
         const total = p.findings_total || 0, done = p.findings_confirmed || 0;
         const pct = total ? Math.round((done / total) * 100) : 0;
-        const latestBatch = batches[0];
         return {
           l, p, pct, done, total,
           path: (l.private_repo_url || '').replace(/^https?:\/\//, ''),
           batchTags: batches.length
-            ? `<div class="btags">${batches.map((x) => `<span class="tag t-gray btag" title="${esc(x.branch_name)}" style="cursor:pointer" onclick="event.stopPropagation();go('#/batch/${x.id}')">${esc(x.branch_name)}</span>`).join('')}</div>`
+            ? `<div class="btags">${batches.map((x) => `<span class="tag t-pri btag" title="${esc(x.branch_name)}" style="cursor:pointer" onclick="event.stopPropagation();go('#/batch/${x.id}')">${esc(x.branch_name)}</span>`).join('')}</div>`
             : '<span class="mono">—</span>',
-          enterBtn: latestBatch
-            ? `<button class="btn btn-sm btn-pri" onclick="go('#/batch/${latestBatch.id}')">进入批次</button>` : '',
         };
       });
     const sorted = applyClientSort(rows, DASH_COLUMNS, df);
