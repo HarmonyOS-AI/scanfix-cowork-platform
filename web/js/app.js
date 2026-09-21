@@ -1319,15 +1319,15 @@ function filteredBbs() {
 }
 // BB_COLUMNS 黑盒用例列定义
 const BB_COLUMNS = [
-  { key: 'case_key', label: '用例', sortable: true, sortVal: (c) => c.case_key, cls: 'mono', render: (c) => `<span class="link mono" onclick="go('#/case/blackbox/${c.id}')">${esc(c.case_key)}</span>` },
+  { key: 'case_key', label: '用例', sortable: true, sortVal: (c) => c.case_key, cls: 'mono', thStyle: 'width:90px', render: (c) => `<span class="link mono" onclick="go('#/case/blackbox/${c.id}')">${esc(c.case_key)}</span>` },
   { key: 'title', label: '标题', sortable: true, sortVal: (c) => c.title, cls: 'desc-cell', title: (c) => c.title, render: (c) => `<div class="clamp2">${esc(c.title)}</div>` },
-  { key: 'module', label: '模块', sortable: true, sortVal: (c) => c.module_code || '', render: (c) => `<div style="font-size:12px">${esc(c.module_name || '—')}</div>${c.module_code ? `<div class="mono">${esc(c.module_code)}</div>` : ''}` },
-  { key: 'level', label: '等级', sortable: true, sortVal: (c) => c.level || '', render: (c) => severityTag(c.level) },
-  { key: 'compile', label: 'Demo 编译', render: (c) => compileTag(c.compile_status) },
-  { key: 'dev', label: '开发结果', render: (c) => ccCaseCell(c, 'dev', 'blackbox') + confirmSub(c.dev_by, c.dev_at) },
-  { key: 'test', label: '测试结果', render: (c) => ccCaseCell(c, 'test', 'blackbox') + confirmSub(c.test_by, c.test_at) },
+  { key: 'module', label: '模块', sortable: true, sortVal: (c) => c.module_code || '', thStyle: 'width:190px', title: (c) => c.module_name || '', render: (c) => `<div style="font-size:12px">${esc(c.module_name || '—')}</div>${c.module_code ? `<div class="mono">${esc(c.module_code)}</div>` : ''}` },
+  { key: 'level', label: '等级', sortable: true, sortVal: (c) => c.level || '', thStyle: 'width:60px', render: (c) => severityTag(c.level) },
+  { key: 'compile', label: 'Demo 编译', thStyle: 'width:90px', render: (c) => compileTag(c.compile_status) },
+  { key: 'dev', label: '开发结果', thStyle: 'width:150px', render: (c) => ccCaseCell(c, 'dev', 'blackbox') + confirmSub(c.dev_by, c.dev_at) },
+  { key: 'test', label: '测试结果', thStyle: 'width:150px', render: (c) => ccCaseCell(c, 'test', 'blackbox') + confirmSub(c.test_by, c.test_at) },
 ];
-LISTCOLS.batch_bb = { label: '批次 · 黑盒用例', columns: BB_COLUMNS };
+LISTCOLS.batch_bb = { label: '批次 · 黑盒用例', columns: BB_COLUMNS, tableCls: 'fixed-tbl' };
 function bbTabHTML() {
   const f = PG.bbFilter;
   const list = applyClientSort(filteredBbs(), BB_COLUMNS, f);
@@ -1375,13 +1375,13 @@ function filteredGbs() {
 }
 // GB_COLUMNS 灰盒用例列定义
 const GB_COLUMNS = [
-  { key: 'case_key', label: '用例', sortable: true, sortVal: (c) => c.case_key, cls: 'mono', render: (c) => `<span class="link mono" onclick="go('#/case/graybox/${c.id}')">${esc(c.case_key)}</span>` },
+  { key: 'case_key', label: '用例', sortable: true, sortVal: (c) => c.case_key, cls: 'mono', thStyle: 'width:130px', render: (c) => `<span class="link mono" onclick="go('#/case/graybox/${c.id}')">${esc(c.case_key)}</span>` },
   { key: 'title', label: '场景', sortable: true, sortVal: (c) => c.title, cls: 'desc-cell', title: (c) => c.title, render: (c) => `<div class="clamp2">${esc(c.title)}</div>` },
-  { key: 'class', label: '归属类', cls: 'mono', render: (c) => { let n = ''; try { n = JSON.parse(c.raw || '{}').class_name || ''; } catch {} return esc(n || c.class_code || '—'); } },
-  { key: 'dev', label: '开发结果', render: (c) => ccCaseCell(c, 'dev', 'graybox') + confirmSub(c.dev_by, c.dev_at) },
-  { key: 'test', label: '测试结果', render: (c) => ccCaseCell(c, 'test', 'graybox') + confirmSub(c.test_by, c.test_at) },
+  { key: 'class', label: '归属类', cls: 'mono', thStyle: 'width:230px', title: (c) => { let n = ''; try { n = JSON.parse(c.raw || '{}').class_name || ''; } catch {} return n || c.class_code || ''; }, render: (c) => { let n = ''; try { n = JSON.parse(c.raw || '{}').class_name || ''; } catch {} return esc(n || c.class_code || '—'); } },
+  { key: 'dev', label: '开发结果', thStyle: 'width:150px', render: (c) => ccCaseCell(c, 'dev', 'graybox') + confirmSub(c.dev_by, c.dev_at) },
+  { key: 'test', label: '测试结果', thStyle: 'width:150px', render: (c) => ccCaseCell(c, 'test', 'graybox') + confirmSub(c.test_by, c.test_at) },
 ];
-LISTCOLS.batch_gb = { label: '批次 · 灰盒用例', columns: GB_COLUMNS };
+LISTCOLS.batch_gb = { label: '批次 · 灰盒用例', columns: GB_COLUMNS, tableCls: 'fixed-tbl' };
 function gbTabHTML() {
   const f = PG.gbFilter;
   const list = applyClientSort(filteredGbs(), GB_COLUMNS, f);

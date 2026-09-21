@@ -225,7 +225,7 @@ func (s *Store) CaseToIssue(ctx context.Context, typ, id, findingID, by string) 
 		INSERT INTO whitebox_findings(id,batch_id,finding_key,title,problem_type,description,
 			dev_problem_type,dev_severity,dev_root_cause,dev_ref_links,
 			test_verdict,test_confirmed_by,test_confirmed_at)
-		VALUES(?,?,?,?,'case_found',?,?,?,?,'是问题',?,strftime('%s','now'))`,
+		VALUES(?,?,?,?,'case_found',?,?,?,?,?,'是问题',?,strftime('%s','now'))`,
 		newID, c.BatchID, key, c.Title,
 		fmt.Sprintf("用例 %s 测试不通过转出的问题。", c.CaseKey),
 		nz(c.DevPtype), nz(c.DevSeverity), nz(c.DevRootCause), nz(c.DevRefLinks), nz(by)); err != nil {
