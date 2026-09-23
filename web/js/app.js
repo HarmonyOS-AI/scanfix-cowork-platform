@@ -1790,10 +1790,9 @@ function issueConfirmPanel(x) {
       <div class="f-row"><label>${isDev ? '说明' : '备注'}</label><textarea id="ic_${role}_note">${esc(note || '')}</textarea></div>
       <button class="btn btn-pri btn-sm" onclick="issueConfirmSave('${role}')">${done ? '修改确认' : '保存确认'}</button>`;
   };
+  // 白盒问题只保留开发确认（2026-09-23 用户定：白盒由开发单侧确认）
   return `<div class="card" data-confirm><div class="card-h"><b>问题确认</b></div><div class="card-b">
     ${sec('dev', '开发确认')}
-    <div style="border-top:1px solid var(--line);margin:14px 0"></div>
-    ${sec('test', '测试确认')}
   </div></div>`;
 }
 
@@ -1970,7 +1969,7 @@ async function pageCase(typ, id) {
       </div></div>`);
   } catch (err) { pageError(err); }
 }
-// 用例吸顶确认面板：开发/测试两节纵列，有权限内联编辑（result 通过/不通过/待测试）
+// 用例吸顶确认面板：测试在上、开发在下（2026-09-23 用户定），两节均可折叠/展开（details，默认展开）
 function caseConfirmPanel(c, typ) {
   const sec = (role, title) => {
     const isDev = role === 'dev';
@@ -1980,22 +1979,23 @@ function caseConfirmPanel(c, typ) {
     const by = isDev ? c.dev_by : c.test_by;
     const at = isDev ? c.dev_at : c.test_at;
     const note = isDev ? c.dev_note : c.test_note;
+    const head = `<summary style="cursor:pointer;padding:2px 0"><b>${title}</b> ${done ? resultTag(result) : tag('t-warn', '待测试')}
+      ${by ? `<span class="mono" style="font-weight:400;font-size:12px;color:var(--sub)"> ${esc(by)} · ${fmtTime(at)}</span>` : ''}</summary>`;
+    let body = '';
     if (!can) {
       const kvRow = (k, v) => `<div class="k">${k}</div><div>${v || '<span class="mono">—</span>'}</div>`;
-      return `<div class="subttl">${title} ${done ? resultTag(result) : tag('t-warn', '待测试')}</div>
-        <div class="kv">
+      body = `<div class="kv" style="margin-top:8px">
           ${kvRow('操作人', by ? `${esc(by)} · ${fmtTime(at)}` : '')}
           ${isDev ? kvRow('问题类型', esc(c.dev_ptype)) + kvRow('问题等级', esc(c.dev_severity))
             + kvRow('根因分析', esc(c.dev_root_cause)) + kvRow('相关资料', refLinksHTML(c.dev_ref_links)) : ''}
           ${kvRow('说明', esc(note))}
         </div>`;
-    }
-    const tmap = { crash: '崩溃', malfunction: '功能异常', case_found: '用例发现' };
-    const curType = tmap[c.dev_ptype] || c.dev_ptype || '';
-    const sevOpts = ['', 'L0', 'L1', 'L2']
-      .map((o) => `<option value="${o}" ${o === (c.dev_severity || '') ? 'selected' : ''}>${o || '不指定'}</option>`).join('');
-    return `<div class="subttl">${title} ${done ? resultTag(result) : tag('t-warn', '待测试')}
-        ${by ? `<span class="mono" style="font-weight:400"> ${esc(by)} · ${fmtTime(at)}</span>` : ''}</div>
+    } else {
+      const tmap = { crash: '崩溃', malfunction: '功能异常', case_found: '用例发现' };
+      const curType = tmap[c.dev_ptype] || c.dev_ptype || '';
+      const sevOpts = ['', 'L0', 'L1', 'L2']
+        .map((o) => `<option value="${o}" ${o === (c.dev_severity || '') ? 'selected' : ''}>${o || '不指定'}</option>`).join('');
+      body = `<div style="margin-top:8px">
       <div class="f-row"><label>执行结果</label>
         <select id="cc_${role}_result">${['通过', '不通过', '待测试'].map((o) => `<option ${o === (result || '待测试') ? 'selected' : ''}>${o}</option>`).join('')}</select></div>
       ${isDev ? `<div class="f-row"><label>问题类型</label>${ptypeSelectHTML('cc_dev_ptype', curType)}</div>
@@ -2003,12 +2003,13 @@ function caseConfirmPanel(c, typ) {
       <div class="f-row"><label>根因分析</label><textarea id="cc_dev_cause" placeholder="问题根因（可选）">${esc(c.dev_root_cause || '')}</textarea></div>
       <div class="f-row"><label>相关资料</label><textarea id="cc_dev_links" placeholder="链接/资料，每行一条（可选）">${esc(c.dev_ref_links || '')}</textarea></div>` : ''}
       <div class="f-row"><label>${isDev ? '说明' : '备注'}</label><textarea id="cc_${role}_note">${esc(note || '')}</textarea></div>
-      <button class="btn btn-pri btn-sm" onclick="caseConfirmSave('${typ}','${role}')">${done ? '修改结果' : '保存结果'}</button>`;
+      <button class="btn btn-pri btn-sm" onclick="caseConfirmSave('${typ}','${role}')">${done ? '修改结果' : '保存结果'}</button></div>`;
+    }
+    return `<details open style="border:1px solid var(--line);border-radius:8px;padding:8px 12px;margin-bottom:10px">${head}${body}</details>`;
   };
   return `<div class="card" data-confirm><div class="card-h"><b>执行确认</b></div><div class="card-b">
-    ${sec('dev', '开发执行')}
-    <div style="border-top:1px solid var(--line);margin:14px 0"></div>
     ${sec('test', '测试执行')}
+    ${sec('dev', '开发执行')}
   </div></div>`;
 }
 // 用例吸顶面板保存（内联，不开弹窗）
