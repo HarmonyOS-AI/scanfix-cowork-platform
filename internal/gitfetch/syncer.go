@@ -401,6 +401,7 @@ func (s *Syncer) syncBatch(ctx context.Context, lib store.Library, m *Mirror, b 
 				slog.Error("解析后处理失败", "batch", b.BranchName, "err", err.Error())
 			}
 		}
+		s.backfillPusher(ctx, m, b, b.BaselineSHA)
 		s.finish(ctx, b, head, b.BaselineSHA, 0, parseErr)
 		return
 	}
@@ -412,6 +413,7 @@ func (s *Syncer) syncBatch(ctx context.Context, lib store.Library, m *Mirror, b 
 			return
 		}
 	}
+	s.backfillPusher(ctx, m, b, baseline)
 
 	// 注意：commitScan=false（PR 驱动模式）时 commits 随后被丢弃，这里仍执行 NewCommits 是刻意的——
 	// 它能探测 baseline 分叉（ErrBaselineDiverged，扫描基线被 force push 改写）并经 finish 落 sync_error 告警。
@@ -473,6 +475,21 @@ func (s *Syncer) syncBatch(ctx context.Context, lib store.Library, m *Mirror, b 
 	slog.Info("批次同步完成", "library", lib.Name, "branch", b.BranchName,
 		"head", short(head), "baseline", short(baseline), "new_fix_commits", newFix)
 	s.finish(ctx, b, head, baseline, lastAt, commitErr)
+}
+
+// backfillPusher 回填批次推送人：产物基线 commit 的作者即推送扫描产物的人。
+// 只在 pushed_by 为空时写（人工编辑过的值不覆盖）；回填失败不阻断同步。
+func (s *Syncer) backfillPusher(ctx context.Context, m *Mirror, b store.ScanBatch, baseline string) {
+	if b.PushedBy != "" || baseline == "" {
+		return
+	}
+	author, err := m.CommitAuthor(ctx, s.gm, baseline)
+	if err != nil || author == "" {
+		return
+	}
+	if err := s.st.SetBatchPushedByIfEmpty(ctx, b.ID, author); err != nil {
+		slog.Error("推送人回填失败", "batch", b.BranchName, "err", err.Error())
+	}
 }
 
 func (s *Syncer) finish(ctx context.Context, b store.ScanBatch, head, baseline string, lastAt int64, err error) {

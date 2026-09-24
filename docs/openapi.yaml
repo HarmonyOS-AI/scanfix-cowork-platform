@@ -149,7 +149,7 @@ paths:
         '404': { description: 不存在 }
     put:
       tags: [库与批次]
-      summary: 更新批次（admin；框架版本/批次日期/base_branch/product_path 等人工标注字段；自动发现批次编辑保存即确认）
+      summary: 更新批次（admin；框架版本/批次日期/base_branch/product_path/pushed_by 等人工标注字段；pushed_by=批次推送人，空时同步自动回填为产物基线 commit 作者；自动发现批次编辑保存即确认）
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
       responses:
         '200': { description: 已更新 }

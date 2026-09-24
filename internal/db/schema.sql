@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS scan_batches (
   batch_date        TEXT,                    -- 如 0824
   base_branch       TEXT,                    -- 对应原仓 A 的基础分支（可选）
   product_path      TEXT,                    -- 产物根前缀（多包仓的包目录，如 packages/share_plus；空=仓根）
+  pushed_by         TEXT,                    -- 批次推送人（=产物基线 commit 作者，同步时自动回填空值，可人工改）
   head_sha          TEXT,
   baseline_sha      TEXT,                    -- 产物基线：.ohos-scan 最后一次变更的 commit
   last_commit_at    INTEGER,

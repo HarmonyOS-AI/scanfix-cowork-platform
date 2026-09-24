@@ -363,6 +363,16 @@ var migrations = []migration{
 			return nil
 		},
 	},
+	{
+		// 批次推送人：=产物基线 commit 作者（同步时自动回填空值；编辑批次可人工改）。
+		ID: "0021_batch_pushed_by",
+		Up: func(ctx context.Context, d *sql.DB) error {
+			if _, err := d.ExecContext(ctx, `ALTER TABLE scan_batches ADD COLUMN pushed_by TEXT`); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+				return err
+			}
+			return nil
+		},
+	},
 }
 
 // runMigrations 按 schema_migrations 台账幂等重放未应用的迁移；迁移前对当前库做 VACUUM INTO 快照。

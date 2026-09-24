@@ -249,6 +249,15 @@ func (m *Mirror) CommitTime(ctx context.Context, mng *Manager, sha string) (int6
 	return t, nil
 }
 
+// CommitAuthor 取 commit 作者名（%an；批次推送人=产物基线 commit 作者）。
+func (m *Mirror) CommitAuthor(ctx context.Context, mng *Manager, sha string) (string, error) {
+	out, err := mng.run(ctx, "", "-C", m.Dir, "log", "-1", "--format=%an", sha)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
 // Diff 取 commit 的 message+diff 全文（预审输入；调用方控制截断）。
 func (m *Mirror) Diff(ctx context.Context, mng *Manager, sha string) (string, error) {
 	out, err := mng.run(ctx, "", "-C", m.Dir, "show", "--format=%s%n%an <%ae>%n%ad%n", sha)

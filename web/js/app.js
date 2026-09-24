@@ -657,13 +657,14 @@ function route() {
 }
 
 // ==================== 1. 工作台 #/dash ====================
-PG.dashFilter = PG.dashFilter || { type: '', owner: '', todo: [], q: '', branch: '', sort: '', desc: false };
+PG.dashFilter = PG.dashFilter || { type: '', owner: '', todo: [], q: '', branch: '', pusher: '', sort: '', desc: false };
 // DASH_COLUMNS 工作台库列表列定义（客户端排序用 sortVal）
 const DASH_COLUMNS = [
   { key: 'name', label: '库', sortable: true, sortVal: (r) => r.l.name, render: (r) => `<b>${esc(r.l.name)}</b> ${r.l.project_type ? tag('t-pri', r.l.project_type.toUpperCase()) : ''}<div class="mono" style="font-size:11px">${esc(r.path)}</div>` },
   { key: 'tags', label: '标签', render: (r) => tagsHTML(r.l.tags) },
   { key: 'owners', label: '责任人', sortable: true, sortVal: (r) => r.l.dev_owner || '', render: (r) => ownerCell(r.l.dev_owner, r.l.test_owner) },
   { key: 'batches', label: '扫描批次', thStyle: 'min-width:180px', render: (r) => r.batchTags },
+  { key: 'pusher', label: '推送人', thStyle: 'white-space:nowrap', render: (r) => r.pushers || '<span class="mono">—</span>' },
   { key: 'findings', label: '白盒问题确认', sortable: true, sortVal: (r) => r.pct, render: (r) => `<span class="mono">${r.done}/${r.total}</span>` },
   { key: 'demo', label: '白盒用例(开/测)', sortable: true, sortVal: (r) => r.p.demo_total || 0, render: (r) => `<span class="mono">${r.p.demo_dev_pass || 0}/${r.p.demo_total || 0} · ${r.p.demo_test_pass || 0}/${r.p.demo_total || 0}</span>` },
   { key: 'bb', label: '黑盒用例(开/测)', sortable: true, sortVal: (r) => r.p.bb_total || 0, render: (r) => `<span class="mono">${r.p.bb_dev_pass || 0}/${r.p.bb_total || 0} · ${r.p.bb_test_pass || 0}/${r.p.bb_total || 0}</span>` },
@@ -766,6 +767,12 @@ async function pageDash() {
           const br = df.branch.toLowerCase();
           if (!(exMap[l.id]?.batches || []).some((x) => (x.branch_name || '').toLowerCase().includes(br))) return false;
         }
+        if (df.pusher) {
+          // 推送人筛选：任一批次推送人匹配即保留（匹配原始 git 作者名和别名映射后的显示名）
+          const pu = df.pusher.toLowerCase();
+          if (!(exMap[l.id]?.batches || []).some((x) => (x.pushed_by || '').toLowerCase().includes(pu)
+            || (x.pushed_by && aliasName(x.pushed_by).toLowerCase().includes(pu)))) return false;
+        }
         if (df.q) {
           const q = df.q.toLowerCase();
           if (!((l.name || '') + (l.private_repo_url || '') + (l.dev_owner || '') + (l.test_owner || '')).toLowerCase().includes(q)) return false;
@@ -783,6 +790,8 @@ async function pageDash() {
           batchTags: batches.length
             ? `<div class="btags">${batches.map((x) => `<span class="tag t-pri btag" title="${esc(x.branch_name)}" style="cursor:pointer" onclick="event.stopPropagation();go('#/batch/${x.id}')">${esc(x.branch_name)}</span>`).join('')}</div>`
             : '<span class="mono">—</span>',
+          // 推送人：一库多批次时去重展示（套作者别名映射，与修复组作者口径一致）
+          pushers: [...new Set(batches.map((x) => x.pushed_by).filter(Boolean))].map((n) => esc(aliasName(n))).join('、'),
         };
       });
     const sorted = applyClientSort(rows, DASH_COLUMNS, df);
@@ -799,6 +808,7 @@ async function pageDash() {
         ${fItem('标签', msHTML('d_tags', dashTagOpts, df.tags || []))}
         ${fItem('待办', msHTML('d_todo', ['有待确认问题', '有待确认修复组'], df.todo))}
         ${fItem('批次分支', `<input type="text" id="d_branch" placeholder="如 0.72" style="width:110px" value="${esc(df.branch || '')}">`)}
+        ${fItem('推送人', `<input type="text" id="d_pusher" placeholder="批次推送人" style="width:110px" value="${esc(df.pusher || '')}">`)}
         ${fItem('关键字', `<input type="text" id="d_q" placeholder="库名/地址/负责人" style="width:170px" value="${esc(df.q || '')}">`)}
         <div class="f-actions">
           <button class="btn btn-pri btn-sm" id="dApply">筛选</button>
@@ -827,6 +837,7 @@ async function pageDash() {
       df.owner = document.getElementById('d_owner').value.trim();
       df.todo = msValue(null, 'd_todo'); df.tags = msValue(null, 'd_tags');
       df.branch = document.getElementById('d_branch').value.trim();
+      df.pusher = document.getElementById('d_pusher').value.trim();
       df.q = document.getElementById('d_q').value.trim();
       pageDash();
     };
@@ -837,8 +848,8 @@ async function pageDash() {
       document.getElementById('assignTestBtn').onclick = () => openAssignOwner('test');
       document.getElementById('batchDelLibs').onclick = batchDelLibs;
     }
-    document.getElementById('dClear').onclick = () => { PG.dashFilter = { type: '', owner: '', todo: [], tags: [], q: '', branch: '', sort: df.sort, desc: df.desc }; pageDash(); };
-    bindEnter(['d_owner', 'd_branch', 'd_q'], apply);
+    document.getElementById('dClear').onclick = () => { PG.dashFilter = { type: '', owner: '', todo: [], tags: [], q: '', branch: '', pusher: '', sort: df.sort, desc: df.desc }; pageDash(); };
+    bindEnter(['d_owner', 'd_branch', 'd_pusher', 'd_q'], apply);
   } catch (err) { pageError(err); }
 }
 
@@ -943,6 +954,7 @@ async function pageBatch(batchId) {
           <div class="k">目标仓</div><div class="mono">${esc(lib.upstream_repo_url)}</div>
           <div class="k">开发 / 测试</div><div>${esc(lib.dev_owner || '—')} / ${esc(lib.test_owner || '—')}</div>
           <div class="k">基础分支 / 产物路径</div><div class="mono">${esc(b.base_branch || '—')} / ${esc(b.product_path || '仓根')}</div>
+          <div class="k">推送人</div><div>${b.pushed_by ? esc(aliasName(b.pushed_by)) : '—'}</div>
           <div class="k">基线 / 同步状态</div><div class="mono">${sha8(b.baseline_sha)} · ${{ok:'正常',failed:'失败',syncing:'同步中',pending:'待同步'}[b.sync_status] || esc(b.sync_status || '待同步')}</div>
         </div>
       </div></div>
@@ -3184,6 +3196,7 @@ function renderAdmin(_s) {
       <td class="mono" colspan="2" style="padding-left:34px"><span class="link btag" title="${esc(b.branch_name)}" onclick="go('#/batch/${b.id}')">${esc(b.branch_name)}</span>
         ${b.auto_registered ? ' ' + tag('t-warn', '自动发现·待确认') : ''}</td>
       <td class="mono" style="font-size:11px">${esc(b.framework_version || '—')} · ${esc(b.batch_date || '—')}${b.product_path ? ' · ' + esc(b.product_path) : ''}</td>
+      <td style="font-size:12px;white-space:nowrap">${b.pushed_by ? esc(aliasName(b.pushed_by)) : '<span class="mono">—</span>'}</td>
       <td class="mono">${fmtTime(b.last_synced_at)}</td>
       <td>${syncStatusTag(b.sync_status)}</td>
       <td class="mono" style="font-size:11px;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(b.sync_error || '')}">${esc(b.sync_error || '—')}</td>
@@ -3198,8 +3211,8 @@ function renderAdmin(_s) {
       if (PG.admExpand[l.id]) {
         const bRows = l._bs.filter((b) => !alf.status || b.sync_status === alf.status);
         h += `<tr><td colspan="${cols.length}" style="padding:0"><table style="width:100%">
-          <tr style="background:var(--gray-bg)"><th colspan="2">分支</th><th>版本 · 日期 · 产物路径</th><th>上次同步</th><th>状态</th><th>错误</th><th></th></tr>
-          ${bRows.map(batchRow).join('') || '<tr><td class="empty" colspan="7">无批次（可点下方登记）</td></tr>'}</table></td></tr>`;
+          <tr style="background:var(--gray-bg)"><th colspan="2">分支</th><th>版本 · 日期 · 产物路径</th><th>推送人</th><th>上次同步</th><th>状态</th><th>错误</th><th></th></tr>
+          ${bRows.map(batchRow).join('') || '<tr><td class="empty" colspan="8">无批次（可点下方登记）</td></tr>'}</table></td></tr>`;
       }
       return h;
     }).join('');
@@ -3336,6 +3349,7 @@ async function openEditBatch(id) {
         <div class="f-row"><label>批次日期</label><input type="text" id="eb_date" value="${esc(b.batch_date || '')}"></div>
       </div>
       <div class="f-row"><label>基础分支（可选）</label><input type="text" id="eb_base" value="${esc(b.base_branch || '')}"></div>
+      <div class="f-row"><label>推送人（可选；空时同步自动回填为产物基线 commit 作者）</label><input type="text" id="eb_pusher" value="${esc(b.pushed_by || '')}"></div>
       <div class="f-row"><label>产物路径（多包仓填包目录，如 packages/share_plus；空=仓根，同步时自动探测）</label><input type="text" id="eb_pp" value="${esc(b.product_path || '')}"></div>
     </div>
     <div class="modal-f"><button class="btn" onclick="closeModal()">取消</button>
@@ -3349,6 +3363,7 @@ async function submitEditBatch(id) {
       batch_date: document.getElementById('eb_date').value.trim(),
       base_branch: document.getElementById('eb_base').value.trim(),
       product_path: document.getElementById('eb_pp').value.trim(),
+      pushed_by: document.getElementById('eb_pusher').value.trim(),
     });
     closeModal(); pageAdmin();
   } catch (err) { alert(err.message); }

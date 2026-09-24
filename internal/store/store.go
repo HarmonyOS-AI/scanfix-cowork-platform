@@ -260,6 +260,7 @@ type ScanBatch struct {
 	BatchDate        string `json:"batch_date"`
 	BaseBranch       string `json:"base_branch"`
 	ProductPath      string `json:"product_path"` // 产物根前缀（多包仓包目录，空=仓根）
+	PushedBy         string `json:"pushed_by"`    // 批次推送人（基线 commit 作者，同步自动回填空值，可人工改）
 	HeadSHA          string `json:"head_sha"`
 	BaselineSHA      string `json:"baseline_sha"`
 	LastSyncedAt     int64  `json:"last_synced_at"`
@@ -276,19 +277,20 @@ type BatchInput struct {
 	BatchDate        *string `json:"batch_date"`
 	BaseBranch       *string `json:"base_branch"`
 	ProductPath      *string `json:"product_path"`
+	PushedBy         *string `json:"pushed_by"` // 批次推送人（人工修正用；同步只回填空值）
 }
 
 const batchCols = `id,library_id,branch_name,COALESCE(framework_version,''),COALESCE(batch_date,''),
 	COALESCE(base_branch,''),COALESCE(head_sha,''),COALESCE(baseline_sha,''),
 	COALESCE(last_synced_at,0),COALESCE(sync_status,'pending'),COALESCE(sync_error,''),
-	COALESCE(created_by,''),created_at,COALESCE(auto_registered,0),COALESCE(product_path,'')`
+	COALESCE(created_by,''),created_at,COALESCE(auto_registered,0),COALESCE(product_path,''),COALESCE(pushed_by,'')`
 
 func scanBatch(sc interface{ Scan(...any) error }) (*ScanBatch, error) {
 	var b ScanBatch
 	var autoReg int
 	if err := sc.Scan(&b.ID, &b.LibraryID, &b.BranchName, &b.FrameworkVersion, &b.BatchDate,
 		&b.BaseBranch, &b.HeadSHA, &b.BaselineSHA, &b.LastSyncedAt, &b.SyncStatus, &b.SyncError,
-		&b.CreatedBy, &b.CreatedAt, &autoReg, &b.ProductPath); err != nil {
+		&b.CreatedBy, &b.CreatedAt, &autoReg, &b.ProductPath, &b.PushedBy); err != nil {
 		return nil, err
 	}
 	b.AutoRegistered = autoReg != 0
@@ -327,6 +329,7 @@ func (s *Store) ListAllBatches(ctx context.Context) ([]ScanBatchWithLib, error) 
 		       COALESCE(b.base_branch,''),COALESCE(b.head_sha,''),COALESCE(b.baseline_sha,''),
 		       COALESCE(b.last_synced_at,0),COALESCE(b.sync_status,'pending'),COALESCE(b.sync_error,''),
 		       COALESCE(b.created_by,''),b.created_at,COALESCE(b.auto_registered,0),COALESCE(b.product_path,''),
+		       COALESCE(b.pushed_by,''),
 		       COALESCE(l.name,''),COALESCE(l.project_type,'')
 		FROM scan_batches b JOIN libraries l ON l.id=b.library_id
 		WHERE b.deleted_at IS NULL AND l.deleted_at IS NULL ORDER BY b.created_at DESC`)
@@ -340,7 +343,7 @@ func (s *Store) ListAllBatches(ctx context.Context) ([]ScanBatchWithLib, error) 
 		var autoReg int
 		if err := rows.Scan(&b.ID, &b.LibraryID, &b.BranchName, &b.FrameworkVersion, &b.BatchDate,
 			&b.BaseBranch, &b.HeadSHA, &b.BaselineSHA, &b.LastSyncedAt, &b.SyncStatus, &b.SyncError,
-			&b.CreatedBy, &b.CreatedAt, &autoReg, &b.ProductPath, &b.LibraryName, &b.LibraryType); err != nil {
+			&b.CreatedBy, &b.CreatedAt, &autoReg, &b.ProductPath, &b.PushedBy, &b.LibraryName, &b.LibraryType); err != nil {
 			return nil, err
 		}
 		b.AutoRegistered = autoReg != 0
@@ -405,9 +408,12 @@ func (s *Store) UpdateBatch(ctx context.Context, id string, in BatchInput) (*Sca
 	if in.ProductPath != nil {
 		cur.ProductPath = *in.ProductPath
 	}
+	if in.PushedBy != nil {
+		cur.PushedBy = *in.PushedBy
+	}
 	if _, err := s.DB.ExecContext(ctx, `
-		UPDATE scan_batches SET branch_name=?,framework_version=?,batch_date=?,base_branch=?,product_path=?,auto_registered=0 WHERE id=?`,
-		cur.BranchName, nz(cur.FrameworkVersion), nz(cur.BatchDate), nz(cur.BaseBranch), nz(cur.ProductPath), id); err != nil {
+		UPDATE scan_batches SET branch_name=?,framework_version=?,batch_date=?,base_branch=?,product_path=?,pushed_by=?,auto_registered=0 WHERE id=?`,
+		cur.BranchName, nz(cur.FrameworkVersion), nz(cur.BatchDate), nz(cur.BaseBranch), nz(cur.ProductPath), nz(cur.PushedBy), id); err != nil {
 		return nil, err
 	}
 	return s.GetBatch(ctx, id)
@@ -784,6 +790,13 @@ func (s *Store) AutoRegisterLibrary(ctx context.Context, name, privateURL, upstr
 // SetBatchProductPath 落库自动探测的产物根前缀（不清 auto_registered）。
 func (s *Store) SetBatchProductPath(ctx context.Context, batchID, productPath string) error {
 	_, err := s.DB.ExecContext(ctx, `UPDATE scan_batches SET product_path=? WHERE id=?`, nz(productPath), batchID)
+	return err
+}
+
+// SetBatchPushedByIfEmpty 回填批次推送人（只在空值时写，人工编辑过的值不覆盖）。
+func (s *Store) SetBatchPushedByIfEmpty(ctx context.Context, batchID, pushedBy string) error {
+	_, err := s.DB.ExecContext(ctx,
+		`UPDATE scan_batches SET pushed_by=? WHERE id=? AND (pushed_by IS NULL OR pushed_by='')`, nz(pushedBy), batchID)
 	return err
 }
 

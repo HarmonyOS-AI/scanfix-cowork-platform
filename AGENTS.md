@@ -88,7 +88,7 @@ docs/                     scanfix-design.md（设计依据）、scanfix-prototyp
 
 ```
 libraries（库：private_repo_url=B + upstream_repo_url=A + dev_owner/test_owner）
- └─ scan_batches（批次 = 库×扫描分支，framework_version/batch_date 人工标注，baseline_sha=产物基线）
+ └─ scan_batches（批次 = 库×扫描分支，framework_version/batch_date 人工标注，baseline_sha=产物基线，pushed_by=推送人[基线 commit 作者，同步回填空值]）
      ├─ whitebox_findings / whitebox_demos / blackbox_cases / graybox_cases（四类条目，各带 dev_*/test_* 双列）
      │   └─ 用例三表有 related_finding_id（关联既有问题）/derived_finding_id（转出 case_found 问题）
      ├─ whitebox_review_ledger（复核台账：review-ledger.json，纯产物）+ batch_reports（四份 md 报告原文）
