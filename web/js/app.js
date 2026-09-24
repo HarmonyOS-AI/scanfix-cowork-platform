@@ -1769,8 +1769,10 @@ function issueConfirmPanel(x) {
       return `<div class="subttl">${title} ${done ? verdictTag(verdict) : tag('t-warn', '待确认')}</div>
         <div class="kv">
           ${kvRow('确认人', by ? `${esc(by)} · ${fmtTime(at)}` : '')}
-          ${isDev ? kvRow('问题类型', esc(x.dev_problem_type)) + kvRow('问题等级', esc(x.dev_severity))
-            + kvRow('根因分析', esc(x.dev_root_cause)) + kvRow('相关资料', refLinksHTML(x.dev_ref_links)) : ''}
+          ${isDev ? kvRow('问题类型', esc(x.dev_problem_type)) + kvRow('问题类型分析', esc(x.dev_ptype_analysis))
+            + kvRow('问题影响分析', esc(x.dev_impact_analysis)) + kvRow('问题等级', esc(x.dev_severity))
+            + kvRow('根因分析', esc(x.dev_root_cause)) + kvRow('修复优先级分析', esc(x.dev_priority_analysis))
+            + kvRow('修复方案', esc(x.dev_fix_plan)) + kvRow('相关资料', refLinksHTML(x.dev_ref_links)) : ''}
           ${kvRow(isDev ? '说明' : '备注', esc(note))}
         </div>`;
     }
@@ -1784,8 +1786,12 @@ function issueConfirmPanel(x) {
       <div class="f-row"><label>判定</label>
         <select id="ic_${role}_verdict">${['是问题', '非问题', '待确认'].map((o) => `<option ${o === (verdict || '待确认') ? 'selected' : ''}>${o}</option>`).join('')}</select></div>
       ${isDev ? `<div class="f-row"><label>问题类型</label>${ptypeSelectHTML('ic_dev_ptype', curType)}</div>
+      <div class="f-row"><label>问题类型分析</label><textarea id="ic_dev_ptype_analysis" placeholder="为什么属于该类型（可选）">${esc(x.dev_ptype_analysis || '')}</textarea></div>
+      <div class="f-row"><label>问题影响分析</label><textarea id="ic_dev_impact_analysis" placeholder="影响范围/表现（可选）">${esc(x.dev_impact_analysis || '')}</textarea></div>
       <div class="f-row"><label>问题等级</label><select id="ic_dev_sev">${sevs}</select></div>
       <div class="f-row"><label>根因分析</label><textarea id="ic_dev_cause" placeholder="问题根因（可选）">${esc(x.dev_root_cause || '')}</textarea></div>
+      <div class="f-row"><label>修复优先级分析</label><textarea id="ic_dev_priority_analysis" placeholder="修复紧急度/依赖（可选）">${esc(x.dev_priority_analysis || '')}</textarea></div>
+      <div class="f-row"><label>修复方案</label><textarea id="ic_dev_fix_plan" placeholder="拟采用的修复思路（可选）">${esc(x.dev_fix_plan || '')}</textarea></div>
       <div class="f-row"><label>相关资料</label><textarea id="ic_dev_links" placeholder="链接/资料，每行一条（可选）">${esc(x.dev_ref_links || '')}</textarea></div>` : ''}
       <div class="f-row"><label>${isDev ? '说明' : '备注'}</label><textarea id="ic_${role}_note">${esc(note || '')}</textarea></div>
       <button class="btn btn-pri btn-sm" onclick="issueConfirmSave('${role}')">${done ? '修改确认' : '保存确认'}</button>`;
@@ -1808,6 +1814,10 @@ async function issueConfirmSave(role) {
     body.severity = document.getElementById('ic_dev_sev').value;
     body.root_cause = document.getElementById('ic_dev_cause').value.trim();
     body.ref_links = document.getElementById('ic_dev_links').value.trim();
+    body.ptype_analysis = document.getElementById('ic_dev_ptype_analysis').value.trim();
+    body.impact_analysis = document.getElementById('ic_dev_impact_analysis').value.trim();
+    body.priority_analysis = document.getElementById('ic_dev_priority_analysis').value.trim();
+    body.fix_plan = document.getElementById('ic_dev_fix_plan').value.trim();
   }
   try {
     await apiPut(`/api/findings/${x.id}/${role}-confirm`, body);
@@ -1986,8 +1996,10 @@ function caseConfirmPanel(c, typ) {
       const kvRow = (k, v) => `<div class="k">${k}</div><div>${v || '<span class="mono">—</span>'}</div>`;
       body = `<div class="kv" style="margin-top:8px">
           ${kvRow('操作人', by ? `${esc(by)} · ${fmtTime(at)}` : '')}
-          ${isDev ? kvRow('问题类型', esc(c.dev_ptype)) + kvRow('问题等级', esc(c.dev_severity))
-            + kvRow('根因分析', esc(c.dev_root_cause)) + kvRow('相关资料', refLinksHTML(c.dev_ref_links)) : ''}
+          ${isDev ? kvRow('问题类型', esc(c.dev_ptype)) + kvRow('问题类型分析', esc(c.dev_ptype_analysis))
+            + kvRow('问题影响分析', esc(c.dev_impact_analysis)) + kvRow('问题等级', esc(c.dev_severity))
+            + kvRow('根因分析', esc(c.dev_root_cause)) + kvRow('修复优先级分析', esc(c.dev_priority_analysis))
+            + kvRow('修复方案', esc(c.dev_fix_plan)) + kvRow('相关资料', refLinksHTML(c.dev_ref_links)) : ''}
           ${kvRow('说明', esc(note))}
         </div>`;
     } else {
@@ -1999,8 +2011,12 @@ function caseConfirmPanel(c, typ) {
       <div class="f-row"><label>执行结果</label>
         <select id="cc_${role}_result">${['通过', '不通过', '待测试'].map((o) => `<option ${o === (result || '待测试') ? 'selected' : ''}>${o}</option>`).join('')}</select></div>
       ${isDev ? `<div class="f-row"><label>问题类型</label>${ptypeSelectHTML('cc_dev_ptype', curType)}</div>
+      <div class="f-row"><label>问题类型分析</label><textarea id="cc_dev_ptype_analysis" placeholder="为什么属于该类型（可选）">${esc(c.dev_ptype_analysis || '')}</textarea></div>
+      <div class="f-row"><label>问题影响分析</label><textarea id="cc_dev_impact_analysis" placeholder="影响范围/表现（可选）">${esc(c.dev_impact_analysis || '')}</textarea></div>
       <div class="f-row"><label>问题等级</label><select id="cc_dev_sev">${sevOpts}</select></div>
       <div class="f-row"><label>根因分析</label><textarea id="cc_dev_cause" placeholder="问题根因（可选）">${esc(c.dev_root_cause || '')}</textarea></div>
+      <div class="f-row"><label>修复优先级分析</label><textarea id="cc_dev_priority_analysis" placeholder="修复紧急度/依赖（可选）">${esc(c.dev_priority_analysis || '')}</textarea></div>
+      <div class="f-row"><label>修复方案</label><textarea id="cc_dev_fix_plan" placeholder="拟采用的修复思路（可选）">${esc(c.dev_fix_plan || '')}</textarea></div>
       <div class="f-row"><label>相关资料</label><textarea id="cc_dev_links" placeholder="链接/资料，每行一条（可选）">${esc(c.dev_ref_links || '')}</textarea></div>` : ''}
       <div class="f-row"><label>${isDev ? '说明' : '备注'}</label><textarea id="cc_${role}_note">${esc(note || '')}</textarea></div>
       <button class="btn btn-pri btn-sm" onclick="caseConfirmSave('${typ}','${role}')">${done ? '修改结果' : '保存结果'}</button></div>`;
@@ -2025,6 +2041,10 @@ async function caseConfirmSave(typ, role) {
       body.severity = document.getElementById('cc_dev_sev').value;
       body.root_cause = document.getElementById('cc_dev_cause').value.trim();
       body.ref_links = document.getElementById('cc_dev_links').value.trim();
+      body.ptype_analysis = document.getElementById('cc_dev_ptype_analysis').value.trim();
+      body.impact_analysis = document.getElementById('cc_dev_impact_analysis').value.trim();
+      body.priority_analysis = document.getElementById('cc_dev_priority_analysis').value.trim();
+      body.fix_plan = document.getElementById('cc_dev_fix_plan').value.trim();
     }
     await apiPut(`/api/cases/${typ}/${c.id}/${role}-confirm`, body);
     pageCase(typ, c.id); // 重载（滚动位置保持）

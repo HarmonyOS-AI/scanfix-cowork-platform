@@ -86,12 +86,18 @@ func (s *Server) caseConfirm(role string) http.HandlerFunc {
 			Severity  string `json:"severity"`   // dev：问题等级
 			RootCause string `json:"root_cause"` // dev：根因分析
 			RefLinks  string `json:"ref_links"`  // dev：相关资料
+			// dev：分析字段（2026-09-23 新增，对齐白盒问题确认）
+			PtypeAnalysis    string `json:"ptype_analysis"`
+			ImpactAnalysis   string `json:"impact_analysis"`
+			PriorityAnalysis string `json:"priority_analysis"`
+			FixPlan          string `json:"fix_plan"`
 		}
 		if err := decode(r, &in); err != nil {
 			writeErr(w, 400, "请求体格式错误")
 			return
 		}
-		ok, err := s.st.CaseConfirm(r.Context(), r.PathValue("type"), r.PathValue("id"), role, in.Result, in.Note, in.Ptype, in.Severity, in.RootCause, in.RefLinks, id.Username)
+		ok, err := s.st.CaseConfirm(r.Context(), r.PathValue("type"), r.PathValue("id"), role, in.Result, in.Note, in.Ptype, in.Severity, in.RootCause, in.RefLinks,
+			in.PtypeAnalysis, in.ImpactAnalysis, in.PriorityAnalysis, in.FixPlan, id.Username)
 		if err != nil {
 			writeErr(w, 400, err.Error())
 			return

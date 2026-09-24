@@ -344,6 +344,25 @@ var migrations = []migration{
 			return nil
 		},
 	},
+	{
+		// 开发确认补充 4 字段：问题类型分析/问题影响分析/修复优先级分析/修复方案
+		// （白盒问题 + 三类用例表，对齐 0004/0008 的加列模式）。
+		ID: "0020_dev_analysis_fields",
+		Up: func(ctx context.Context, d *sql.DB) error {
+			for _, tbl := range []string{"whitebox_findings", "whitebox_demos", "blackbox_cases", "graybox_cases"} {
+				for _, col := range []string{"dev_ptype_analysis", "dev_impact_analysis", "dev_priority_analysis", "dev_fix_plan"} {
+					if _, err := d.ExecContext(ctx, `ALTER TABLE `+tbl+` ADD COLUMN `+col+` TEXT`); err != nil {
+						// 幂等：已存在该列则忽略
+						if strings.Contains(err.Error(), "duplicate column name") {
+							continue
+						}
+						return err
+					}
+				}
+			}
+			return nil
+		},
+	},
 }
 
 // runMigrations 按 schema_migrations 台账幂等重放未应用的迁移；迁移前对当前库做 VACUUM INTO 快照。

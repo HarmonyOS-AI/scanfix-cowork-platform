@@ -192,6 +192,10 @@ paths:
                 note: { type: string }
                 root_cause: { type: string, description: 根因分析（迁移 0004 新增，对齐姊妹工程问题表单） }
                 ref_links: { type: string, description: 相关资料（链接每行一条，迁移 0004 新增） }
+                ptype_analysis: { type: string, description: 问题类型分析（迁移 0020 新增） }
+                impact_analysis: { type: string, description: 问题影响分析（迁移 0020 新增） }
+                priority_analysis: { type: string, description: 修复优先级分析（迁移 0020 新增） }
+                fix_plan: { type: string, description: 修复方案（迁移 0020 新增） }
       responses:
         '200': { description: 已保存 }
   /api/findings/{id}/test-confirm:
@@ -234,7 +238,7 @@ paths:
   /api/cases/{type}/{id}/dev-confirm:
     put:
       tags: [用例]
-      summary: 用例开发列确认（dev/admin，body {result,note,ptype,severity,root_cause,ref_links}——后四个对齐白盒问题确认字段，迁移 0008 起；转出问题时继承）
+      summary: 用例开发列确认（dev/admin，body {result,note,ptype,severity,root_cause,ref_links,ptype_analysis,impact_analysis,priority_analysis,fix_plan}——后八个对齐白盒问题确认字段，迁移 0008/0020 起；转出问题时继承）
       responses:
         '200': { description: ok }
         '403': { description: 需要开发角色 }

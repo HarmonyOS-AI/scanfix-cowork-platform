@@ -277,6 +277,11 @@ type IssueDetail struct {
 	// 开发确认补充字段（对齐姊妹工程问题表单）
 	DevRootCause string `json:"dev_root_cause"`
 	DevRefLinks  string `json:"dev_ref_links"`
+	// 开发确认分析字段（2026-09-23 新增）
+	DevPtypeAnalysis    string `json:"dev_ptype_analysis"`
+	DevImpactAnalysis   string `json:"dev_impact_analysis"`
+	DevPriorityAnalysis string `json:"dev_priority_analysis"`
+	DevFixPlan          string `json:"dev_fix_plan"`
 	// 归属上下文：库类型（库名/分支/框架版本复用内嵌 Finding 的字段）
 	ProjectType string `json:"project_type"` // rn/flutter/sdk
 }
@@ -300,6 +305,7 @@ func (s *Store) GetIssue(ctx context.Context, id string) (*IssueDetail, error) {
 		       COALESCE(f.test_verdict,'待确认'),COALESCE(f.test_note,''),COALESCE(f.test_confirmed_by,''),COALESCE(f.test_confirmed_at,0),
 		       COALESCE(f.raw,''),COALESCE(f.family_id,''),COALESCE(fam.title,''),COALESCE(f.needs_review,0),
 		       COALESCE(f.description,''),COALESCE(f.dev_root_cause,''),COALESCE(f.dev_ref_links,''),
+		       COALESCE(f.dev_ptype_analysis,''),COALESCE(f.dev_impact_analysis,''),COALESCE(f.dev_priority_analysis,''),COALESCE(f.dev_fix_plan,''),
 		       COALESCE(l.name,''),COALESCE(l.project_type,''),COALESCE(b.branch_name,''),COALESCE(b.framework_version,'')
 		FROM whitebox_findings f
 		LEFT JOIN issue_families fam ON fam.id=f.family_id
@@ -311,6 +317,7 @@ func (s *Store) GetIssue(ctx context.Context, id string) (*IssueDetail, error) {
 			&d.DevVerdict, &d.DevProblemType, &d.DevSeverity, &d.DevNote, &d.DevConfirmedBy, &d.DevConfirmedAt,
 			&d.TestVerdict, &d.TestNote, &d.TestConfirmedBy, &d.TestConfirmedAt,
 			&d.Raw, &famID, &famTitle, &d.NeedsReview, &d.Description, &d.DevRootCause, &d.DevRefLinks,
+			&d.DevPtypeAnalysis, &d.DevImpactAnalysis, &d.DevPriorityAnalysis, &d.DevFixPlan,
 			&d.Finding.LibraryName, &d.ProjectType, &d.Finding.BranchName, &d.Finding.FrameworkVersion)
 	if err == sql.ErrNoRows {
 		return nil, nil

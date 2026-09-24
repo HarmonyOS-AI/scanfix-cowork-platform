@@ -81,6 +81,10 @@ CREATE TABLE IF NOT EXISTS whitebox_findings (
   dev_note           TEXT,
   dev_root_cause     TEXT,                   -- 根因分析（对齐姊妹工程问题字段）
   dev_ref_links      TEXT,                   -- 相关资料（链接，每行一条）
+  dev_ptype_analysis TEXT,                   -- 问题类型分析
+  dev_impact_analysis TEXT,                  -- 问题影响分析
+  dev_priority_analysis TEXT,                -- 修复优先级分析
+  dev_fix_plan       TEXT,                   -- 修复方案
   dev_confirmed_by   TEXT,
   dev_confirmed_at   INTEGER,
   -- 测试确认列
@@ -113,6 +117,10 @@ CREATE TABLE IF NOT EXISTS whitebox_demos (
   dev_severity        TEXT,                -- 开发确认：问题等级
   dev_root_cause      TEXT,                -- 开发确认：根因分析
   dev_ref_links       TEXT,                -- 开发确认：相关资料
+  dev_ptype_analysis  TEXT,                -- 开发确认：问题类型分析
+  dev_impact_analysis TEXT,                -- 开发确认：问题影响分析
+  dev_priority_analysis TEXT,              -- 开发确认：修复优先级分析
+  dev_fix_plan        TEXT,                -- 开发确认：修复方案
   dev_by         TEXT,
   dev_at         INTEGER,
   test_result    TEXT CHECK (test_result IS NULL OR test_result IN ('通过','不通过','待测试')),
@@ -182,6 +190,10 @@ CREATE TABLE IF NOT EXISTS blackbox_cases (
   dev_severity        TEXT,                -- 开发确认：问题等级
   dev_root_cause      TEXT,                -- 开发确认：根因分析
   dev_ref_links       TEXT,                -- 开发确认：相关资料
+  dev_ptype_analysis  TEXT,                -- 开发确认：问题类型分析
+  dev_impact_analysis TEXT,                -- 开发确认：问题影响分析
+  dev_priority_analysis TEXT,              -- 开发确认：修复优先级分析
+  dev_fix_plan        TEXT,                -- 开发确认：修复方案
   dev_by              TEXT,
   dev_at              INTEGER,
   test_result         TEXT CHECK (test_result IS NULL OR test_result IN ('通过','不通过','待测试')),
@@ -210,6 +222,10 @@ CREATE TABLE IF NOT EXISTS graybox_cases (
   dev_severity        TEXT,                -- 开发确认：问题等级
   dev_root_cause      TEXT,                -- 开发确认：根因分析
   dev_ref_links       TEXT,                -- 开发确认：相关资料
+  dev_ptype_analysis  TEXT,                -- 开发确认：问题类型分析
+  dev_impact_analysis TEXT,                -- 开发确认：问题影响分析
+  dev_priority_analysis TEXT,              -- 开发确认：修复优先级分析
+  dev_fix_plan        TEXT,                -- 开发确认：修复方案
   dev_by      TEXT,
   dev_at      INTEGER,
   test_result TEXT CHECK (test_result IS NULL OR test_result IN ('通过','不通过','待测试')),

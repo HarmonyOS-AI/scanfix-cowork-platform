@@ -581,15 +581,17 @@ func (s *Store) ListFindings(ctx context.Context, batchID string) ([]Finding, er
 	return out, nil
 }
 
-// DevConfirm 写开发确认列（含根因分析/相关资料，对齐姊妹工程问题表单字段）。
-func (s *Store) DevConfirm(ctx context.Context, id, verdict, problemType, severity, note, rootCause, refLinks, by string) (bool, error) {
+// DevConfirm 写开发确认列（含类型/影响/优先级分析、修复方案、根因、资料，对齐姊妹工程问题表单字段）。
+func (s *Store) DevConfirm(ctx context.Context, id, verdict, problemType, severity, note, rootCause, refLinks, ptypeAnalysis, impactAnalysis, priorityAnalysis, fixPlan, by string) (bool, error) {
 	if verdict != "是问题" && verdict != "非问题" && verdict != "待确认" {
 		return false, fmt.Errorf("verdict 非法")
 	}
 	if verdict == "待确认" {
 		// 撤销确认：清空归因，统计口径（confirmed_at IS NOT NULL）不再计入
 		res, err := s.DB.ExecContext(ctx, `
-			UPDATE whitebox_findings SET dev_verdict='待确认',dev_problem_type=NULL,dev_severity=NULL,dev_note=NULL,dev_root_cause=NULL,dev_ref_links=NULL,dev_confirmed_by=NULL,dev_confirmed_at=NULL,needs_review=0
+			UPDATE whitebox_findings SET dev_verdict='待确认',dev_problem_type=NULL,dev_severity=NULL,dev_note=NULL,dev_root_cause=NULL,dev_ref_links=NULL,
+				dev_ptype_analysis=NULL,dev_impact_analysis=NULL,dev_priority_analysis=NULL,dev_fix_plan=NULL,
+				dev_confirmed_by=NULL,dev_confirmed_at=NULL,needs_review=0
 			WHERE id=? AND deleted_at IS NULL`, id)
 		if err != nil {
 			return false, err
@@ -598,8 +600,11 @@ func (s *Store) DevConfirm(ctx context.Context, id, verdict, problemType, severi
 		return n > 0, nil
 	}
 	res, err := s.DB.ExecContext(ctx, `
-		UPDATE whitebox_findings SET dev_verdict=?,dev_problem_type=?,dev_severity=?,dev_note=?,dev_root_cause=?,dev_ref_links=?,dev_confirmed_by=?,dev_confirmed_at=strftime('%s','now'),needs_review=0
-		WHERE id=? AND deleted_at IS NULL`, verdict, nz(problemType), nz(severity), nz(note), nz(rootCause), nz(refLinks), nz(by), id)
+		UPDATE whitebox_findings SET dev_verdict=?,dev_problem_type=?,dev_severity=?,dev_note=?,dev_root_cause=?,dev_ref_links=?,
+			dev_ptype_analysis=?,dev_impact_analysis=?,dev_priority_analysis=?,dev_fix_plan=?,
+			dev_confirmed_by=?,dev_confirmed_at=strftime('%s','now'),needs_review=0
+		WHERE id=? AND deleted_at IS NULL`, verdict, nz(problemType), nz(severity), nz(note), nz(rootCause), nz(refLinks),
+		nz(ptypeAnalysis), nz(impactAnalysis), nz(priorityAnalysis), nz(fixPlan), nz(by), id)
 	if err != nil {
 		return false, err
 	}

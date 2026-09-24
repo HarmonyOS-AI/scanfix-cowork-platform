@@ -302,12 +302,18 @@ func (s *Server) devConfirm(w http.ResponseWriter, r *http.Request) {
 		Note        string `json:"note"`
 		RootCause   string `json:"root_cause"` // 根因分析
 		RefLinks    string `json:"ref_links"`  // 相关资料（链接，每行一条）
+		// 开发分析字段（2026-09-23 新增）
+		PtypeAnalysis    string `json:"ptype_analysis"`    // 问题类型分析
+		ImpactAnalysis   string `json:"impact_analysis"`   // 问题影响分析
+		PriorityAnalysis string `json:"priority_analysis"` // 修复优先级分析
+		FixPlan          string `json:"fix_plan"`          // 修复方案
 	}
 	if err := decode(r, &in); err != nil {
 		writeErr(w, 400, "请求体格式错误")
 		return
 	}
-	ok, err := s.st.DevConfirm(r.Context(), r.PathValue("id"), in.Verdict, in.ProblemType, in.Severity, in.Note, in.RootCause, in.RefLinks, id.Username)
+	ok, err := s.st.DevConfirm(r.Context(), r.PathValue("id"), in.Verdict, in.ProblemType, in.Severity, in.Note, in.RootCause, in.RefLinks,
+		in.PtypeAnalysis, in.ImpactAnalysis, in.PriorityAnalysis, in.FixPlan, id.Username)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
