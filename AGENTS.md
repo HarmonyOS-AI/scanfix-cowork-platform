@@ -49,7 +49,7 @@ deploy/                   systemd/scanfix.service + nginx/scanfix.conf（:8081�
 docs/                     scanfix-design.md（设计依据）、scanfix-prototype.html（前端基准）、openapi.yaml（API 契约）。
 ```
 
-已实现的 API 面：**以 `internal/api/server.go` 路由表（76 端点）+ `docs/openapi.yaml` 为准**（`/api/docs` 在线文档按 13 个业务域分组）。2026-09-17 实测手工清单漂移 23 条，不再维护文字清单。
+已实现的 API 面：**以 `internal/api/server.go` 路由表（79 端点）+ `docs/openapi.yaml` 为准**（`/api/docs` 在线文档按业务域分组）。2026-09-17 实测手工清单漂移 23 条，不再维护文字清单。
 
 ## VOD-SCAN 产物结构（解析器输入；2026-09-01 逐字段二次核实）
 

@@ -452,8 +452,13 @@ paths:
       summary: 导出黑盒用例 Excel（21 列契约；?batch_id=|library_id= 限定范围）
       responses:
         '200': { description: xlsx 文件 }
-  /api/export/batch.xlsx:
+  /api/export/libraries.xlsx:
     get:
+      tags: [导出]
+      summary: 工作台库列表导出（跟随筛选：?type/owner/tags/branch/pusher/q 与筛选条同口径；16 列对齐工作台列）
+      responses:
+        '200': { description: xlsx 文件流 }
+  /api/export/batch.xlsx:    get:
       tags: [导出]
       summary: 批次全量导出（?batch_id= 必填；单工作簿 5 sheet——白盒问题[20 列契约+平台确认列]/白盒Demo/黑盒用例[21 列契约+等级/步骤/预期]/灰盒用例/确认问题[dev=是问题]）
       responses:

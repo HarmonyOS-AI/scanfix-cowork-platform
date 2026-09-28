@@ -74,7 +74,27 @@ func (s *Server) exportBatch(w http.ResponseWriter, r *http.Request) {
 		{name: "黑盒用例", headers: batchBlackboxHeaders, rows: data.Blackbox},
 		{name: "灰盒用例", headers: batchGrayboxHeaders, rows: data.Graybox},
 		{name: "确认问题", headers: batchConfirmedHeaders, rows: data.Confirmed},
+	})}
+
+// exportLibraries GET /api/export/libraries.xlsx（工作台库列表导出；筛选参数与筛选条同口径：type/owner/tags/branch/pusher/q）
+var libraryHeaders = []string{
+	"库名", "类型", "库地址", "标签", "开发负责人", "测试负责人",
+	"扫描批次", "推送人", "白盒问题确认(已确认/总数)",
+	"白盒用例(测/开)", "黑盒用例(测/开)", "灰盒用例(测/开)",
+	"待确认修复组", "PR评审中", "PR已合入", "PR已关闭",
+}
+
+func (s *Server) exportLibraries(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	rows, err := s.st.ExportLibraryRows(r.Context(), store.LibExportFilter{
+		Type: q.Get("type"), Owner: q.Get("owner"), Tags: q.Get("tags"),
+		Branch: q.Get("branch"), Pusher: q.Get("pusher"), Q: q.Get("q"),
 	})
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	s.writeXLSX(w, "libraries", libraryHeaders, rows)
 }
 
 // exportWhitebox GET /api/export/whitebox.xlsx（筛选参数与问题总表一致：跟随当前筛选全量导出）

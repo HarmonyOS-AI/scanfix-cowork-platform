@@ -119,7 +119,7 @@ upstream_prs 原库PR（人工录入，关联修复组与四类条目，跟踪�
 
 **scan_batches**：`library_id` `branch_name` `framework_version`(0.72) `batch_date`(0824) `base_branch`(基础分支，可选) `head_sha` `last_commit_at` `last_synced_at` `sync_status` `sync_error`。唯一索引 `(library_id, branch_name)`。分支命名现状不统一（`br_rnoh0.72_0824` / `0.72_0823dev_0824` / `br_0.72_0824` 混用），**框架版本与批次日期由 admin 登记时人工标注，不做名称解析**。
 
-**whitebox_findings**：`batch_id` `finding_key`(如 C03-M01-P01-005) `title` `problem_type`(crash/malfunction/**case_found**——第三种为用例转出的问题，见 6.2) `checklist_category` `file` `line` `symbol` `description` `raw`(JSON 快照) `needs_review`(产物更新且已有确认时置 1) + 开发列（`dev_verdict` 是问题/非问题/待确认、`dev_problem_type`、`dev_severity`、`dev_note`、`dev_confirmed_by/at`）+ 测试列（`test_verdict`、`test_note`、`test_confirmed_by/at`）~~+ `family_id`~~（列已随删族 DROP）。唯一 `(batch_id, finding_key)`。
+**whitebox_findings**：`batch_id` `finding_key`(如 C03-M01-P01-005；用例转出为批次内 P-NNN) `title` `problem_type`(crash/malfunction/**case_found**——第三种为用例转出的问题，见 6.2) `checklist_category` `file` `line` `symbol` `description` `raw`(JSON 快照) `needs_review`(产物更新且已有确认时置 1) + 开发列（`dev_verdict` 是问题/非问题/待确认、`dev_problem_type`、`dev_severity`、`dev_note`、`dev_confirmed_by/at`，另加分析四列 `dev_ptype_analysis`/`dev_impact_analysis`/`dev_priority_analysis`/`dev_fix_plan`，迁移 0020）+ 测试列（`test_verdict`、`test_note`、`test_confirmed_by/at`——**只读保留历史，写入口已随单一口径下线**）~~+ `family_id`~~（列已随删族 DROP）。唯一 `(batch_id, finding_key)`。
 
 **whitebox_demos / blackbox_cases / graybox_cases**：结构同 6.1 表定义，均带 `dev_result/test_result` 双列，另含两个问题引用列：`related_finding_id`（测试执行不通过时**关联既有白盒问题**，展示用）与 `derived_finding_id`（**转出为新问题**——在 whitebox_findings 建一条 `problem_type='case_found'` 的问题，`test_verdict` 预填「是问题」，进入统一状态机与修复流程；转出动作由测试/开发在用例详情发起）。
 
@@ -139,9 +139,11 @@ upstream_prs 原库PR（人工录入，关联修复组与四类条目，跟踪�
 
 ### 6.2 派生状态（纵览口径）
 
+> **修订（2026-09-28，R4 终版单一口径，todo/20260924.md）**：「任一方/双方都」双列口径已废弃。有效问题 = **`dev_verdict='是问题'`**（单一规则无特例：白盒问题=开发判、用例=测试判；白盒 test-confirm 接口已下线，DB test 列只读保留历史）；`dev='非问题'` → 非问题关闭；其余 → 待确认。case_found 转出问题不再有「转出即有效」特例——转出表单里开发操作默认判「是问题」、测试操作默认「待确认」。漏斗只保留「确认有效」一行。
+
 - **白盒问题综合状态**（判定按序短路）：
-  1. 任一方（dev/test）=「是问题」→ `有效问题`（进入修复流程，沿链推进）；
-  2. 双方都确认过且均=「非问题」→ `非问题关闭`（终态）；
+  1. ~~任一方（dev/test）=「是问题」~~ → **开发判「是问题」**→ `有效问题`（进入修复流程，沿链推进）；
+  2. ~~双方都确认过且均=「非问题」~~ → **开发判「非问题」** → `非问题关闭`（终态）；
   3. 其余 → `待确认`。
 - **有效问题链路推进**：`待修复(即有效问题初始) → 修复中(挂修复组) → 修复完成 → 验证通过(测试集) → PR已提交 → 已合入 → 原库测试通过(终态)`。**推进事件表**（谁的动作触发哪次推进）：
 
@@ -157,7 +159,31 @@ upstream_prs 原库PR（人工录入，关联修复组与四类条目，跟踪�
 
 - **用例综合**：开发列 + 测试列两列并排展示；双方均通过 → 通过；任一不通过 → 不通过；否则待测试。**不合并成单列**。用例（Demo/黑盒/灰盒）**测试执行不通过**时：可「关联既有白盒问题」或「转出新问题」（`problem_type='case_found'`，走上面同一状态机），转出后用例自身状态保持「不通过」，修复验证后由测试改判「通过」闭环——这是黑盒/灰盒用例失败进入修复流程的机制。（修订 2026-09-28：关联/转出关系落 `case_issue_links` 表，转出问题编号 P-NNN，判定默认按操作角色，详见 6.1 修订注记。）
 - 派生逻辑集中在 store 层拍平视图（同 autofix `issueRowBase` 模式），供列表 / 导出 / 统计复用。
-- **统计漏斗口径对齐**：漏斗中「确认有效」=任一方是问题（同上）；「测试确认有效」=`test_verdict=是问题` 的子集，两个口径并存展示、不混用。
+- **统计漏斗口径对齐**：~~漏斗中「确认有效」=任一方是问题（同上）；「测试确认有效」=`test_verdict=是问题` 的子集，两个口径并存展示、不混用。~~（修订 2026-09-28：单一口径后漏斗只有「确认有效」一行，`test_verdict` 口径行已删，DB test 列只读保留历史。）
+
+### 6.3 问题生命周期与页面层次（2026-09-28 新增，todo/20260924.md M5）
+
+**四种条目都是「问题发现渠道」**（白盒扫描/白盒 Demo/黑盒用例/灰盒用例），汇聚为统一的问题单实体（`whitebox_findings` 表，扫描发现 + 用例转出 case_found 同住一表、同一状态机）。流水线：
+
+```
+四渠道发现（候选/inbox）→ 确认问题（批次级正式问题单）→ 问题总表（全局明细）→ 修复组（M:N 关联问题，跨版本折叠）→ PR 闭环
+```
+
+**各层基数关系**：
+
+| 关系 | 基数 | 说明 |
+|---|---|---|
+| 批次 → 渠道条目 | 1:N | 四 tab 各管各的 |
+| 扫描候选 → 确认问题 | 1:1 | 同一行状态「毕业」（开发判「是问题」），不新建 |
+| 用例 → 问题 | M:N | `case_issue_links` 对称关联：转出=role source、关联=role related，一转多+共存，仅防同角色重复；转出编号 P-NNN |
+| 确认问题 → 问题总表 | 视图 | 无实体，全局平铺投影（默认只显示确认问题，口径下拉可看候选/全部） |
+| 问题/条目 ↔ 修复组 | M:N | `fix_links`（组级默认 + commit 行 override）；跨版本折叠职责在修复组（问题族实体已删除） |
+| commit/PR → 修复组 | N:1 | 相似聚合为一组 |
+| 修复组 → PR | 1:N | 跨版本组每分支一条 PR，组状态由 PR 联动 |
+
+**页面映射**：批次页 tab 顺序 = 渠道顺序 + 产出——白盒问题 / 白盒 Demo / 黑盒用例 / 灰盒用例 / 报告 / **确认问题**（四渠道平级，确认问题独立成 tab，口径=开发判「是问题」，可切候选/全部）；问题总表（#/allfindings）= 全局确认问题明细。问题详情页：case_found 的「AI 扫描分析与确认」tab 左栏放全部关联用例内容卡（无扫描产物），白盒问题放扫描分析；修复与验证/时间线两类问题共用。
+
+**「白盒问题」一词三层含义的约定**：表/数据层=whitebox_findings（含 case_found）；页面层=批次页「白盒问题」tab（仅扫描发现，不含转出）；扫描类型列=产物分类（crash/malfunction），开发确认的「问题类型」是人工判定枚举（dev_problem_type），两者不同字段不同语义。
 
 ## 7. 数据接入：同步与产物解析
 
@@ -299,6 +325,13 @@ upstream_prs 原库PR（人工录入，关联修复组与四类条目，跟踪�
 > - 问题/用例详情页头部支持「‹ 上一条 / 下一条 › + i/N」连续确认，导航口径沿用列表页筛选。
 > - **批次=分支展示统一**：全站以 branch_name 标识批次（framework_version/batch_date 保留驱动统计与 cross_versions，不做分支名解析）。
 > - commit/PR 一律链接化跳 GitCode 详情；工作台加字段筛选（类型/负责人/待办/搜索）与统一委派入口；修复组/PR 列表加多维筛选；全实体 CRUD 补齐（编辑库批次/删组/删 PR/改族名）。
+
+> **2026-09-28 问题域重构追认**（todo/20260924.md，迁移 0022-0025）：
+> - **批次页六 tab**：白盒问题（仅扫描发现，含「问题列表/复核台账」子视图）/ 白盒 Demo / 黑盒用例 / 灰盒用例 / 报告（四份产物报告，名称显化白盒/黑盒/灰盒归属、按渠道序）/ **确认问题**（顶级 tab，口径=开发判「是问题」，可切候选/全部）。
+> - **单方口径**：白盒问题=开发判、用例=测试判；问题详情确认面板仅开发节；「测试确认」列全站下线（DB 列保留历史）。
+> - **用例↔问题对称 M:N**：转出问题弹窗（宽弹窗 modal-lg）可当场编辑问题全字段（标题/描述/判定/类型/等级/根因/资料/4 分析字段/确认类型），判定默认按操作角色；关联/转出后可就地「解除」，零关联的转出问题当场提示可删除；问题详情 case_found 左栏放全部关联用例内容卡；关联提交留在用例页、转出跳新问题详情；最小关联原则软提示。
+> - **列表单元格单一内容原则**：结果/类型/操作人/时间全部独立列（确认人/确认时间/判定类型/确认类型/各操作人时间列），全部进 #/listconf 列配置。
+> - **导出**：批次页「导出全量」单按钮（5 sheet：白盒问题[契约+平台确认列]/白盒Demo/黑盒[契约+等级步骤预期]/灰盒/确认问题）；原契约导出保留给总表筛选导出。
 
 ## 13. API 设计（REST，风格同 autofix）
 

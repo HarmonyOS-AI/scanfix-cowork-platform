@@ -131,6 +131,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/export/whitebox.xlsx", s.auth(s.exportWhitebox, false))
 	mux.HandleFunc("GET /api/export/blackbox.xlsx", s.auth(s.exportBlackbox, false))
 	mux.HandleFunc("GET /api/export/batch.xlsx", s.auth(s.exportBatch, false))
+	mux.HandleFunc("GET /api/export/libraries.xlsx", s.auth(s.exportLibraries, false))
 
 	// 同步
 	mux.HandleFunc("POST /api/sync/run", s.auth(s.syncRun, true))

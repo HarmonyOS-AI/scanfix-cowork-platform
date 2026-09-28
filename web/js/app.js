@@ -823,6 +823,7 @@ async function pageDash() {
           <button class="btn btn-pri btn-sm" id="dApply">筛选</button>
           <button class="btn btn-sm" id="dMine">只看我的</button>
           <button class="btn btn-sm" id="dClear">清空</button>
+          <button class="btn btn-sm" id="dExport">导出</button>
           ${isAdmin() ? '<button class="btn btn-sm" onclick="openAddLib()">+ 注册库</button>' : ''}
         </div>
       </div>
@@ -858,6 +859,17 @@ async function pageDash() {
       document.getElementById('batchDelLibs').onclick = batchDelLibs;
     }
     document.getElementById('dClear').onclick = () => { PG.dashFilter = { type: '', owner: '', todo: [], tags: [], q: '', branch: '', pusher: '', sort: df.sort, desc: df.desc }; pageDash(); };
+    // 导出：跟随当前已应用的筛选（dashFilter；后端同口径，注意「只看我的/待办」不在导出参数内）
+    document.getElementById('dExport').onclick = () => {
+      const p = new URLSearchParams();
+      if (df.type) p.set('type', df.type);
+      if (df.owner) p.set('owner', df.owner);
+      if ((df.tags || []).length) p.set('tags', df.tags.join(','));
+      if (df.branch) p.set('branch', df.branch);
+      if (df.pusher) p.set('pusher', df.pusher);
+      if (df.q) p.set('q', df.q);
+      window.open('/api/export/libraries.xlsx?' + p.toString());
+    };
     bindEnter(['d_owner', 'd_branch', 'd_pusher', 'd_q'], apply);
   } catch (err) { pageError(err); }
 }
@@ -1560,11 +1572,11 @@ function issueLinkedCasesHTML(x) {
     ...(x.cases || []).map((c) => ({ c, typ: c.case_key.startsWith('GB-') ? 'graybox' : 'blackbox' })),
   ];
   if (!all.length) return '<span class="mono">—</span>';
-  return all.map(({ c, typ }) => {
+  return all.map(({ c, typ }, i) => {
     const l = (c.linked_issues || []).find((l) => l.finding_id === x.id);
     const roleTag = l ? (l.role === 'source' ? tag('t-pri', '来源') : tag('t-gray', '关联')) : tag('t-gray', '产物');
-    return `<span class="link mono" onclick="go('#/case/${typ}/${c.id}')">${esc(c.case_key)}</span> ${roleTag}`;
-  }).join(' ');
+    return `<span class="mono" style="color:var(--sub)">${i + 1}.</span> <span class="link mono" onclick="go('#/case/${typ}/${c.id}')">${esc(c.case_key)}</span> ${roleTag}`;
+  }).join('　');
 }
 function switchIssueTab(tab) {
   PG.issueTab = tab;
@@ -1782,9 +1794,8 @@ function grayboxBodyHTML(c) {
     + rawDetailsHTML(c.raw);
 }
 function issueAnalysisHTML(x) {
-  return `
-    <div style="display:grid;grid-template-columns:2fr 1fr;gap:16px;align-items:start">
-      <div>
+  // case_found 转出问题无扫描产物：左栏放全部关联用例的内容（对称 M:N 可多来源），各标 来源/关联/产物
+  const left = x.problem_type === 'case_found' ? issueCaseBodiesHTML(x) : `
         <div class="card"><div class="card-h"><b>问题分析（VOD-SCAN Finding）</b></div><div class="card-b">
           <div class="kv">
             <div class="k">描述</div><div>${esc(x.description || '—')}</div>
@@ -1792,10 +1803,31 @@ function issueAnalysisHTML(x) {
             <div class="k">位置</div><div class="mono">${esc(x.file || '—')}${x.line ? ':' + x.line : ''}${x.symbol ? ' · ' + esc(x.symbol) : ''}</div>
           </div>
         </div></div>
-        ${findingSectionsHTML(x.raw)}
-      </div>
+        ${findingSectionsHTML(x.raw)}`;
+  return `
+    <div style="display:grid;grid-template-columns:2fr 1fr;gap:16px;align-items:start">
+      <div>${left}</div>
       <div style="position:sticky;top:16px">${issueConfirmPanel(x)}</div>
     </div>`;
+}
+// issueCaseBodiesHTML case_found 问题左栏：全部关联用例内容各一张卡（对称 M:N 多来源），
+// 复用用例详情的渲染（blackboxBodyHTML/demoBodyHTML/grayboxBodyHTML），卡头标角色 + 可跳转。
+function issueCaseBodiesHTML(x) {
+  const all = [
+    ...(x.demos || []).map((c) => ({ c, typ: 'demo', name: '白盒 Bug Demo' })),
+    ...(x.cases || []).map((c) => ({ c, typ: c.case_key.startsWith('GB-') ? 'graybox' : 'blackbox' })),
+  ].map((o) => ({ ...o, name: o.name || (o.typ === 'graybox' ? '灰盒用例' : '黑盒用例') }));
+  if (!all.length) return '<div class="card"><div class="card-b"><div class="empty">暂无关联用例</div></div></div>';
+  return all.map(({ c, typ, name }, i) => {
+    const l = (c.linked_issues || []).find((l) => l.finding_id === x.id);
+    const roleTag = l ? (l.role === 'source' ? tag('t-pri', '来源') : tag('t-gray', '关联')) : tag('t-gray', '产物');
+    return `<div class="card" style="margin-bottom:0">
+      <div class="card-h"><span class="mono" style="color:var(--sub)">${i + 1}.</span> <span class="link mono" onclick="go('#/case/${typ}/${c.id}')"><b>${esc(c.case_key)}</b></span> ${esc(c.title || '')}
+        ${tag('t-gray', name)} ${roleTag}<div class="spacer"></div>
+        <button class="btn btn-sm" onclick="go('#/case/${typ}/${c.id}')">用例详情 →</button></div>
+    </div>
+    ${caseBodyByType(c, typ)}`;
+  }).join('');
 }
 
 // 右侧吸顶确认面板：白盒问题仅开发单侧确认（终版单一口径 dev_verdict），内联编辑（不用弹窗，方便对照左侧内容）
@@ -1911,6 +1943,37 @@ function issueTimelineHTML(x) {
 
 // ==================== 5. 用例详情 #/case/{type}/{id} ====================
 const caseTypeName = { demo: '白盒 Demo', blackbox: '黑盒用例', graybox: '灰盒用例' };
+// blackboxBodyHTML 黑盒用例主体（步骤表+预期；case_found 问题详情左栏复用）
+function blackboxBodyHTML(c) {
+  let steps = [];
+  try { steps = JSON.parse(c.test_steps || '[]'); } catch {}
+  let ro = {};
+  try { ro = JSON.parse(c.raw || '{}'); } catch {}
+  const has = (v) => v != null && v !== '' && !(Array.isArray(v) && v.length === 0);
+  const arrText = (v) => Array.isArray(v) ? v.join('、') : String(v);
+  return `
+    <div class="card"><div class="card-h"><b>用例内容（VOD-SCAN test-cases.json）</b></div><div class="card-b">
+    <div class="kv" style="grid-template-columns:110px 1fr">
+      ${c.module_name ? `<div class="k">模块</div><div>${esc(c.module_name)} <span class="mono">${esc(c.module_code || '')}</span></div>` : ''}
+      ${has(ro.caseType) ? `<div class="k">用例类型</div><div>${esc(arrText(ro.caseType))}</div>` : ''}
+      ${has(ro.assertionStrength) ? `<div class="k">断言强度</div><div>${esc(arrText(ro.assertionStrength))}</div>` : ''}
+      ${has(ro.coveredApis) ? `<div class="k">覆盖 API</div><div class="mono">${esc(arrText(ro.coveredApis))}</div>` : ''}
+      ${has(ro.defectClasses) ? `<div class="k">缺陷类别</div><div>${esc(arrText(ro.defectClasses))}</div>` : ''}
+      ${has(ro.preconditions) ? `<div class="k">前置条件</div><div style="white-space:pre-wrap">${esc(arrText(ro.preconditions))}</div>` : ''}
+    </div>
+    <table><tr><th>#</th><th>操作</th><th>检查点</th></tr>
+      ${steps.map((s, i) => `<tr><td>${i + 1}</td><td>${esc(s.action || '')}</td><td>${esc(s.checkpoint || '')}</td></tr>`).join('') || emptyRow(3)}
+    </table>
+    <div style="padding:12px 18px 4px;font-size:13px"><b>预期结果：</b>${esc(c.expected_result || '—')}</div>
+    ${has(ro.postconditions) ? `<div style="padding:0 18px 12px;font-size:13px"><b>后置条件：</b>${esc(arrText(ro.postconditions))}</div>` : ''}
+    </div></div>`;
+}
+// caseBodyByType 按用例类型出主体 HTML（问题详情左栏复用用例详情的渲染）
+function caseBodyByType(c, typ) {
+  if (typ === 'blackbox') return blackboxBodyHTML(c);
+  if (typ === 'demo') return demoBodyHTML(c);
+  return grayboxBodyHTML(c);
+}
 async function pageCase(typ, id) {
   const _s = PG._seq;
   setNav('dash');
@@ -1942,28 +2005,7 @@ async function pageCase(typ, id) {
     // 主体按类型：黑盒=步骤表；demo=关联问题+编译+HAP；灰盒=raw
     let main = '';
     if (typ === 'blackbox') {
-      let steps = [];
-      try { steps = JSON.parse(c.test_steps || '[]'); } catch {}
-      let ro = {};
-      try { ro = JSON.parse(c.raw || '{}'); } catch {}
-      const has = (v) => v != null && v !== '' && !(Array.isArray(v) && v.length === 0);
-      const arrText = (v) => Array.isArray(v) ? v.join('、') : String(v);
-      main = `
-        <div class="card"><div class="card-h"><b>用例内容（VOD-SCAN test-cases.json）</b></div><div class="card-b">
-        <div class="kv" style="grid-template-columns:110px 1fr">
-          ${c.module_name ? `<div class="k">模块</div><div>${esc(c.module_name)} <span class="mono">${esc(c.module_code || '')}</span></div>` : ''}
-          ${has(ro.caseType) ? `<div class="k">用例类型</div><div>${esc(arrText(ro.caseType))}</div>` : ''}
-          ${has(ro.assertionStrength) ? `<div class="k">断言强度</div><div>${esc(arrText(ro.assertionStrength))}</div>` : ''}
-          ${has(ro.coveredApis) ? `<div class="k">覆盖 API</div><div class="mono">${esc(arrText(ro.coveredApis))}</div>` : ''}
-          ${has(ro.defectClasses) ? `<div class="k">缺陷类别</div><div>${esc(arrText(ro.defectClasses))}</div>` : ''}
-          ${has(ro.preconditions) ? `<div class="k">前置条件</div><div style="white-space:pre-wrap">${esc(arrText(ro.preconditions))}</div>` : ''}
-        </div>
-        <table><tr><th>#</th><th>操作</th><th>检查点</th></tr>
-          ${steps.map((s, i) => `<tr><td>${i + 1}</td><td>${esc(s.action || '')}</td><td>${esc(s.checkpoint || '')}</td></tr>`).join('') || emptyRow(3)}
-        </table>
-        <div style="padding:12px 18px 4px;font-size:13px"><b>预期结果：</b>${esc(c.expected_result || '—')}</div>
-        ${has(ro.postconditions) ? `<div style="padding:0 18px 12px;font-size:13px"><b>后置条件：</b>${esc(arrText(ro.postconditions))}</div>` : ''}
-        </div></div>`;
+      main = blackboxBodyHTML(c);
     } else if (typ === 'demo') {
       main = `
         <div class="card"><div class="card-h"><b>Demo 信息</b></div><div class="card-b">

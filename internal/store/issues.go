@@ -478,9 +478,28 @@ func (s *Store) buildTimeline(d *IssueDetail) []TimelineEvent {
 	_ = s.DB.QueryRowContext(context.Background(),
 		`SELECT created_at FROM whitebox_findings WHERE id=?`, d.ID).Scan(&created)
 	if d.ProblemType == "case_found" {
-		add(created, "用例 "+d.SourceCaseKey+" 测试不通过转出问题", "scan")
+		src := "用例 " + d.SourceCaseKey + " 测试不通过转出问题"
+		if d.SourceCaseBy != "" {
+			src += "（" + d.SourceCaseBy + "）"
+		}
+		add(created, src, "scan")
 	} else {
 		add(created, "白盒扫描发现（"+mapProblemType(d.ProblemType)+"）", "scan")
+	}
+	// 关联事件入时间线（对称 M:N 后一条问题可被多条用例关联；source 转出事件已由上面覆盖）
+	for _, grp := range [][]Case{d.Demos, d.Cases} {
+		for _, c := range grp {
+			for _, l := range c.LinkedIssues {
+				if l.FindingID != d.ID || l.Role != "related" {
+					continue
+				}
+				txt := "用例 " + c.CaseKey + " 关联本问题"
+				if l.CreatedBy != "" {
+					txt += "（" + l.CreatedBy + "）"
+				}
+				add(l.CreatedAt, txt, "confirm")
+			}
+		}
 	}
 	if d.DevConfirmedAt > 0 {
 		add(d.DevConfirmedAt, "开发确认："+d.DevVerdict+"（"+d.DevConfirmedBy+"）", "confirm")

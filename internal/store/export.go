@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -428,6 +429,123 @@ func (s *Store) exportConfirmedRows(ctx context.Context, batchID string) ([][]st
 		out = append(out, []string{
 			r.key, r.title, ptype, r.sev, r.rc, r.fp,
 			strconv.Itoa(linkCnt), strings.Join(groups, "\n"), prStatus,
+		})
+	}
+	return out, nil
+}
+
+// LibExportFilter 工作台导出筛选（与前端 dashFilter 同口径：类型/负责人/标签/批次分支/推送人/关键字）。
+type LibExportFilter struct {
+	Type   string
+	Owner  string
+	Tags   string // 逗号分隔，任一命中
+	Branch string
+	Pusher string
+	Q      string
+}
+
+// matchLib 库级筛选（type/owner/tags/q 在库字段上；branch/pusher 需批次维度，调用方处理）。
+func (f LibExportFilter) matchLib(l Library) bool {
+	if f.Type != "" && l.ProjectType != f.Type {
+		return false
+	}
+	if f.Owner != "" {
+		o := strings.ToLower(f.Owner)
+		if !strings.Contains(strings.ToLower(l.DevOwner), o) && !strings.Contains(strings.ToLower(l.TestOwner), o) {
+			return false
+		}
+	}
+	if f.Tags != "" {
+		hit := false
+		for _, t := range strings.Split(f.Tags, ",") {
+			if t = strings.TrimSpace(t); t != "" && strings.Contains(l.Tags, t) {
+				hit = true
+				break
+			}
+		}
+		if !hit {
+			return false
+		}
+	}
+	if f.Q != "" {
+		q := strings.ToLower(f.Q)
+		hay := strings.ToLower(l.Name + " " + l.PrivateRepoURL + " " + l.DevOwner + " " + l.TestOwner)
+		if !strings.Contains(hay, q) {
+			return false
+		}
+	}
+	return true
+}
+
+// ExportLibraryRows 工作台库列表导出行（列对齐工作台 DASH_COLUMNS；筛选同口径）。
+func (s *Store) ExportLibraryRows(ctx context.Context, filter LibExportFilter) ([][]string, error) {
+	libs, err := s.ListLibraries(ctx)
+	if err != nil {
+		return nil, err
+	}
+	prog, err := s.AllLibraryProgress(ctx)
+	if err != nil {
+		return nil, err
+	}
+	batches, err := s.ListAllBatches(ctx)
+	if err != nil {
+		return nil, err
+	}
+	bsByLib := map[string][]ScanBatchWithLib{}
+	for _, b := range batches {
+		bsByLib[b.LibraryID] = append(bsByLib[b.LibraryID], b)
+	}
+	branchOK := func(id string) bool {
+		if f := strings.ToLower(filter.Branch); f != "" {
+			for _, b := range bsByLib[id] {
+				if strings.Contains(strings.ToLower(b.BranchName), f) {
+					return true
+				}
+			}
+			return false
+		}
+		return true
+	}
+	pusherOK := func(id string) bool {
+		if f := strings.ToLower(filter.Pusher); f != "" {
+			for _, b := range bsByLib[id] {
+				if strings.Contains(strings.ToLower(b.PushedBy), f) {
+					return true
+				}
+			}
+			return false
+		}
+		return true
+	}
+	numPct := func(done, total int) string { return fmt.Sprintf("%d/%d", done, total) }
+	out := [][]string{}
+	for _, l := range libs {
+		if !filter.matchLib(l) || !branchOK(l.ID) || !pusherOK(l.ID) {
+			continue
+		}
+		p := prog[l.ID]
+		if p == nil {
+			p = &LibraryProgress{}
+		}
+		branches, pushers := []string{}, []string{}
+		seen := map[string]bool{}
+		for _, b := range bsByLib[l.ID] {
+			branches = append(branches, b.BranchName)
+			if b.PushedBy != "" && !seen[b.PushedBy] {
+				seen[b.PushedBy] = true
+				pushers = append(pushers, b.PushedBy)
+			}
+		}
+		out = append(out, []string{
+			l.Name, strings.ToUpper(l.ProjectType), l.PrivateRepoURL, l.Tags,
+			l.DevOwner, l.TestOwner,
+			strings.Join(branches, "\n"), strings.Join(pushers, "、"),
+			numPct(p.FindingsConfirmed, p.FindingsTotal),
+			numPct(p.DemoTest, p.DemoTotal) + " / " + numPct(p.DemoDev, p.DemoTotal),
+			numPct(p.BbTest, p.BbTotal) + " / " + numPct(p.BbDev, p.BbTotal),
+			numPct(p.GbTest, p.GbTotal) + " / " + numPct(p.GbDev, p.GbTotal),
+			strconv.Itoa(p.PendingGroups),
+			strconv.Itoa(p.PROpen), strconv.Itoa(p.PRMerged), strconv.Itoa(p.PRClosed),
 		})
 	}
 	return out, nil
