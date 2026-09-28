@@ -14,7 +14,7 @@ VOD-SCAN 扫描修复协作平台：定时拉取私仓（gitcode.com/example-sca
 
 1. 数据接入：平台主动定时 `git fetch` 私仓 mirror 解析产物（VOD-SCAN 侧零改动）
 2. 「白盒demo」= 白盒线 bug-demo 阶段产物（BUG-DEMO-{key}）
-3. 批次迭代：批次独立入库确认；同一问题跨批次再现按规则关联「问题族」继承共性上下文，确认状态重新走
+3. 批次迭代：批次独立入库确认，确认状态重新走；~~同一问题跨批次再现按规则关联「问题族」继承共性上下文~~（**问题族已删除，2026-09-24 拍板**：聚类口径与「同一问题」对不上且与修复组职责重叠，跨版本折叠职责归修复组 fix_links M:N，详见 todo/20260924.md M4）
 4. 技术栈：Go + SQLite(modernc 纯 Go) + 原生 HTML/JS go:embed + 版本化迁移 + 阿里云单二进制
 5. 跨版本 commit（0.72/0.77/0.82）自动聚合修复组：同作者 + 72h 窗口 + 标题/文件相似 → 组级四个多选下拉一次确认，组内各分支 commit 继承，单 commit 可覆盖（override_links）
 6. AI 预审：服务器子进程调 pi agent CLI（`pi -p` 非交互），双 provider（kimi-for-coding 主 / volceapi 备，fallback 降级或 roundrobin 分路由，`opencode.backends` 可配），失败降级开发手动全选
@@ -34,22 +34,22 @@ cmd/server/main.go        装配流程：config.Load → db.Open(建库+迁移+�
 webfs.go                  go:embed web/ → webui.Files（包名即 scanfix）。
 internal/config/          读 config.json：server/users/tokens + git(GitCode 凭证/repos_dir)/sync(interval/concurrency/exclude_prefixes/exclude_authors/all_branches/commit_author_whitelist/pr_auto_pull/pr_author_whitelist/pr_since_days)/opencode(bin/timeout/max_entries/diff_kb/debounce_minutes/backends 多后端)/aggregate(window_hours/jaccard/title_ratio)；校验至少 1 个 admin。
 internal/db/              schema.sql（19 个 CREATE TABLE：17 张业务表 + audit_log + schema_migrations，权威 DDL）+ migrations.go 版本化迁移框架。
-internal/store/           纯 SQL 数据访问（15 个文件）：nz/nzi NULL 辅助、Audit、库/批次 CRUD（含级联软删）、Finding/用例/修复组/测试集/PR/问题族/人员别名、ingest 自然键 upsert（含复核台账/批次报告）、export Excel 查询、Stats/漏斗、AuditLog。
+internal/store/           纯 SQL 数据访问（14 个文件）：nz/nzi NULL 辅助、Audit、库/批次 CRUD（含级联软删）、Finding/用例/修复组/测试集/PR/人员别名、ingest 自然键 upsert（含复核台账/批次报告）、export Excel 查询、Stats/漏斗、AuditLog。
 internal/auth/            三角色会话：cookie + Bearer/X-API-Token；CanConfirmAsDev/CanConfirmAsTest 是确认接口的权限门。
-internal/api/             路由（Go 1.22+ method+path 语法）+ auth 中间件 + SPA 回退；handler 分散在 handlers.go 与 10 个专题 *_handlers.go（alias/backup/cases/export/family/fixgroup/issue/pr/sync/testsuite）；docs.go 内嵌 openapi.yaml 提供 /api/docs 在线文档。
+internal/api/             路由（Go 1.22+ method+path 语法）+ auth 中间件 + SPA 回退；handler 分散在 handlers.go 与 9 个专题 *_handlers.go（alias/backup/cases/export/fixgroup/issue/pr/sync/testsuite）；docs.go 内嵌 openapi.yaml 提供 /api/docs 在线文档。
 internal/gitfetch/        私仓 mirror 管理（clone/update/purge、git show/ls-tree 读产物、凭证 redact）+ commit 识别（基线定位、三级判定（作者黑名单→作者白名单→前缀黑名单→纯产物目录）、--no-merges、unquoteGitPath）+ Syncer 调度器（定时/手动，ParseBatch 钩子已装配 parser.ParseBatch）+ syncAllBranches 全分支增量收集（`sync.all_branches` 默认 true：登记扫描分支之外的分支按「最早基线时间之后 + 不在扫描分支上」收集增量，`git log branch --since=T ^refs/heads/<扫描分支> --no-merges`，SHA 全库去重，按分支名含框架版本归属批次）。
 internal/parser/          产物解析器：whitebox（review 优先/crash+malfunction 兜底）、bugdemo（三格式：bug-demo-cases/index.json、testCases.ts+chunk、cases.ts CaseMeta）、blackbox（test-cases.json+demo-gen 编译状态）、graybox（graybox-cases.json 优先/报告表格行兜底）、testsuite（fix_verify）、review-ledger（复核台账 review-ledger.json）、reports（四份 md 报告原文）；ParseBatch 编排，单类失败继续。
-internal/aggregate/       修复组聚合（同作者+时间窗+标题包含/编辑距离≥0.7 或文件 Jaccard≥0.5，增量归组）+ 问题族规则自动关联（file+symbol 一致+标题相似→挂族/建族，解析后自动执行）。
-internal/precheck/        pi agent AI 预审：新组→异步 job，全局串行+同库 debounce，多后端降级（opencode.backends：kimi-for-coding 主 / volceapi 备，fallback/roundrobin 可配；backends 空时退化为单后端 opencode 旧语义），容错解析 JSON links 落 fix_links source=ai，失败/登录过期降级 failed+admin 告警；暴露 RunPrompt/ParseJSONOutput 供 AI 归族复用。
+internal/aggregate/       修复组聚合（同作者+时间窗+标题包含/编辑距离≥0.7 或文件 Jaccard≥0.5，增量归组）。
+internal/precheck/        pi agent AI 预审：新组→异步 job，全局串行+同库 debounce，多后端降级（opencode.backends：kimi-for-coding 主 / volceapi 备，fallback/roundrobin 可配；backends 空时退化为单后端 opencode 旧语义），容错解析 JSON links 落 fix_links source=ai，失败/登录过期降级 failed+admin 告警。
 internal/prsync/          原库 PR 白名单自动拉取（sync.pr_auto_pull 开关）：作者白名单 pr_author_whitelist（GitCode login，命中时放开分支限制；空时退化为分支白名单：目标分支∈批次 base_branch 且源分支∈扫描/base 分支）+ 滚动窗口 pr_since_days（>0 时按「最近 N 天创建」口径，open 始终收）；pr_url 自然键 upsert 不覆盖人工字段；标题归一化自动关联修复组；closed→已关闭；同步末尾清理非白名单自动 PR。
 internal/backup/          定时 VACUUM INTO 快照 + 裁剪（keep 可配）。
 internal/tlscert/         自签名 TLS 证书签发（按 tls_hosts + 本机 IP 生成 SAN；已存在则复用，换 IP 需 --regen-cert 删旧重签）。
-web/                      完整 SPA（照 docs/scanfix-prototype.html 实现）：hash 路由 #/xxx，14 页（工作台/批次四 tab/问题详情/用例详情/修复组列表+详情/问题总表(跨库)/问题族/测试集/PR/统计漏斗/admin），js/app.js 单文件，cookie 会话 api() 封装 + esc() 转义 + fmtTime()。**确认交互全站页面内联**（详情页右侧吸顶确认面板 + 上一条/下一条连续确认，列表页点确认格跳详情；测试集行内展开编辑器）；批次=分支统一展示 branch_name。
+web/                      完整 SPA（照 docs/scanfix-prototype.html 实现）：hash 路由 #/xxx，13 页（工作台/批次四 tab/问题详情/用例详情/修复组列表+详情/问题总表(跨库)/测试集/PR/统计漏斗/admin），js/app.js 单文件，cookie 会话 api() 封装 + esc() 转义 + fmtTime()。**确认交互全站页面内联**（详情页右侧吸顶确认面板 + 上一条/下一条连续确认，列表页点确认格跳详情；测试集行内展开编辑器）；批次=分支统一展示 branch_name。
 deploy/                   systemd/scanfix.service + nginx/scanfix.conf（:8081）。
 docs/                     scanfix-design.md（设计依据）、scanfix-prototype.html（前端基准）、openapi.yaml（API 契约）。
 ```
 
-已实现的 API 面：**以 `internal/api/server.go` 路由表（84 端点）+ `docs/openapi.yaml` 为准**（`/api/docs` 在线文档按 14 个业务域分组）。2026-09-17 实测手工清单漂移 23 条，不再维护文字清单。
+已实现的 API 面：**以 `internal/api/server.go` 路由表（76 端点）+ `docs/openapi.yaml` 为准**（`/api/docs` 在线文档按 13 个业务域分组）。2026-09-17 实测手工清单漂移 23 条，不再维护文字清单。
 
 ## VOD-SCAN 产物结构（解析器输入；2026-09-01 逐字段二次核实）
 
@@ -90,25 +90,25 @@ docs/                     scanfix-design.md（设计依据）、scanfix-prototyp
 libraries（库：private_repo_url=B + upstream_repo_url=A + dev_owner/test_owner）
  └─ scan_batches（批次 = 库×扫描分支，framework_version/batch_date 人工标注，baseline_sha=产物基线，pushed_by=推送人[基线 commit 作者，同步回填空值]）
      ├─ whitebox_findings / whitebox_demos / blackbox_cases / graybox_cases（四类条目，各带 dev_*/test_* 双列）
-     │   └─ 用例三表有 related_finding_id（关联既有问题）/derived_finding_id（转出 case_found 问题）
+     │   └─ case_issue_links（用例↔问题 M:N，迁移 0023；对称 M:N 迁移 0025：转出=role source / 关联=role related，一转多+共存，仅防同角色重复）
      ├─ whitebox_review_ledger（复核台账：review-ledger.json，纯产物）+ batch_reports（四份 md 报告原文）
      ├─ test_suites → test_suite_cases（验证测试集，(batch_id,path) 唯一，重提交=更新）
      └─ fix_commits ──归属──> fix_groups（跨批次聚合；完成组关闭不再聚合）
                                 └─ fix_links（group/commit ↔ 四类条目；commit 行=覆盖组级）
-issue_families（问题族：cross_versions 由族内批次自动计算）+ upstream_prs + audit_log + user_aliases（人员别名）+ app_settings（运行期配置）
+upstream_prs + audit_log + user_aliases（人员别名）+ app_settings（运行期配置）
 ```
 
-关键口径（2026-08-31 二次评审定稿，详见设计文档 6.2 状态推进事件表）：
-- 有效问题 = 任一方（dev/test）判「是问题」；双方确认非问题 → 非问题关闭；漏斗统计两口径（任一方有效 / 测试确认有效）并存不混用。
-- 用例测试不通过 → 可关联既有问题或转出 `problem_type='case_found'` 问题（转出后 test_verdict 预填「是问题」），走同一状态机。
+关键口径（2026-08-31 二次评审定稿 + 2026-09-24 终版修正，详见设计文档 6.2 状态推进事件表与 todo/20260924.md）：
+- **有效问题 = `dev_verdict='是问题'`（终版单一口径，无特例）**：白盒问题=开发判、用例=测试判；白盒的 test-confirm 接口已下线（DB test 列保留历史数据不迁移）；`dev='非问题'` → 非问题关闭；漏斗只有「确认有效」一行。批次页「确认问题」顶级 tab（排报告后，2026-09-28 用户定：四渠道 tab 平级不变）与问题总表默认口径同此表达式。
+- 用例测试不通过 → 可关联既有问题或转出 `problem_type='case_found'` 问题（关联表 case_issue_links：related/source；转出用批次内 P-NNN 独立编号，判定默认开发=「是问题」/测试=「待确认」，不再写 test 三列——2026-09-24 终版口径），走同一状态机。
 - 回退：原库测试不通过 → 问题与关联修复组自动回「修复中」；PR 未合入被拒 → 开发在修复组手动「重开」。
 - 删库/删批单事务级联软删全部子表（`store.cascadeDeleteBatches`）。
 - 白盒问题的 L0/L1/L2 等级 = 开发确认时人工选的 `dev_severity`（Finding JSON 本身无等级字段，只有 evidence_level/checklist_category）；黑盒用例的 level L0/L1 才是扫描产物自带。
 
 ## 当前进度（一期 6 项 + 二期 3 项全部完成，持续迭代中）
 
-**一期（MVP）**：① gitfetch 同步器（mirror+基线定位+三级判定+调度）② 五类解析器 + `store/ingest.go` 自然键 upsert（人工确认保留、needs_review）③ aggregate 修复组聚合 ④ precheck AI 预审（pi 多后端、异步 job）⑤ 前端 hash 路由 SPA ⑥ 测试集+PR 管理+问题族闭环。
-**二期**：问题族规则自动关联（`aggregate/families.go`）、PR 白名单自动拉取（`internal/prsync`）、Excel 导出（`store/export.go`，白盒 20 列/黑盒 21 列契约）。
+**一期（MVP）**：① gitfetch 同步器（mirror+基线定位+三级判定+调度）② 五类解析器 + `store/ingest.go` 自然键 upsert（人工确认保留、needs_review）③ aggregate 修复组聚合 ④ precheck AI 预审（pi 多后端、异步 job）⑤ 前端 hash 路由 SPA ⑥ 测试集+PR 管理闭环。
+**二期**：~~问题族规则自动关联~~（已随删族移除，2026-09-24）、PR 白名单自动拉取（`internal/prsync`）、Excel 导出（`store/export.go`，白盒 20 列/黑盒 21 列契约；**批次全量导出** `/api/export/batch.xlsx` 单工作簿 5 sheet——白盒问题[契约+平台确认列]/白盒Demo/黑盒[契约+等级步骤预期]/灰盒/确认问题，批次页「导出全量」单按钮，原契约导出保留给总表筛选导出）。
 **三轮集中审查修复**：安全/状态机/并发/可靠性/前端 → 生命周期/UX 走查 → 元素级交互图谱评审。
 
 **2026-09 迭代要点**（细节见 git log 与 `.codebuddy/memory/` 日期日志；此处只留影响后续开发的结论）：
@@ -121,8 +121,9 @@ issue_families（问题族：cross_versions 由族内批次自动计算）+ upst
 - **筛选体系**：列定义驱动（`tableHTML` + 每页 `*_COLUMNS`）+ 列配置页 `#/listconf`（localStorage）+ 多选下拉 `msHTML`（按钮应用制+回车）+ 表头排序（总表走后端 `findingSorts` 白名单）+ 分页器；导出跟随筛选（与 `/api/findings` 同参 `parseFindingFilter`）。
 - **交互定调**：确认交互全站页面内联（详情页右侧吸顶面板 + 上一条/下一条），弹窗只留表单/管理类；蓝色 `.link`=详情入口，表格行不可点；批次=分支统一展示 branch_name。
 - **跨框架**：RN/Flutter/SDK 通用——prsync base 分支合成兜底仅对 RN 生效（其他靠登记时人工标 base_branch）；灰盒解析 JSON 优先（`graybox-cases.json`）md 表格兜底；框架版本 datalist 候选按库类型区分。
-- **性能（09-11）**：GetFixGroup 按 id 直查；迁移 0012 补 fix_commits/upstream_prs/fix_groups 关联索引；ListFamilies 消 N+1；问题总表 SQL 分页下推；HTTP gzip + 静态资源内容 ETag/304；`/api/batches`、`/api/families` 聚合端点收敛前端扇出；全站页面请求链并发化 + `/api/stats` 5s 缓存在途合并。
-- **问题族（09-11）**：建族不写套话备注（迁移 0010 清理存量）；自动建族标题不截断（迁移 0011 回填存量）。
+- **性能（09-11）**：GetFixGroup 按 id 直查；迁移 0012 补 fix_commits/upstream_prs/fix_groups 关联索引；问题总表 SQL 分页下推；HTTP gzip + 静态资源内容 ETag/304；`/api/batches` 聚合端点收敛前端扇出；全站页面请求链并发化 + `/api/stats` 5s 缓存在途合并。
+- **问题族（09-11）**：建族不写套话备注（迁移 0010 清理存量）；自动建族标题不截断（迁移 0011 回填存量）。**⚠ 问题族功能已于 2026-09-24 拍板删除**（迁移 0022 DROP issue_families 表 + whitebox_findings.family_id 列；0010/0011 已加 sqlite_master 存在性守卫防新库重放炸；删族清单与验证记录见 todo/20260924.md Batch 1）。
+- **用例↔问题 M:N 关联表（09-28，迁移 0023）**：三用例表 related/derived_finding_id 两列 DROP（存量不搬运，未投产清零重建），改 `case_issue_links`（role source=转出 / related=关联；**对称 M:N，迁移 0025**：一转多、source+related 共存，仅防同角色重复，最小关联原则由前端软提示引导）；转出改批次内 **P-NNN** 独立编号（老 CASE-* key 不回改），转出弹窗当场编辑问题字段（M9）+ 宽弹窗/候选收窄（M12）；用例加 `dev_confirm_type` 开发确认类型（M11）。漏斗/导出/验证链/SourceCase 反查全走 links 表；links 无 deleted_at，批次级联删除时直接 DELETE。解除关联 `DELETE /api/cases/{type}/{id}/links/{findingId}`（零关联 case_found 提示可删）+ 删除转出问题 `DELETE /api/findings/{id}`（仅 case_found、须先解除全部关联）。
 - **PR 状态（09-11）**：移除人工「被拒」，对齐 GitCode 三态（迁移 0013）；回退=原库测试不通过自动重开组，PR 被拒由开发手动「重开」。
 - **UX 评审**：100 条问题清单在 `todo/20260911.md`（2026-09-17 已分诊重排为 T0/T1/T2/P2；已修仅 #30/#88（迁移 0013 移除「被拒」）；**#25/#86/#10 曾误标已修，实际未修**，列入 T0）。
 
@@ -134,7 +135,7 @@ issue_families（问题族：cross_versions 由族内批次自动计算）+ upst
 - **链接约定**：蓝色 `.link` = 详情页入口；表格行本身不可点（误触+文本选择问题）。左侧导航 sticky 吸顶。
 - **JS 字符串嵌 onclick**：用 `jsStr()`（先 JS 转义再 esc），直接 `esc()` 的 `&#39;` 会被属性解码还原断句。
 - **问题/用例详情归属行**：库名（跳批次）+ 库类型 tag + 来源线 tag + 版本·分支；后端 `GetIssue` 联表带出。
-- **多卡片表格列宽对齐**（问题族成员表）：`table-layout:fixed`（`LISTCOLS[x].tableCls='fixed-tbl'`）+ 各列 `thStyle` 显式宽度 + `table{width:100%}`，缺任一都会退回按内容自适应。
+- **多卡片表格列宽对齐**（如批次黑盒/灰盒用例表）：`table-layout:fixed`（`LISTCOLS[x].tableCls='fixed-tbl'`）+ 各列 `thStyle` 显式宽度 + `table{width:100%}`，缺任一都会退回按内容自适应。
 
 
 

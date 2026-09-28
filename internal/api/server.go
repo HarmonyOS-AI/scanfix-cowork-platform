@@ -73,11 +73,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/batches/{id}", s.auth(s.updateBatch, true))
 	mux.HandleFunc("DELETE /api/batches/{id}", s.auth(s.deleteBatch, true))
 
-	// 白盒问题（骨架：列表 + 双角色确认；黑盒/灰盒/Demo/测试集/修复组接口随迭代追加）
+	// 白盒问题（终版单一口径：仅开发单侧确认，dev_verdict；测试列只存历史数据）
 	mux.HandleFunc("GET /api/batches/{id}/findings", s.auth(s.listFindings, false))
 	mux.HandleFunc("GET /api/findings", s.auth(s.listAllFindings, false))
 	mux.HandleFunc("PUT /api/findings/{id}/dev-confirm", s.auth(s.devConfirm, false))
-	mux.HandleFunc("PUT /api/findings/{id}/test-confirm", s.auth(s.testConfirm, false))
 	mux.HandleFunc("GET /api/issues/{id}", s.auth(s.getIssue, false))
 
 	// 用例三表（demo/blackbox/graybox）
@@ -89,6 +88,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/cases/{type}/{id}/dev-confirm", s.auth(s.caseConfirm("dev"), false))
 	mux.HandleFunc("PUT /api/cases/{type}/{id}/test-confirm", s.auth(s.caseConfirm("test"), false))
 	mux.HandleFunc("POST /api/cases/{type}/{id}/to-issue", s.auth(s.caseToIssue, false))
+	mux.HandleFunc("DELETE /api/cases/{type}/{id}/links/{findingId}", s.auth(s.unlinkCaseIssue, false))
+	mux.HandleFunc("DELETE /api/findings/{id}", s.auth(s.deleteFinding, false))
 
 	// 修复组
 	mux.HandleFunc("GET /api/fix-groups", s.auth(s.listFixGroups, false))
@@ -126,19 +127,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/meta/problem-types", s.auth(s.getProblemTypes, false))
 	mux.HandleFunc("PUT /api/admin/problem-types", s.auth(s.putProblemTypes, true))
 
-	// 问题族（人工建族/挂族/摘族，写操作 dev/admin）
-	mux.HandleFunc("GET /api/libraries/{id}/families", s.auth(s.listFamilies, false))
-	mux.HandleFunc("GET /api/families", s.auth(s.listAllFamilies, false))
-	mux.HandleFunc("POST /api/libraries/{id}/families", s.auth(s.createFamily, false))
-	mux.HandleFunc("POST /api/libraries/{id}/families/ai-merge", s.auth(s.aiMergeFamilies, false))
-	mux.HandleFunc("PUT /api/families/{id}", s.auth(s.updateFamily, false))
-	mux.HandleFunc("DELETE /api/families/{id}", s.auth(s.deleteFamily, false))
-	mux.HandleFunc("PUT /api/families/{id}/findings", s.auth(s.attachFinding, false))
-	mux.HandleFunc("DELETE /api/families/{id}/findings/{findingId}", s.auth(s.detachFinding, false))
-
 	// Excel 导出（二期；登录即可下载）
 	mux.HandleFunc("GET /api/export/whitebox.xlsx", s.auth(s.exportWhitebox, false))
 	mux.HandleFunc("GET /api/export/blackbox.xlsx", s.auth(s.exportBlackbox, false))
+	mux.HandleFunc("GET /api/export/batch.xlsx", s.auth(s.exportBatch, false))
 
 	// 同步
 	mux.HandleFunc("POST /api/sync/run", s.auth(s.syncRun, true))

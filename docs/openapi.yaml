@@ -12,7 +12,6 @@ tags:
   - { name: 用例, description: 白盒 demo/黑盒/灰盒用例与执行确认 }
   - { name: 验证测试集, description: 开发提交的 fix_verify 测试集与验证点选 }
   - { name: 修复组, description: PR/commit 驱动的修复组、AI 预审与关联 }
-  - { name: 问题族, description: 跨版本问题聚类（族） }
   - { name: 目标库 PR, description: 原库 PR 跟踪（白名单自动拉取 + 人工录入） }
   - { name: 统计, description: 漏斗/成员产出/库进度 }
   - { name: 同步, description: 手动触发与状态查询 }
@@ -169,10 +168,18 @@ paths:
   /api/batches/{id}/findings:
     get:
       tags: [白盒问题]
-      summary: 批次白盒问题列表（含开发/测试双列）
+      summary: 批次白盒问题列表（终版单一口径：仅开发列确认，测试列为历史数据）
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
       responses:
         '200': { description: 问题数组 }
+  /api/findings/{id}:
+    delete:
+      tags: [白盒问题]
+      summary: 删除转出问题（三角色；仅 case_found 可删，须已解除全部用例关联否则 400；指向本问题的修复组 fix_links 一并清理，问题行软删）
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: 已删除 }
+        '400': { description: 非 case_found 或仍有用例关联 }
   /api/findings/{id}/dev-confirm:
     put:
       tags: [白盒问题]
@@ -198,23 +205,6 @@ paths:
                 fix_plan: { type: string, description: 修复方案（迁移 0020 新增） }
       responses:
         '200': { description: 已保存 }
-  /api/findings/{id}/test-confirm:
-    put:
-      tags: [白盒问题]
-      summary: 测试确认（test/admin）
-      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [verdict]
-              properties:
-                verdict: { type: string, enum: [是问题, 非问题, 待确认] }
-                note: { type: string }
-      responses:
-        '200': { description: 已保存 }
   /api/stats:
     get:
       tags: [统计]
@@ -238,7 +228,7 @@ paths:
   /api/cases/{type}/{id}/dev-confirm:
     put:
       tags: [用例]
-      summary: 用例开发列确认（dev/admin，body {result,note,ptype,severity,root_cause,ref_links,ptype_analysis,impact_analysis,priority_analysis,fix_plan}——后八个对齐白盒问题确认字段，迁移 0008/0020 起；转出问题时继承）
+      summary: 用例开发列确认（dev/admin，body {result,note,ptype,severity,root_cause,ref_links,ptype_analysis,impact_analysis,priority_analysis,fix_plan,confirm_type}——ptype 起九个对齐白盒问题确认字段，迁移 0008/0020 起，转出问题时继承；confirm_type=确认类型 库问题/用例问题/非问题（迁移 0023，撤销时清空））
       responses:
         '200': { description: ok }
         '403': { description: 需要开发角色 }
@@ -252,9 +242,16 @@ paths:
   /api/cases/{type}/{id}/to-issue:
     post:
       tags: [用例]
-      summary: 用例转问题/关联问题（三角色；body {finding_id?}，空=转出 case_found 新问题）
+      summary: 用例转问题/关联问题（三角色；body {finding_id?}——带 finding_id=关联既有问题写 case_issue_links role=related；不带=转出 case_found 新问题（批次内 P-NNN 编号，迁移 0023 起）+ role=source link。转出可带 M9 编辑字段 {title,description,verdict,problem_type,severity,root_cause,ref_links,ptype_analysis,impact_analysis,priority_analysis,fix_plan,confirm_type}；verdict 与 dev_* 字段仅 dev/admin 生效，非 dev 判定强制「待确认」。对称 M:N（迁移 0025）：一转多、source+related 共存，仅防呆同用例+同问题+同角色不重复）
       responses:
         '200': { description: '{finding_id}' }
+  /api/cases/{type}/{id}/links/{findingId}:
+    delete:
+      tags: [用例]
+      summary: 解除用例与问题的关联（三角色；响应 {remaining, case_found}——该问题剩余关联数为零且 case_found 时前端提示可删除该问题）
+      parameters: [{ name: type, in: path, required: true, schema: { type: string } }, { name: id, in: path, required: true, schema: { type: string } }, { name: findingId, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: '{remaining, case_found}' }
   /api/issues/{id}:
     get:
       tags: [白盒问题]
@@ -382,40 +379,6 @@ paths:
       summary: 同步器状态（running/last_run_at/last_error）
       responses:
         '200': { description: 状态 }
-  /api/libraries/{id}/families:
-    get:
-      tags: [问题族]
-      summary: 库内问题族列表（按跨版本覆盖排序，含成员 key）
-      responses:
-        '200': { description: 族数组 }
-    post:
-      tags: [问题族]
-      summary: 人工建族（dev/admin，body {title,note?}）
-      responses:
-        '201': { description: 创建成功 }
-  /api/families/{id}:
-    put:
-      tags: [问题族]
-      summary: 修改问题族标题/备注（dev/admin）
-      responses:
-        '200': { description: ok }
-    delete:
-      tags: [问题族]
-      summary: 删族（dev/admin；族内问题自动摘除，不删问题）
-      responses:
-        '200': { description: ok }
-  /api/families/{id}/findings:
-    put:
-      tags: [问题族]
-      summary: 挂族（dev/admin，body {finding_id}；同库校验，挂后自动重算 cross_versions）
-      responses:
-        '200': { description: ok }
-  /api/families/{id}/findings/{findingId}:
-    delete:
-      tags: [问题族]
-      summary: 摘族（dev/admin；摘后自动重算 cross_versions）
-      responses:
-        '200': { description: ok }
   /api/meta/problem-types:
     get:
       tags: [配置与管理]
@@ -489,12 +452,13 @@ paths:
       summary: 导出黑盒用例 Excel（21 列契约；?batch_id=|library_id= 限定范围）
       responses:
         '200': { description: xlsx 文件 }
-  /api/libraries/{id}/families/ai-merge:
-    post:
-      tags: [问题族]
-      summary: AI 归族（dev/admin；pi 分析未挂族问题，挂既有族或建族，返回 {attached,created,skipped}）
+  /api/export/batch.xlsx:
+    get:
+      tags: [导出]
+      summary: 批次全量导出（?batch_id= 必填；单工作簿 5 sheet——白盒问题[20 列契约+平台确认列]/白盒Demo/黑盒用例[21 列契约+等级/步骤/预期]/灰盒用例/确认问题[dev=是问题]）
       responses:
-        '200': { description: 归族结果 }
+        '200': { description: xlsx 文件 }
+        '400': { description: batch_id 缺失 }
   /api/fix-groups/{id}/links:
     post:
       tags: [修复组]
@@ -509,7 +473,7 @@ paths:
   /api/findings:
     get:
       tags: [白盒问题]
-      summary: 全局问题总表（跨库检索；?library_id/lib_type/family/derived_status/severity/verdict/owner/q/confirmed_by/from/to/sort/desc/page/page_size；derived_status/severity/verdict 支持逗号分隔多值（IN，verdict 为任一列命中，待确认含 NULL）；lib_type=库类型 rn/flutter/sdk；family=none/any/cross 问题族归属；owner=库负责人模糊；sort 白名单 updated_at/finding_key/title/library/severity/dev_verdict/test_verdict；from/to 为 updated_at 的 Unix 秒）
+      summary: 全局问题总表（跨库检索；?library_id/lib_type/derived_status/severity/verdict/owner/q/confirmed_by/confirmed/from/to/sort/desc/page/page_size；derived_status/severity/verdict 支持逗号分隔多值（IN，verdict 只查开发列，待确认含 NULL）；confirmed=确认口径 yes=确认问题（dev=是问题）/candidate=候选/空=全部；lib_type=库类型 rn/flutter/sdk；owner=库负责人模糊；sort 白名单 updated_at/finding_key/title/library/severity/dev_verdict；from/to 为 updated_at 的 Unix 秒）
       responses:
         '200': { description: '{total, items}' }
   /api/stats/members:
@@ -560,12 +524,6 @@ paths:
       responses:
         '200': { description: '{kind,title,content}' }
         '404': { description: 报告不存在 }
-  /api/families:
-    get:
-      tags: [问题族]
-      summary: 全局问题族列表（跨库；问题族页默认视图）
-      responses:
-        '200': { description: 问题族数组 }
   /api/fix-groups/{id}/pr-commits:
     get:
       tags: [修复组]

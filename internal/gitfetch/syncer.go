@@ -32,7 +32,7 @@ type Syncer struct {
 	// nil 时退化为「一 commit 一组」朴素策略。
 	AggregateCommit func(ctx context.Context, lib store.Library, b store.ScanBatch, in store.FixCommitInput) (bool, error)
 
-	// AfterParse 解析后处理钩子（问题族规则自动关联等），nil 跳过。
+	// AfterParse 解析后处理钩子，nil 跳过。
 	AfterParse func(ctx context.Context, b store.ScanBatch) error
 
 	// AfterSync 全量同步末尾钩子（PR 自动拉取等），nil 跳过。

@@ -25,7 +25,7 @@ func (s *Store) PrecheckCandidates(ctx context.Context, libraryID string) ([]Pre
 		{"whitebox_finding", `SELECT f.id,f.finding_key,f.title,(COALESCE(f.file,'')||':'||COALESCE(f.line,0)) FROM whitebox_findings f
 			JOIN scan_batches b ON b.id=f.batch_id AND b.deleted_at IS NULL
 			WHERE b.library_id=? AND f.deleted_at IS NULL
-			  AND NOT (COALESCE(f.dev_verdict,'')='非问题' AND COALESCE(f.test_verdict,'')='非问题') ORDER BY f.finding_key`},
+			  AND COALESCE(f.dev_verdict,'')<>'非问题' ORDER BY f.finding_key`},
 		{"whitebox_demo", `SELECT t.id,t.case_key,COALESCE(t.title,''),COALESCE(f.file,'') FROM whitebox_demos t
 			JOIN scan_batches b ON b.id=t.batch_id AND b.deleted_at IS NULL
 			LEFT JOIN whitebox_findings f ON f.id=t.finding_id

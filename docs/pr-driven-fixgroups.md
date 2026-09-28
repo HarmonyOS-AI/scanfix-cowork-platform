@@ -3,6 +3,7 @@
 > 状态：草案（2026-09-09 与用户对齐方向后编写，待评审）
 > 关联：`scanfix-design.md` 为主设计文档，本文是「修复组来源改造」专题 spec；落地后回写主文档。
 > 前置共识（用户原话）：「以后的整体流程：问题确认 → 转出问题 + AI 分析生成问题族 → 提 PR 的修复组用 AI 预审关联或创建修复组 → 关联到问题族」
+> **修订注记（2026-09-24）**：问题族实体已拍板删除（见 `scanfix-design.md` 第 11 节废弃说明、todo/20260924.md M4）。本文中所有「先选族再选条目」的两级关联描述随之失效：AI 预审已退化为**纯四类条目关联**（输入不再有候选问题族，输出契约去掉 `family_id`/`new_family_title`），跨版本折叠职责归修复组本身（`fix_links` M:N）。下文中族相关段落保留作历史存档，标注删除线。
 
 ## 1. 背景与问题
 
@@ -18,10 +19,10 @@
 
 ```
 扫描产物入库 → 双角色确认问题（含转出 case_found）
-     → AI 归族/人工挂族（问题族 = 跨版本共性锚点）
+     → ~~AI 归族/人工挂族（问题族 = 跨版本共性锚点）~~（已随删族移除，2026-09-24）
      → 开发在目标仓 A 建修复分支、提 PR
      → 平台拉取白名单 PR → 自动生成/并入修复组
-     → AI 预审：在问题族上下文里建议关联（族 → 族内条目），人工确认
+     → AI 预审：~~在问题族上下文里建议关联（族 → 族内条目）~~纯四类条目关联建议，人工确认
      → PR 合入 → 组自动「修复完成」→ 验证测试集人工验证 → 闭环
 ```
 
@@ -31,7 +32,7 @@
 
 1. 修复组来源从「扫 B 仓 commit」改为「目标仓 A 的白名单 PR」（open / merged / 滚动窗口内 closed）
 2. 组级状态与 PR 状态自动联动（merged → 修复完成）
-3. AI 预审升级为「PR → 问题族 → 族内条目」两级关联建议，支持建议新建族
+3. ~~AI 预审升级为「PR → 问题族 → 族内条目」两级关联建议，支持建议新建族~~（2026-09-24 修订：删族后退化为纯四类条目关联建议）
 4. 上游噪声从数据源消除（非白名单作者的 PR 不进组）
 
 **非目标**
@@ -50,7 +51,7 @@
 | D3 | sha 去重（**仅过渡期**）：PR 的 commit sha 命中存量扫描组 → 不新建组，PR 直接挂该组 | sha 依赖 B 仓 mirror 覆盖度，`commit_scan` 关闭后新修复不再进 B，长期靠 pr_url 唯一索引去重 |
 | D4 | 老 B 仓 commit 扫描加总开关 `sync.commit_scan`（默认 false） | 存量组保留；关闭后修复池不再增量 |
 | D5 | PR 关闭未合入（closed）→ 组回「修复中」并提示；重发 PR 标题相似自动挂回同组 | closed 多为重发替代（既有口径，坑点已记录） |
-| D6 | AI 预审输入 = PR 标题/描述/commit 文件清单 + 候选问题族（族标题+成员编号+缺陷类别）；输出 = 建议族 + 族内四类条目 links + 可建议新建族 | 失败降级人工全选（既有策略不变） |
+| D6 | AI 预审输入 = PR 标题/描述/commit 文件清单 + ~~候选问题族（族标题+成员编号+缺陷类别）~~四类条目候选清单；输出 = ~~建议族 + 族内~~四类条目 links ~~+ 可建议新建族~~（2026-09-24 修订：删族后无族上下文，输出契约去掉 family_id/new_family_title） | 失败降级人工全选（既有策略不变） |
 
 ## 4. 详细设计
 
@@ -98,26 +99,25 @@ CREATE UNIQUE INDEX uq_fix_groups_pr ON fix_groups(library_id, pr_url)
 
 ### 4.4 AI 预审升级（`internal/precheck`）
 
-- 输入构造（PR 组）：PR 标题 + 描述 + commits 文件清单（`pr-commits` 代理取）+ 候选问题族清单（本库全部族：族标题、cross_versions、成员 finding_key + defect_kind + 标题）；无族时退化为四类条目候选清单（现状逻辑）；
-- 输出契约（JSON，容错解析沿用现状）：
+- 输入构造（PR 组）：PR 标题 + 描述 + commits 文件清单（`pr-commits` 代理取）+ ~~候选问题族清单（本库全部族：族标题、cross_versions、成员 finding_key + defect_kind + 标题）；无族时退化为~~四类条目候选清单（2026-09-24 修订：删族后恒为纯条目清单）；
+- 输出契约（JSON，容错解析沿用现状；2026-09-24 修订：已去掉 `family_id`/`new_family_title` 两字段）：
   ```json
-  {"family_id": "…或空", "new_family_title": "…或空",
-   "links": [{"target_type":"whitebox_finding","target_key":"C03-…","confidence":0.9}], "reason": "…"}
+  {"links": [{"target_type":"whitebox_finding","target_key":"C03-…","confidence":0.9}], "reason": "…"}
   ```
-- 执行：family_id 命中 → 族内成员 links 落**预选态**（预选四下拉，人工确认页复核后才生效，与现有人工确认语义一致）；new_family_title 非空 → 仅提示建议，不自动建族（建族仍是人工动作，防止 AI 造垃圾族）；
+- 执行：~~family_id 命中 → 族内成员 links 落预选态；new_family_title 非空 → 仅提示建议，不自动建族；~~links 一律落**预选态**（预选四下拉，人工确认页复核后才生效，与现有人工确认语义一致）；
 - 触发链路改造：`precheck.Enqueue(lib, batchID, groupID)` 现依赖 batchID 用 `git show` 取 diff；PR 组无批次，需扩签名/新入口（PR 组 diff 改走 4.3 的 files API patch），同步器在建组/PR 更新后触发预审。
 
 ### 4.5 关联与展示
 
 - 组↔条目关联模型不动（`fix_links` 组级 + commit 级 override 仅对扫描组有意义，PR 组只走组级）；
-- 组详情「涉及问题族」= 组 links 的 finding 成员的族聚合（查询期计算，不落库）；
-- 问题族卡片加「关联修复组」行（反查成员 finding 的组级 links）。
+- ~~组详情「涉及问题族」= 组 links 的 finding 成员的族聚合（查询期计算，不落库）；~~（已随删族移除，2026-09-24）
+- ~~问题族卡片加「关联修复组」行（反查成员 finding 的组级 links）。~~（已随删族移除，2026-09-24）
 
 ### 4.6 前端改动
 
 - 修复组列表：新增「来源」列（`PR` / `扫描` tag）+ 来源筛选；PR 组行内 PR 状态 tag 与直达链接；
 - 修复组详情（PR 组）：头部 PR 卡片（状态/源→目标分支/作者/commits 数/直达链接）+ commit 清单（`pr-commits` 代理）；确认区不变；
-- 问题族卡片：加关联修复组行；
+- ~~问题族卡片：加关联修复组行；~~（已随删族移除，2026-09-24）
 - 列配置注册表同步新增列。
 
 ### 4.7 配置项
@@ -156,8 +156,8 @@ CREATE UNIQUE INDEX uq_fix_groups_pr ON fix_groups(library_id, pr_url)
 | 里程碑 | 内容 | 验收 |
 |---|---|---|
 | M1 数据与建组（✅ 2026-09-09 完成） | 迁移 0005 + prsync 建组/并组/去重 + 状态联动 + `commit_scan` 开关 | 真实数据实测：白名单 PR 自动生成 32 个 PR 组，merged 组自动「修复完成」，sha 去重/标题并组生效 |
-| M2 预审升级（✅ 2026-09-09 完成） | 族上下文 prompt + 新输出契约 + 建议落预选 | 真实预审跑通：PR#37（MMKV）输出 7 条 links（含 crash/malfunction 跨线同缺陷双关联）+ fix_status_hint，family_id 正确留空（无匹配族） |
-| M3 前端（✅ 2026-09-09 完成） | 来源列/筛选、PR 组详情（commit 清单代理 `GET /api/fix-groups/{id}/pr-commits`，5min 缓存）、族卡片关联组行 | Playwright 走查通过：PR 组筛选 32/66、详情 PR 卡+清单、族卡片端到端挂链验证 |
+| M2 预审升级（✅ 2026-09-09 完成；族上下文已于 2026-09-24 随删族移除） | ~~族上下文 prompt~~纯条目 prompt + 新输出契约 + 建议落预选 | 真实预审跑通：PR#37（MMKV）输出 7 条 links（含 crash/malfunction 跨线同缺陷双关联）+ fix_status_hint |
+| M3 前端（✅ 2026-09-09 完成） | 来源列/筛选、PR 组详情（commit 清单代理 `GET /api/fix-groups/{id}/pr-commits`，5min 缓存）、~~族卡片关联组行~~（已随删族移除） | Playwright 走查通过：PR 组筛选 32/66、详情 PR 卡+清单、族卡片端到端挂链验证 |
 | M4 灰度 | 生产开 `commit_scan=false` + 单库试点一周 | 无上游噪声组新增；存量组确认流程不受影响 |
 
 ## 7. 风险

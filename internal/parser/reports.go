@@ -14,9 +14,9 @@ var batchReportFiles = []struct {
 	file  string
 	title string
 }{
+	{"demo_gen", ".ohos-scan/demo-gen-report.md", "白盒 Demo 生成报告"},
 	{"test_analysis", ".ohos-scan/test-analysis-report.md", "黑盒分析报告"},
-	{"case_review", ".ohos-scan/case-review-report.md", "用例评审报告"},
-	{"demo_gen", ".ohos-scan/demo-gen-report.md", "Demo 生成报告"},
+	{"case_review", ".ohos-scan/case-review-report.md", "黑盒用例评审报告"},
 	{"graybox", ".ohos-scan/graybox-report.md", "灰盒简报"},
 }
 

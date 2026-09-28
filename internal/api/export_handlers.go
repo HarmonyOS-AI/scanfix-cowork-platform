@@ -32,6 +32,51 @@ var blackboxHeaders = []string{
 	"是否已提交PR", "PR链接", "PR是否已合入",
 }
 
+// 批次全量导出（单工作簿 5 sheet，todo/20260924.md M10）的表头：
+// 白盒问题/黑盒在原契约列后追加平台列，契约列本身不动（「修复建议」=VOD-SCAN 产物，追加的「修复方案(开发)」=平台确认）。
+var batchWhiteboxHeaders = append(append([]string{}, whiteboxHeaders...),
+	"开发判定问题类型", "问题等级", "根因分析", "相关资料", "类型分析", "影响分析",
+	"修复优先级分析", "修复方案(开发)", "说明")
+
+var batchDemoHeaders = []string{
+	"用例编号", "标题", "关联问题", "编译状态", "HAP 路径",
+	"测试执行结果", "测试备注", "开发确认结果", "确认类型", "开发备注", "操作人时间",
+}
+
+var batchBlackboxHeaders = append(append([]string{}, blackboxHeaders...),
+	"等级", "测试步骤", "预期结果")
+
+var batchGrayboxHeaders = []string{
+	"用例编号", "归属类", "标题",
+	"测试执行结果", "测试备注", "开发确认结果", "确认类型", "开发备注", "关联问题",
+}
+
+var batchConfirmedHeaders = []string{
+	"编号", "标题", "问题类型", "等级", "根因", "修复方案",
+	"关联用例数", "修复组", "PR 状态",
+}
+
+// exportBatch GET /api/export/batch.xlsx?batch_id=（批次全量单工作簿 5 sheet）
+func (s *Server) exportBatch(w http.ResponseWriter, r *http.Request) {
+	batchID := r.URL.Query().Get("batch_id")
+	if batchID == "" {
+		writeErr(w, 400, "batch_id 必填")
+		return
+	}
+	data, err := s.st.ExportBatch(r.Context(), batchID)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	s.writeXLSXMulti(w, "batch", []xlsxSheet{
+		{name: "白盒问题", headers: batchWhiteboxHeaders, rows: data.Whitebox},
+		{name: "白盒Demo", headers: batchDemoHeaders, rows: data.Demos},
+		{name: "黑盒用例", headers: batchBlackboxHeaders, rows: data.Blackbox},
+		{name: "灰盒用例", headers: batchGrayboxHeaders, rows: data.Graybox},
+		{name: "确认问题", headers: batchConfirmedHeaders, rows: data.Confirmed},
+	})
+}
+
 // exportWhitebox GET /api/export/whitebox.xlsx（筛选参数与问题总表一致：跟随当前筛选全量导出）
 func (s *Server) exportWhitebox(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.st.ExportWhiteboxRows(r.Context(), parseFindingFilter(r))
@@ -61,61 +106,87 @@ func exportFilter(r *http.Request) store.ExportFilter {
 
 // writeXLSX 生成 xlsx 流式写响应：表头加粗 + 冻结首行 + 近似自动列宽。
 func (s *Server) writeXLSX(w http.ResponseWriter, name string, headers []string, rows [][]string) {
+	s.writeXLSXMulti(w, name, []xlsxSheet{{name: "Sheet1", headers: headers, rows: rows}})
+}
+
+// xlsxSheet 单 sheet 数据（批次全量导出多 sheet 用）。
+type xlsxSheet struct {
+	name    string
+	headers []string
+	rows    [][]string
+}
+
+// writeXLSXMulti 多 sheet 版 writeXLSX（单 sheet 是 n=1 的特例）。
+func (s *Server) writeXLSXMulti(w http.ResponseWriter, name string, sheets []xlsxSheet) {
 	f := excelize.NewFile()
 	defer func() { _ = f.Close() }()
-	sheet := f.GetSheetName(0)
+	first := f.GetSheetName(0)
 
-	head := make([]any, len(headers))
-	for i, h := range headers {
-		head[i] = h
-	}
-	if err := f.SetSheetRow(sheet, "A1", &head); err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	bold, err := f.NewStyle(&excelize.Style{Font: &excelize.Font{Bold: true}})
-	if err == nil {
-		endCol, _ := excelize.ColumnNumberToName(len(headers))
-		_ = f.SetCellStyle(sheet, "A1", endCol+"1", bold)
-	}
-	for i, row := range rows {
-		cells := make([]any, len(row))
-		for j, v := range row {
-			cells[j] = v
+	for si, sh := range sheets {
+		sheet := sh.name
+		if si == 0 {
+			// 复用默认首个 sheet，改名
+			if sheet != first {
+				_ = f.SetSheetName(first, sheet)
+			}
+		} else {
+			if _, err := f.NewSheet(sheet); err != nil {
+				writeErr(w, 500, err.Error())
+				return
+			}
 		}
-		cell, _ := excelize.CoordinatesToCellName(1, i+2)
-		if err := f.SetSheetRow(sheet, cell, &cells); err != nil {
+		head := make([]any, len(sh.headers))
+		for i, h := range sh.headers {
+			head[i] = h
+		}
+		if err := f.SetSheetRow(sheet, "A1", &head); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
-	}
-	// 冻结首行
-	_ = f.SetPanes(sheet, &excelize.Panes{
-		Freeze:      true,
-		YSplit:      1,
-		TopLeftCell: "A2",
-		ActivePane:  "bottomLeft",
-	})
-	// 近似自动列宽（CJK 按 2 计，封顶 60）
-	widths := make([]float64, len(headers))
-	for i, h := range headers {
-		widths[i] = dispWidth(h)
-	}
-	for _, row := range rows {
-		for j, v := range row {
-			if j < len(widths) {
-				if d := dispWidth(v); d > widths[j] {
-					widths[j] = d
+		bold, err := f.NewStyle(&excelize.Style{Font: &excelize.Font{Bold: true}})
+		if err == nil {
+			endCol, _ := excelize.ColumnNumberToName(len(sh.headers))
+			_ = f.SetCellStyle(sheet, "A1", endCol+"1", bold)
+		}
+		for i, row := range sh.rows {
+			cells := make([]any, len(row))
+			for j, v := range row {
+				cells[j] = v
+			}
+			cell, _ := excelize.CoordinatesToCellName(1, i+2)
+			if err := f.SetSheetRow(sheet, cell, &cells); err != nil {
+				writeErr(w, 500, err.Error())
+				return
+			}
+		}
+		// 冻结首行
+		_ = f.SetPanes(sheet, &excelize.Panes{
+			Freeze:      true,
+			YSplit:      1,
+			TopLeftCell: "A2",
+			ActivePane:  "bottomLeft",
+		})
+		// 近似自动列宽（CJK 按 2 计，封顶 60）
+		widths := make([]float64, len(sh.headers))
+		for i, h := range sh.headers {
+			widths[i] = dispWidth(h)
+		}
+		for _, row := range sh.rows {
+			for j, v := range row {
+				if j < len(widths) {
+					if d := dispWidth(v); d > widths[j] {
+						widths[j] = d
+					}
 				}
 			}
 		}
-	}
-	for i, wd := range widths {
-		if wd > 60 {
-			wd = 60
+		for i, wd := range widths {
+			if wd > 60 {
+				wd = 60
+			}
+			col, _ := excelize.ColumnNumberToName(i + 1)
+			_ = f.SetColWidth(sheet, col, col, wd+2)
 		}
-		col, _ := excelize.ColumnNumberToName(i + 1)
-		_ = f.SetColWidth(sheet, col, col, wd+2)
 	}
 
 	filename := fmt.Sprintf("%s-%s.xlsx", name, time.Now().Format("20060102"))

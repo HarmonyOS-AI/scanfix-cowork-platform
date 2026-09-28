@@ -46,20 +46,6 @@ CREATE TABLE IF NOT EXISTS scan_batches (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_batches_branch ON scan_batches(library_id, branch_name) WHERE deleted_at IS NULL;
 
--- 问题族（跨批次/跨版本共性问题）
-CREATE TABLE IF NOT EXISTS issue_families (
-  id               TEXT PRIMARY KEY,
-  library_id       TEXT NOT NULL REFERENCES libraries(id),
-  title            TEXT NOT NULL,
-  is_cross_version INTEGER NOT NULL DEFAULT 0,
-  cross_versions   TEXT,                     -- JSON 数组，如 ["0.72","0.77"]
-  note             TEXT,
-  created_by       TEXT,
-  created_at       INTEGER NOT NULL DEFAULT (strftime('%s','now')),
-  updated_at       INTEGER NOT NULL DEFAULT (strftime('%s','now')),
-  deleted_at       INTEGER
-);
-
 -- 白盒问题（解析自 review 优先、crash/malfunction 兜底）
 CREATE TABLE IF NOT EXISTS whitebox_findings (
   id                 TEXT PRIMARY KEY,
@@ -73,7 +59,6 @@ CREATE TABLE IF NOT EXISTS whitebox_findings (
   symbol             TEXT,
   description        TEXT,
   raw                TEXT,                   -- Finding JSON 快照
-  family_id          TEXT REFERENCES issue_families(id),
   needs_review       INTEGER NOT NULL DEFAULT 0,  -- 产物更新但人工确认已存在时置 1
   -- 开发确认列
   dev_verdict        TEXT CHECK (dev_verdict IS NULL OR dev_verdict IN ('是问题','非问题','待确认')),
@@ -98,20 +83,18 @@ CREATE TABLE IF NOT EXISTS whitebox_findings (
   deleted_at         INTEGER
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_wb_findings ON whitebox_findings(batch_id, finding_key) WHERE deleted_at IS NULL;
-CREATE INDEX IF NOT EXISTS ix_wb_findings_family ON whitebox_findings(family_id) WHERE deleted_at IS NULL;
 
 -- 白盒 Bug Demo（BUG-DEMO-{key}）
 CREATE TABLE IF NOT EXISTS whitebox_demos (
   id             TEXT PRIMARY KEY,
   batch_id       TEXT NOT NULL REFERENCES scan_batches(id),
   case_key       TEXT NOT NULL,              -- 如 BUG-DEMO-0001
-  finding_id     TEXT REFERENCES whitebox_findings(id),
+  finding_id     TEXT REFERENCES whitebox_findings(id),  -- 产物直关联的 Finding（保留，独立于人工关联表）
   title          TEXT,
   compile_status TEXT,                       -- success/failed
   hap_path       TEXT,
   raw            TEXT,
-  related_finding_id TEXT REFERENCES whitebox_findings(id),
-  derived_finding_id TEXT REFERENCES whitebox_findings(id),
+  -- 注：人工 related/derived_finding_id 两列已于迁移 0023 删除，改由 case_issue_links 表表达
   dev_result     TEXT CHECK (dev_result IS NULL OR dev_result IN ('通过','不通过','待测试')),
   dev_note       TEXT,
   dev_ptype           TEXT,                -- 开发确认：问题类型（对齐白盒问题确认字段）
@@ -122,6 +105,7 @@ CREATE TABLE IF NOT EXISTS whitebox_demos (
   dev_impact_analysis TEXT,                -- 开发确认：问题影响分析
   dev_priority_analysis TEXT,              -- 开发确认：修复优先级分析
   dev_fix_plan        TEXT,                -- 开发确认：修复方案
+  dev_confirm_type    TEXT,                -- 开发确认类型：库问题/用例问题/非问题（NULL=待确认；迁移 0023，M11）
   dev_by         TEXT,
   dev_at         INTEGER,
   test_result    TEXT CHECK (test_result IS NULL OR test_result IN ('通过','不通过','待测试')),
@@ -183,8 +167,7 @@ CREATE TABLE IF NOT EXISTS blackbox_cases (
   expected_result     TEXT,
   demo_compile_status TEXT,
   raw                 TEXT,
-  related_finding_id  TEXT REFERENCES whitebox_findings(id),  -- 测试不通过时关联既有问题
-  derived_finding_id  TEXT REFERENCES whitebox_findings(id),  -- 转出的新问题（case_found）
+  -- 注：人工 related/derived_finding_id 两列已于迁移 0023 删除，改由 case_issue_links 表表达
   dev_result          TEXT CHECK (dev_result IS NULL OR dev_result IN ('通过','不通过','待测试')),
   dev_note            TEXT,
   dev_ptype           TEXT,                -- 开发确认：问题类型（对齐白盒问题确认字段）
@@ -195,6 +178,7 @@ CREATE TABLE IF NOT EXISTS blackbox_cases (
   dev_impact_analysis TEXT,                -- 开发确认：问题影响分析
   dev_priority_analysis TEXT,              -- 开发确认：修复优先级分析
   dev_fix_plan        TEXT,                -- 开发确认：修复方案
+  dev_confirm_type    TEXT,                -- 开发确认类型：库问题/用例问题/非问题（NULL=待确认；迁移 0023，M11）
   dev_by              TEXT,
   dev_at              INTEGER,
   test_result         TEXT CHECK (test_result IS NULL OR test_result IN ('通过','不通过','待测试')),
@@ -215,8 +199,7 @@ CREATE TABLE IF NOT EXISTS graybox_cases (
   class_code  TEXT,                          -- C01
   title       TEXT,
   raw         TEXT,
-  related_finding_id TEXT REFERENCES whitebox_findings(id),
-  derived_finding_id TEXT REFERENCES whitebox_findings(id),
+  -- 注：人工 related/derived_finding_id 两列已于迁移 0023 删除，改由 case_issue_links 表表达
   dev_result  TEXT CHECK (dev_result IS NULL OR dev_result IN ('通过','不通过','待测试')),
   dev_note    TEXT,
   dev_ptype           TEXT,                -- 开发确认：问题类型（对齐白盒问题确认字段）
@@ -227,6 +210,7 @@ CREATE TABLE IF NOT EXISTS graybox_cases (
   dev_impact_analysis TEXT,                -- 开发确认：问题影响分析
   dev_priority_analysis TEXT,              -- 开发确认：修复优先级分析
   dev_fix_plan        TEXT,                -- 开发确认：修复方案
+  dev_confirm_type    TEXT,                -- 开发确认类型：库问题/用例问题/非问题（NULL=待确认；迁移 0023，M11）
   dev_by      TEXT,
   dev_at      INTEGER,
   test_result TEXT CHECK (test_result IS NULL OR test_result IN ('通过','不通过','待测试')),
@@ -238,6 +222,22 @@ CREATE TABLE IF NOT EXISTS graybox_cases (
   deleted_at  INTEGER
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_gb_cases ON graybox_cases(batch_id, case_key) WHERE deleted_at IS NULL;
+
+-- 用例↔问题 M:N 关联（迁移 0023，todo/20260924.md M8）：转出=role source；关联既有问题=role related。
+-- 对称 M:N（迁移 0025）：转出/关联只是来源标记、基数一致——允许一转多、source+related 共存；
+-- 仅防呆「同用例+同问题+同角色不重复」（写路径校验）；最小关联原则靠前端软提示引导，不做硬限制。
+-- 有意不设 deleted_at：links 是纯关联记录，批次级联删除时随用例直接 DELETE（见 store.cascadeDeleteBatches）。
+CREATE TABLE IF NOT EXISTS case_issue_links (
+  id         TEXT PRIMARY KEY,
+  case_type  TEXT NOT NULL CHECK (case_type IN ('demo','blackbox','graybox')),
+  case_id    TEXT NOT NULL,
+  finding_id TEXT NOT NULL REFERENCES whitebox_findings(id),
+  role       TEXT NOT NULL CHECK (role IN ('source','related')),
+  created_by TEXT,
+  created_at INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+);
+CREATE INDEX IF NOT EXISTS ix_case_links_case ON case_issue_links(case_type, case_id);
+CREATE INDEX IF NOT EXISTS ix_case_links_finding ON case_issue_links(finding_id);
 
 -- 修复组（跨批次/跨版本 commit 自动聚合）
 CREATE TABLE IF NOT EXISTS fix_groups (
@@ -397,9 +397,6 @@ CREATE TRIGGER IF NOT EXISTS trg_bb_cases_updated AFTER UPDATE ON blackbox_cases
 CREATE TRIGGER IF NOT EXISTS trg_gb_cases_updated AFTER UPDATE ON graybox_cases
   FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
   BEGIN UPDATE graybox_cases SET updated_at = strftime('%s','now') WHERE id = NEW.id; END;
-CREATE TRIGGER IF NOT EXISTS trg_issue_families_updated AFTER UPDATE ON issue_families
-  FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
-  BEGIN UPDATE issue_families SET updated_at = strftime('%s','now') WHERE id = NEW.id; END;
 CREATE TRIGGER IF NOT EXISTS trg_fix_groups_updated AFTER UPDATE ON fix_groups
   FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
   BEGIN UPDATE fix_groups SET updated_at = strftime('%s','now') WHERE id = NEW.id; END;

@@ -1,5 +1,5 @@
 // 产物解析入库：四类条目 + 验证测试集的自然键 upsert。
-// 约定：人工确认列（dev_*/test_*）、family_id、related/derived_finding_id 一律保留不覆盖；
+// 约定：人工确认列（dev_*/test_*）与人工关联（case_issue_links）一律保留不覆盖；
 // 白盒问题产物内容变化且已有任一人工确认时置 needs_review=1（未确认则静默更新）。
 package store
 
@@ -134,11 +134,12 @@ func mustJSONKeys(m map[string]bool) string {
 	return string(b)
 }
 
-// ListReports 批次报告清单（不含正文）。
+// ListReports 批次报告清单（不含正文）。排序与四渠道 tab 一致：白盒 Demo → 黑盒（分析/评审）→ 灰盒。
 func (s *Store) ListReports(ctx context.Context, batchID string) ([]ReportMeta, error) {
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT kind,title,length(content) FROM batch_reports
-		WHERE batch_id=? AND deleted_at IS NULL ORDER BY rowid`, batchID)
+		WHERE batch_id=? AND deleted_at IS NULL
+		ORDER BY CASE kind WHEN 'demo_gen' THEN 1 WHEN 'test_analysis' THEN 2 WHEN 'case_review' THEN 3 WHEN 'graybox' THEN 4 ELSE 5 END`, batchID)
 	if err != nil {
 		return nil, err
 	}

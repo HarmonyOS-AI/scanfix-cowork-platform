@@ -180,8 +180,16 @@ var migrations = []migration{
 	{
 		// 清理问题族建族套话备注（规则自动建族/AI 归族建族）：来源已由 created_by 记录，
 		// 每条族卡重复展示无信息量，新建族已不再写入（aggregate/families.go、family_handlers.go）。
+		// 守卫：问题族功能已随 0022 删除，新库 schema 无 issue_families 表，表不存在时跳过。
 		ID: "0010_family_note_cleanup",
 		Up: func(ctx context.Context, d *sql.DB) error {
+			var tbl string
+			if err := d.QueryRowContext(ctx,
+				`SELECT name FROM sqlite_master WHERE type='table' AND name='issue_families'`).Scan(&tbl); err == sql.ErrNoRows {
+				return nil
+			} else if err != nil {
+				return err
+			}
 			_, err := d.ExecContext(ctx, `UPDATE issue_families SET note=NULL
 				WHERE note IN ('规则自动建族（file+symbol+标题相似）','AI 归族建族')`)
 			return err
@@ -190,8 +198,16 @@ var migrations = []migration{
 	{
 		// 修复存量被截断的自动建族标题：建族时曾截断到 60 字符（已取消），
 		// 若族标题是某成员问题标题的前缀，则回填该成员的完整标题（取最长匹配，幂等）。
+		// 守卫：问题族功能已随 0022 删除，新库 schema 无 issue_families 表，表不存在时跳过。
 		ID: "0011_family_title_restore",
 		Up: func(ctx context.Context, d *sql.DB) error {
+			var tbl string
+			if err := d.QueryRowContext(ctx,
+				`SELECT name FROM sqlite_master WHERE type='table' AND name='issue_families'`).Scan(&tbl); err == sql.ErrNoRows {
+				return nil
+			} else if err != nil {
+				return err
+			}
 			_, err := d.ExecContext(ctx, `UPDATE issue_families SET title = (
 				SELECT w.title FROM whitebox_findings w
 				WHERE w.family_id = issue_families.id AND w.deleted_at IS NULL
@@ -371,6 +387,104 @@ var migrations = []migration{
 				return err
 			}
 			return nil
+		},
+	},
+	{
+		// 问题族功能删除（2026-09-24 拍板，todo/20260924.md M4；跨版本折叠职责归修复组 fix_links M:N）：
+		// DROP issue_families 表 + whitebox_findings.family_id 列 + 相关索引/触发器。
+		// 顺序关键：连接开 foreign_keys(1)，必须先 DROP 列（连带删除其 FK 约束）再 DROP 父表，
+		// 否则 DROP TABLE 的隐式 DELETE 触发子表 FK 检查报 constraint failed (787)。
+		// 幂等：表/索引/触发器 IF EXISTS；列不存在（新库 schema 已无该列）容错跳过。
+		ID: "0022_drop_issue_families",
+		Up: func(ctx context.Context, d *sql.DB) error {
+			for _, q := range []string{
+				`DROP TRIGGER IF EXISTS trg_issue_families_updated`,
+				`DROP INDEX IF EXISTS ix_wb_findings_family`,
+			} {
+				if _, err := d.ExecContext(ctx, q); err != nil {
+					return err
+				}
+			}
+			if _, err := d.ExecContext(ctx, `ALTER TABLE whitebox_findings DROP COLUMN family_id`); err != nil {
+				// 幂等：新库 schema 已无此列则忽略
+				if !strings.Contains(err.Error(), "no such column") {
+					return err
+				}
+			}
+			_, err := d.ExecContext(ctx, `DROP TABLE IF EXISTS issue_families`)
+			return err
+		},
+	},
+	{
+		// 用例↔问题 M:N 关联表重构（2026-09-24 拍板彻底版，todo/20260924.md M8+M11）：
+		// ① 建 case_issue_links（role=source 部分唯一索引：一用例只转一次）；
+		// ② 三用例表 DROP related_finding_id/derived_finding_id 两列——存量关联不搬运
+		//   （未投产，用户明确关联清零重建，见修正点 9）；whitebox_demos.finding_id 保留（产物数据，修正点 11）；
+		// ③ 三用例表加 dev_confirm_type（开发确认类型：库问题/用例问题/非问题，NULL=待确认）。
+		// 幂等：表/索引 IF NOT EXISTS；DROP 列容错 no such column；ADD 列容错 duplicate column。
+		ID: "0023_case_issue_links",
+		Up: func(ctx context.Context, d *sql.DB) error {
+			for _, q := range []string{
+				`CREATE TABLE IF NOT EXISTS case_issue_links (
+				  id         TEXT PRIMARY KEY,
+				  case_type  TEXT NOT NULL CHECK (case_type IN ('demo','blackbox','graybox')),
+				  case_id    TEXT NOT NULL,
+				  finding_id TEXT NOT NULL REFERENCES whitebox_findings(id),
+				  role       TEXT NOT NULL CHECK (role IN ('source','related')),
+				  created_by TEXT,
+				  created_at INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+				)`,
+				`CREATE UNIQUE INDEX IF NOT EXISTS uq_case_links_source ON case_issue_links(case_type, case_id) WHERE role='source'`,
+				`CREATE INDEX IF NOT EXISTS ix_case_links_case ON case_issue_links(case_type, case_id)`,
+				`CREATE INDEX IF NOT EXISTS ix_case_links_finding ON case_issue_links(finding_id)`,
+			} {
+				if _, err := d.ExecContext(ctx, q); err != nil {
+					return err
+				}
+			}
+			for _, tbl := range []string{"whitebox_demos", "blackbox_cases", "graybox_cases"} {
+				for _, col := range []string{"related_finding_id", "derived_finding_id"} {
+					if _, err := d.ExecContext(ctx, `ALTER TABLE `+tbl+` DROP COLUMN `+col); err != nil {
+						// 幂等：新库 schema 已无此列则忽略
+						if !strings.Contains(err.Error(), "no such column") {
+							return err
+						}
+					}
+				}
+				if _, err := d.ExecContext(ctx, `ALTER TABLE `+tbl+` ADD COLUMN dev_confirm_type TEXT`); err != nil {
+					// 幂等：已存在该列则忽略
+					if !strings.Contains(err.Error(), "duplicate column") {
+						return err
+					}
+				}
+			}
+			return nil
+		},
+	},
+	{
+		// 报告名称显化白盒/黑盒归属（解析器 parser/reports.go 同步改，存量标题就地更新；
+		// test_analysis=黑盒分析报告、graybox=灰盒简报 原名已显化不用动）。
+		ID: "0024_report_titles",
+		Up: func(ctx context.Context, d *sql.DB) error {
+			for _, u := range [][2]string{
+				{"黑盒用例评审报告", "case_review"},
+				{"白盒 Demo 生成报告", "demo_gen"},
+			} {
+				if _, err := d.ExecContext(ctx, `UPDATE batch_reports SET title=? WHERE kind=?`, u[0], u[1]); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	},
+	{
+		// 用例↔问题关联改完全对称 M:N（2026-09-28 用户定：转出/关联只是来源标记，基数限制应一致）：
+		// 去掉「一用例只转一次」的部分唯一索引——允许一转多（一用例暴露多个新缺陷）、source+related 共存。
+		// 防呆下沉到校验：同用例+同问题+同角色不允许重复（CaseToIssue）；二次转出前端软提示。
+		ID: "0025_case_links_symmetric",
+		Up: func(ctx context.Context, d *sql.DB) error {
+			_, err := d.ExecContext(ctx, `DROP INDEX IF EXISTS uq_case_links_source`)
+			return err
 		},
 	},
 }

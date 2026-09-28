@@ -1,4 +1,4 @@
-// 统计漏斗与库进度聚合（口径见设计 6.2：有效=任一方是问题；测试确认有效单列并存）。
+// 统计漏斗与库进度聚合（终版单一口径：有效 = dev_verdict='是问题'，白盒仅开发单侧确认）。
 package store
 
 import (
@@ -19,9 +19,7 @@ type LineFunnel struct {
 // WhiteboxFunnel 白盒 10 阶段漏斗。
 type WhiteboxFunnel struct {
 	Total          int `json:"total"`           // 扫描发现
-	DevValid       int `json:"dev_valid"`       // 开发确认有效
-	TestValid      int `json:"test_valid"`      // 测试确认有效（口径二）
-	AnyValid       int `json:"any_valid"`       // 任一方有效（口径一）
+	DevValid       int `json:"dev_valid"`       // 确认有效（dev_verdict='是问题'，终版单一口径）
 	Linked         int `json:"linked"`          // 挂修复组
 	FixDone        int `json:"fix_done"`        // 修复完成
 	Verified       int `json:"verified"`        // 测试集验证通过
@@ -68,17 +66,17 @@ func (s *Store) StatsFunnel(ctx context.Context) (*FunnelStats, error) {
 	// 全部未删问题（带批次/库归属）
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT f.id,f.finding_key,f.batch_id,b.library_id,
-		       COALESCE(f.dev_verdict,'待确认'),COALESCE(f.test_verdict,'待确认')
+		       COALESCE(f.dev_verdict,'待确认')
 		FROM whitebox_findings f JOIN scan_batches b ON b.id=f.batch_id AND b.deleted_at IS NULL
 		WHERE f.deleted_at IS NULL`)
 	if err != nil {
 		return nil, err
 	}
-	type frow struct{ id, key, batchID, libID, dev, test string }
+	type frow struct{ id, key, batchID, libID, dev string }
 	all := []frow{}
 	for rows.Next() {
 		var f frow
-		if err := rows.Scan(&f.id, &f.key, &f.batchID, &f.libID, &f.dev, &f.test); err != nil {
+		if err := rows.Scan(&f.id, &f.key, &f.batchID, &f.libID, &f.dev); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -102,17 +100,11 @@ func (s *Store) StatsFunnel(ctx context.Context) (*FunnelStats, error) {
 		if chain == nil {
 			chain = &findingChain{}
 		}
-		st := deriveFindingStatus(f.dev, f.test, chain.GroupStatuses, chain.VerifyTotal, chain.VerifyPass, chain.LatestPRStatus, chain.LatestUpstreamRes)
+		st := deriveFindingStatus(f.dev, chain.GroupStatuses, chain.VerifyTotal, chain.VerifyPass, chain.LatestPRStatus, chain.LatestUpstreamRes)
 		statusByFinding[f.id] = st
 		fs.Whitebox.Total++
 		if f.dev == "是问题" {
 			fs.Whitebox.DevValid++
-		}
-		if f.test == "是问题" {
-			fs.Whitebox.TestValid++
-		}
-		if f.dev == "是问题" || f.test == "是问题" {
-			fs.Whitebox.AnyValid++
 		}
 		m := mat[f.batchID]
 		if m == nil {
@@ -149,65 +141,70 @@ func (s *Store) StatsFunnel(ctx context.Context) (*FunnelStats, error) {
 	}
 
 	// 用例线漏斗（白盒 demo/黑盒/灰盒 三线同口径；矩阵用例总数也含 demo）
-	caseStats := func(table string, lf *LineFunnel) error {
+	caseStats := func(table, caseType string, lf *LineFunnel) error {
 		if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table+` WHERE deleted_at IS NULL`).Scan(&lf.Total); err != nil {
 			return err
 		}
+		// 「已关联问题」= case_issue_links 存在记录（EXISTS 天然防一用例多 link 重复计数，修正点 10）
+		linkedSQL := `EXISTS(SELECT 1 FROM case_issue_links cl WHERE cl.case_type='` + caseType + `' AND cl.case_id=` + table + `.id)`
 		compileCol := map[string]string{"whitebox_demos": "compile_status", "blackbox_cases": "demo_compile_status", "graybox_cases": "''"}[table] // 灰盒强制编译，产物存在即通过
 		q := `SELECT
 			COALESCE(SUM(CASE WHEN ` + compileCol + `='success' THEN 1 ELSE 0 END),0),
 			COALESCE(SUM(CASE WHEN dev_result='通过' THEN 1 ELSE 0 END),0),
 			COALESCE(SUM(CASE WHEN test_result='通过' THEN 1 ELSE 0 END),0),
-			COALESCE(SUM(CASE WHEN related_finding_id IS NOT NULL OR derived_finding_id IS NOT NULL THEN 1 ELSE 0 END),0)
+			COALESCE(SUM(CASE WHEN ` + linkedSQL + ` THEN 1 ELSE 0 END),0)
 			FROM ` + table + ` WHERE deleted_at IS NULL`
 		if table == "graybox_cases" {
 			lf.CompileOK = lf.Total
 			return s.DB.QueryRowContext(ctx, `SELECT
 				COALESCE(SUM(CASE WHEN dev_result='通过' THEN 1 ELSE 0 END),0),
 				COALESCE(SUM(CASE WHEN test_result='通过' THEN 1 ELSE 0 END),0),
-				COALESCE(SUM(CASE WHEN related_finding_id IS NOT NULL OR derived_finding_id IS NOT NULL THEN 1 ELSE 0 END),0)
+				COALESCE(SUM(CASE WHEN ` + linkedSQL + ` THEN 1 ELSE 0 END),0)
 				FROM graybox_cases WHERE deleted_at IS NULL`).Scan(&lf.DevPass, &lf.TestPass, &lf.LinkedIssue)
 		}
 		return s.DB.QueryRowContext(ctx, q).Scan(&lf.CompileOK, &lf.DevPass, &lf.TestPass, &lf.LinkedIssue)
 	}
-	if err := caseStats("whitebox_demos", &fs.Demo); err != nil {
+	if err := caseStats("whitebox_demos", "demo", &fs.Demo); err != nil {
 		return nil, err
 	}
-	if err := caseStats("blackbox_cases", &fs.Blackbox); err != nil {
+	if err := caseStats("blackbox_cases", "blackbox", &fs.Blackbox); err != nil {
 		return nil, err
 	}
-	if err := caseStats("graybox_cases", &fs.Graybox); err != nil {
+	if err := caseStats("graybox_cases", "graybox", &fs.Graybox); err != nil {
 		return nil, err
 	}
-	// 随修复闭环：关联问题的综合状态 ≥ 验证通过
-	closedCount := func(table string) (int, error) {
+	// 随修复闭环：任一关联问题的综合状态 ≥ 验证通过（一用例只计一次）
+	closedCount := func(table, caseType string) (int, error) {
 		rows, err := s.DB.QueryContext(ctx, `
-			SELECT COALESCE(related_finding_id, derived_finding_id) FROM `+table+`
-			WHERE deleted_at IS NULL AND (related_finding_id IS NOT NULL OR derived_finding_id IS NOT NULL)`)
+			SELECT cl.case_id, cl.finding_id FROM case_issue_links cl
+			JOIN `+table+` t ON t.id=cl.case_id AND t.deleted_at IS NULL
+			WHERE cl.case_type=?`, caseType)
 		if err != nil {
 			return 0, err
 		}
 		defer rows.Close()
+		counted := map[string]bool{}
 		n := 0
 		for rows.Next() {
-			var fid string
-			if err := rows.Scan(&fid); err != nil {
+			var cid, fid string
+			if err := rows.Scan(&cid, &fid); err != nil {
 				return 0, err
 			}
-			if stageOrder[statusByFinding[fid]] >= 4 {
+			if !counted[cid] && stageOrder[statusByFinding[fid]] >= 4 {
+				counted[cid] = true
 				n++
 			}
 		}
 		return n, rows.Err()
 	}
 	var err2 error
-	if fs.Demo.Closed, err2 = closedCount("whitebox_demos"); err2 != nil {
+	if fs.Demo.Closed, err2 = closedCount("whitebox_demos", "demo"); err2 != nil {
 		return nil, err2
 	}
-	if fs.Blackbox.Closed, err2 = closedCount("blackbox_cases"); err2 != nil {
+	if fs.Blackbox.Closed, err2 = closedCount("blackbox_cases", "blackbox"); err2 != nil {
 		return nil, err2
 	}
-	if fs.Graybox.Closed, err2 = closedCount("graybox_cases"); err2 != nil {
+	if fs.Graybox.Closed, err2 = closedCount("graybox_cases", "graybox"); err2 != nil {
 		return nil, err2
 	}
 
@@ -251,7 +248,7 @@ func (s *Store) StatsFunnel(ctx context.Context) (*FunnelStats, error) {
 // LibraryProgress 库列表行的进度概览。
 type LibraryProgress struct {
 	FindingsTotal     int      `json:"findings_total"`
-	FindingsConfirmed int      `json:"findings_confirmed"` // 任一方已确认
+	FindingsConfirmed int      `json:"findings_confirmed"` // 开发已确认（终版单一口径）
 	CaseTotal         int      `json:"case_total"`         // 三类用例合计（兼容旧前端）
 	CaseDevPass       int      `json:"case_dev_pass"`
 	CaseTestPass      int      `json:"case_test_pass"`
@@ -283,7 +280,7 @@ func (s *Store) LibraryProgress(ctx context.Context, libraryID string) (*Library
 	if err := q(`SELECT COUNT(*) FROM whitebox_findings WHERE deleted_at IS NULL AND batch_id IN (`+inBatches+`)`, &p.FindingsTotal); err != nil {
 		return nil, err
 	}
-	if err := q(`SELECT COUNT(*) FROM whitebox_findings WHERE deleted_at IS NULL AND (dev_confirmed_at IS NOT NULL OR test_confirmed_at IS NOT NULL) AND batch_id IN (`+inBatches+`)`, &p.FindingsConfirmed); err != nil {
+	if err := q(`SELECT COUNT(*) FROM whitebox_findings WHERE deleted_at IS NULL AND dev_confirmed_at IS NOT NULL AND batch_id IN (`+inBatches+`)`, &p.FindingsConfirmed); err != nil {
 		return nil, err
 	}
 	for _, tt := range []struct {
@@ -372,7 +369,7 @@ func (s *Store) AllLibraryProgress(ctx context.Context) (map[string]*LibraryProg
 		out[id] = &LibraryProgress{BatchLabels: []string{}}
 	}
 	rows.Close()
-	// 白盒问题：总数 + 任一方已确认
+	// 白盒问题：总数 + 开发已确认（终版单一口径）
 	q := func(sql string, apply func(libID string, n int)) error {
 		r, err := s.DB.QueryContext(ctx, sql)
 		if err != nil {
@@ -399,7 +396,7 @@ func (s *Store) AllLibraryProgress(ctx context.Context) (map[string]*LibraryProg
 	}
 	if err := q(`SELECT b.library_id, COUNT(*) FROM whitebox_findings f
 		JOIN scan_batches b ON b.id=f.batch_id AND b.deleted_at IS NULL
-		WHERE f.deleted_at IS NULL AND (f.dev_confirmed_at IS NOT NULL OR f.test_confirmed_at IS NOT NULL)
+		WHERE f.deleted_at IS NULL AND f.dev_confirmed_at IS NOT NULL
 		GROUP BY b.library_id`, func(id string, n int) { out[id].FindingsConfirmed = n }); err != nil {
 		return nil, err
 	}

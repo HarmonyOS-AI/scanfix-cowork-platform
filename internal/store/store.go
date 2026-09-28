@@ -209,10 +209,10 @@ func (s *Store) UpdateLibrary(ctx context.Context, id string, in LibraryInput) (
 	return s.GetLibrary(ctx, id)
 }
 
-// DeleteLibrary 软删库（单事务内级联软删：批次→四类条目/测试集/修复commit；库级：修复组/问题族/PR）。
+// DeleteLibrary 软删库（单事务内级联软删：批次→四类条目/测试集/修复commit；库级：修复组/PR）。
 func (s *Store) DeleteLibrary(ctx context.Context, id string) (bool, error) {
 	return s.cascadeDelete(ctx, func(tx *sql.Tx) (int64, error) {
-		for _, t := range []string{"issue_families", "upstream_prs", "fix_groups"} {
+		for _, t := range []string{"upstream_prs", "fix_groups"} {
 			if _, err := tx.ExecContext(ctx, `UPDATE `+t+` SET deleted_at=strftime('%s','now') WHERE library_id=? AND deleted_at IS NULL`, id); err != nil {
 				return 0, err
 			}
@@ -450,25 +450,7 @@ func (s *Store) cascadeDelete(ctx context.Context, fn func(tx *sql.Tx) (int64, e
 }
 
 // cascadeDeleteBatches 软删批次的全部子表，cond 是 scan_batches 的 WHERE 片段（不含 deleted_at 过滤）。
-// 受影响的问题族在级联后重算 cross_versions（已删批次版本不再计入）。
 func cascadeDeleteBatches(ctx context.Context, tx *sql.Tx, cond string, args ...any) error {
-	famRows, err := tx.QueryContext(ctx, `
-		SELECT DISTINCT f.family_id FROM whitebox_findings f
-		WHERE f.family_id IS NOT NULL AND f.deleted_at IS NULL
-		  AND f.batch_id IN (SELECT id FROM scan_batches WHERE `+cond+` AND deleted_at IS NULL)`, args...)
-	if err != nil {
-		return err
-	}
-	famIDs := []string{}
-	for famRows.Next() {
-		var fid string
-		if err := famRows.Scan(&fid); err != nil {
-			famRows.Close()
-			return err
-		}
-		famIDs = append(famIDs, fid)
-	}
-	famRows.Close()
 	for _, t := range []string{
 		"whitebox_findings", "whitebox_demos", "blackbox_cases", "graybox_cases",
 		"whitebox_review_ledger", "batch_reports", "test_suites", "fix_commits",
@@ -482,27 +464,20 @@ func cascadeDeleteBatches(ctx context.Context, tx *sql.Tx, cond string, args ...
 		WHERE deleted_at IS NULL AND suite_id IN (SELECT id FROM test_suites WHERE batch_id IN (SELECT id FROM scan_batches WHERE `+cond+` AND deleted_at IS NULL))`, args...); err != nil {
 		return err
 	}
-	for _, fid := range famIDs {
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE issue_families SET
-				cross_versions=COALESCE((
-					SELECT json_group_array(DISTINCT b.framework_version) FROM whitebox_findings f
-					JOIN scan_batches b ON b.id=f.batch_id AND b.deleted_at IS NULL
-					WHERE f.family_id=? AND f.deleted_at IS NULL
-					  AND b.framework_version IS NOT NULL AND b.framework_version<>''), '[]'),
-				is_cross_version=COALESCE((
-					SELECT COUNT(DISTINCT b.framework_version)>1 FROM whitebox_findings f
-					JOIN scan_batches b ON b.id=f.batch_id AND b.deleted_at IS NULL
-					WHERE f.family_id=? AND f.deleted_at IS NULL
-					  AND b.framework_version IS NOT NULL AND b.framework_version<>''), 0)
-			WHERE id=?`, fid, fid, fid); err != nil {
+	// case_issue_links 有意无 deleted_at（纯关联记录）：批次内用例的 links 直接 DELETE。
+	// 用例子查询不随 deleted_at 过滤——连历史已软删用例的残留 links 一并清掉。
+	for _, tc := range []struct{ typ, tbl string }{
+		{"demo", "whitebox_demos"}, {"blackbox", "blackbox_cases"}, {"graybox", "graybox_cases"},
+	} {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM case_issue_links WHERE case_type='`+tc.typ+`' AND case_id IN
+			(SELECT id FROM `+tc.tbl+` WHERE batch_id IN (SELECT id FROM scan_batches WHERE `+cond+`))`, args...); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// ---------- 白盒问题（骨架：列表 + 双角色确认） ----------
+// ---------- 白盒问题（列表 + 开发单侧确认；终版单一口径 dev_verdict） ----------
 
 // Finding 列表行。
 type Finding struct {
@@ -517,8 +492,6 @@ type Finding struct {
 	Symbol            string `json:"symbol"`
 	Description       string `json:"description"`
 	NeedsReview       bool   `json:"needs_review"`
-	FamilyID          string `json:"family_id"`
-	FamilyTitle       string `json:"family_title"`
 	LibraryName       string `json:"library_name"`      // 全局总表展示用（ListAllFindings 填）
 	FrameworkVersion  string `json:"framework_version"` // 批次框架版本（ListAllFindings 填）
 	BranchName        string `json:"branch_name"`       // 批次分支名（ListAllFindings 填）
@@ -542,11 +515,11 @@ func (s *Store) ListFindings(ctx context.Context, batchID string) ([]Finding, er
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT f.id,f.batch_id,f.finding_key,f.title,COALESCE(f.problem_type,''),COALESCE(f.checklist_category,''),
 		       COALESCE(f.file,''),COALESCE(f.line,0),COALESCE(f.symbol,''),COALESCE(f.description,''),
-		       COALESCE(f.needs_review,0),COALESCE(f.family_id,''),COALESCE(fam.title,''),
+		       COALESCE(f.needs_review,0),
 		       COALESCE(f.dev_verdict,'待确认'),COALESCE(f.dev_problem_type,''),COALESCE(f.dev_severity,''),
 		       COALESCE(f.dev_note,''),COALESCE(f.dev_confirmed_by,''),COALESCE(f.dev_confirmed_at,0),
 		       COALESCE(f.test_verdict,'待确认'),COALESCE(f.test_note,''),COALESCE(f.test_confirmed_by,''),COALESCE(f.test_confirmed_at,0)
-		FROM whitebox_findings f LEFT JOIN issue_families fam ON fam.id=f.family_id
+		FROM whitebox_findings f
 		WHERE f.batch_id=? AND f.deleted_at IS NULL ORDER BY f.finding_key`, batchID)
 	if err != nil {
 		return nil, err
@@ -557,7 +530,7 @@ func (s *Store) ListFindings(ctx context.Context, batchID string) ([]Finding, er
 		var f Finding
 		if err := rows.Scan(&f.ID, &f.BatchID, &f.FindingKey, &f.Title, &f.ProblemType, &f.ChecklistCategory,
 			&f.File, &f.Line, &f.Symbol, &f.Description,
-			&f.NeedsReview, &f.FamilyID, &f.FamilyTitle,
+			&f.NeedsReview,
 			&f.DevVerdict, &f.DevProblemType, &f.DevSeverity, &f.DevNote, &f.DevConfirmedBy, &f.DevConfirmedAt,
 			&f.TestVerdict, &f.TestNote, &f.TestConfirmedBy, &f.TestConfirmedAt); err != nil {
 			return nil, err
@@ -581,7 +554,7 @@ func (s *Store) ListFindings(ctx context.Context, batchID string) ([]Finding, er
 		if chain == nil {
 			chain = &findingChain{}
 		}
-		out[i].DerivedStatus = deriveFindingStatus(out[i].DevVerdict, out[i].TestVerdict,
+		out[i].DerivedStatus = deriveFindingStatus(out[i].DevVerdict,
 			chain.GroupStatuses, chain.VerifyTotal, chain.VerifyPass, chain.LatestPRStatus, chain.LatestUpstreamRes)
 	}
 	return out, nil
@@ -618,31 +591,6 @@ func (s *Store) DevConfirm(ctx context.Context, id, verdict, problemType, severi
 	return n > 0, nil
 }
 
-// TestConfirm 写测试确认列。
-func (s *Store) TestConfirm(ctx context.Context, id, verdict, note, by string) (bool, error) {
-	if verdict != "是问题" && verdict != "非问题" && verdict != "待确认" {
-		return false, fmt.Errorf("verdict 非法")
-	}
-	if verdict == "待确认" {
-		res, err := s.DB.ExecContext(ctx, `
-			UPDATE whitebox_findings SET test_verdict='待确认',test_note=NULL,test_confirmed_by=NULL,test_confirmed_at=NULL,needs_review=0
-			WHERE id=? AND deleted_at IS NULL`, id)
-		if err != nil {
-			return false, err
-		}
-		n, _ := res.RowsAffected()
-		return n > 0, nil
-	}
-	res, err := s.DB.ExecContext(ctx, `
-		UPDATE whitebox_findings SET test_verdict=?,test_note=?,test_confirmed_by=?,test_confirmed_at=strftime('%s','now'),needs_review=0
-		WHERE id=? AND deleted_at IS NULL`, verdict, nz(note), nz(by), id)
-	if err != nil {
-		return false, err
-	}
-	n, _ := res.RowsAffected()
-	return n > 0, nil
-}
-
 // ---------- 概览统计 ----------
 
 // StatItem 一个分组计数。
@@ -656,8 +604,7 @@ type Stats struct {
 	Libraries        int        `json:"libraries"`
 	Batches          int        `json:"batches"`
 	Findings         int        `json:"findings"`
-	FindingsDevDone  int        `json:"findings_dev_done"`
-	FindingsTestDone int        `json:"findings_test_done"`
+	FindingsDevDone  int        `json:"findings_dev_done"` // 开发已确认（终版单一口径：白盒仅开发判）
 	FixGroupsPending int        `json:"fix_groups_pending"`
 	ByFramework      []StatItem `json:"by_framework"`
 }
@@ -677,9 +624,6 @@ func (s *Store) Stats(ctx context.Context) (*Stats, error) {
 		return nil, err
 	}
 	if err := q(`SELECT COUNT(*) FROM whitebox_findings WHERE deleted_at IS NULL AND dev_confirmed_at IS NOT NULL`, &st.FindingsDevDone); err != nil {
-		return nil, err
-	}
-	if err := q(`SELECT COUNT(*) FROM whitebox_findings WHERE deleted_at IS NULL AND test_confirmed_at IS NOT NULL`, &st.FindingsTestDone); err != nil {
 		return nil, err
 	}
 	if err := q(`SELECT COUNT(*) FROM fix_groups WHERE deleted_at IS NULL AND status='待确认'`, &st.FixGroupsPending); err != nil {

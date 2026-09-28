@@ -73,11 +73,6 @@ func main() {
 		JaccardThreshold: cfg.Aggregate.JaccardThreshold,
 		TitleRatio:       cfg.Aggregate.TitleRatio,
 	})
-	// 解析后处理：问题族规则自动关联（设计 11 一期规则）。
-	sy.AfterParse = func(ctx context.Context, b store.ScanBatch) error {
-		_, err := agg.AutoAssignFamilies(ctx, b.LibraryID, b.ID)
-		return err
-	}
 	// AI 预审（设计 8.2）：新建组 → opencode 异步 job（全局串行 + 同库 debounce 合并）。
 	pc := precheck.New(st, gm, cfg.Git.Token, cfg.ResolvedBackends(), cfg.ResolvedStrategy(), cfg.OpenCodeTimeout(),
 		cfg.OpenCode.MaxEntries, cfg.OpenCode.DiffKB,

@@ -248,6 +248,16 @@ func (s *Server) deleteBatch(w http.ResponseWriter, r *http.Request) {
 
 // ---------- 白盒问题：双角色确认 ----------
 
+// metaFilters GET /api/meta/filters：前端筛选器的候选值（枚举 + 数据内实际存在的版本/库）。
+func (s *Server) metaFilters(w http.ResponseWriter, r *http.Request) {
+	st, err := s.st.MetaFilters(r.Context())
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, st)
+}
+
 // parseFindingFilter 解析问题总表筛选参数（列表与导出共用；枚举类逗号分隔多值）。
 func parseFindingFilter(r *http.Request) store.FindingFilter {
 	q := r.URL.Query()
@@ -260,9 +270,10 @@ func parseFindingFilter(r *http.Request) store.FindingFilter {
 	}
 	return store.FindingFilter{
 		LibraryID: q.Get("library_id"), BatchID: q.Get("batch_id"),
-		LibType: q.Get("lib_type"), Tags: csv("tags"), Family: q.Get("family"),
+		LibType: q.Get("lib_type"), Tags: csv("tags"),
 		Derived: csv("derived_status"), Severity: csv("severity"), Verdict: csv("verdict"),
 		Owner: q.Get("owner"), Keyword: q.Get("q"), ConfirmedBy: q.Get("confirmed_by"),
+		Confirmed: q.Get("confirmed"),
 		From: int64(intQuery(r, "from", 0)), To: int64(intQuery(r, "to", 0)),
 		Sort: q.Get("sort"), Desc: q.Get("desc") != "0",
 		Page: intQuery(r, "page", 1), PageSize: intQuery(r, "page_size", 50),
@@ -323,34 +334,6 @@ func (s *Server) devConfirm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.st.Audit(r.Context(), id.Username, "dev_confirm", "whitebox_finding", r.PathValue("id"), in)
-	writeJSON(w, 200, map[string]string{"status": "ok"})
-}
-
-// testConfirm 测试确认（test/admin 可写）。
-func (s *Server) testConfirm(w http.ResponseWriter, r *http.Request) {
-	id := auth.FromContext(r.Context())
-	if !id.CanConfirmAsTest() {
-		writeErr(w, 403, "需要测试角色")
-		return
-	}
-	var in struct {
-		Verdict string `json:"verdict"`
-		Note    string `json:"note"`
-	}
-	if err := decode(r, &in); err != nil {
-		writeErr(w, 400, "请求体格式错误")
-		return
-	}
-	ok, err := s.st.TestConfirm(r.Context(), r.PathValue("id"), in.Verdict, in.Note, id.Username)
-	if err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	if !ok {
-		writeErr(w, 404, "问题不存在")
-		return
-	}
-	s.st.Audit(r.Context(), id.Username, "test_confirm", "whitebox_finding", r.PathValue("id"), in)
 	writeJSON(w, 200, map[string]string{"status": "ok"})
 }
 

@@ -5,7 +5,10 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"strconv"
+	"strings"
+	"time"
 )
 
 // ExportFilter 导出范围：BatchID 限定单批次，LibraryID 限定库，均空=全部。
@@ -86,6 +89,12 @@ func prColumns(url, status string, ok bool) (submitted, link, merged string) {
 // 筛选与问题总表同口径（findingCond，含多值枚举/负责人/时间段；排序固定按库+批次+编号）。
 // TODO(二期后): 是否已提交issue/issue链接/issue是否已关闭 三列平台无对应数据，固定 否/空/否。
 func (s *Store) ExportWhiteboxRows(ctx context.Context, filter FindingFilter) ([][]string, error) {
+	return s.exportWhiteboxRows(ctx, filter, false)
+}
+
+// exportWhiteboxRows 白盒导出行查询：withDev=true 时追加 9 个平台确认列
+//（批次全量导出「扫描候选」sheet 用，列序见 api 层 batchWhiteboxHeaders）。
+func (s *Store) exportWhiteboxRows(ctx context.Context, filter FindingFilter, withDev bool) ([][]string, error) {
 	cond, args := findingCond(filter)
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT f.id, f.finding_key, l.name, l.private_repo_url,
@@ -94,11 +103,14 @@ func (s *Store) ExportWhiteboxRows(ctx context.Context, filter FindingFilter) ([
 		       COALESCE(f.file,''), COALESCE(f.line,0), COALESCE(f.symbol,''),
 		       COALESCE(f.dev_verdict,'待确认'), COALESCE(f.test_verdict,'待确认'),
 		       COALESCE(l.dev_owner,''), COALESCE(l.test_owner,''),
-		       COALESCE(json_extract(f.raw,'$.fix_plan.primary_fix.change'),'')
+		       COALESCE(json_extract(f.raw,'$.fix_plan.primary_fix.change'),''),
+		       COALESCE(f.dev_problem_type,''), COALESCE(f.dev_severity,''),
+		       COALESCE(f.dev_root_cause,''), COALESCE(f.dev_ref_links,''),
+		       COALESCE(f.dev_ptype_analysis,''), COALESCE(f.dev_impact_analysis,''),
+		       COALESCE(f.dev_priority_analysis,''), COALESCE(f.dev_fix_plan,''), COALESCE(f.dev_note,'')
 		FROM whitebox_findings f
 		JOIN scan_batches b ON b.id=f.batch_id
 		JOIN libraries l ON l.id=b.library_id
-		LEFT JOIN issue_families fam ON fam.id=f.family_id
 		WHERE `+cond+`
 		ORDER BY l.name, b.created_at, f.finding_key`, args...)
 	if err != nil {
@@ -110,9 +122,11 @@ func (s *Store) ExportWhiteboxRows(ctx context.Context, filter FindingFilter) ([
 		var id, key, libName, libURL, ptype, checklist, title, desc, file, symbol string
 		var line int
 		var devVerdict, testVerdict, devOwner, testOwner, fix string
+		var devPtype, devSev, devRC, devRL, devPA, devIA, devPRA, devFP, devNote string
 		if err := rows.Scan(&id, &key, &libName, &libURL, &ptype, &checklist,
 			&title, &desc, &file, &line, &symbol,
-			&devVerdict, &testVerdict, &devOwner, &testOwner, &fix); err != nil {
+			&devVerdict, &testVerdict, &devOwner, &testOwner, &fix,
+			&devPtype, &devSev, &devRC, &devRL, &devPA, &devIA, &devPRA, &devFP, &devNote); err != nil {
 			return nil, err
 		}
 		if desc != "" {
@@ -123,22 +137,32 @@ func (s *Store) ExportWhiteboxRows(ctx context.Context, filter FindingFilter) ([
 			return nil, err
 		}
 		prSub, prLink, prMerged := prColumns(prURL, prStatus, prOK)
-		out = append(out, []string{
+		row := []string{
 			"VOD-SCAN", key, libName, libURL,
 			mapProblemType(ptype), checklist, title,
 			fileLine(file, line), symbol,
 			devVerdict, testVerdict, devOwner, testOwner, fix,
 			"否", "", "否", // issue 三列：平台无对应数据
 			prSub, prLink, prMerged,
-		})
+		}
+		if withDev {
+			row = append(row, devPtype, devSev, devRC, devRL, devPA, devIA, devPRA, devFP, devNote)
+		}
+		out = append(out, row)
 	}
 	return out, rows.Err()
 }
 
 // ExportBlackboxRows 黑盒用例导出行（21 列，表头见 api 层 BLACKBOX_HEADERS）。
-// 关联问题 = COALESCE(related_finding_id, derived_finding_id) 指向的白盒问题。
+// 关联问题 = case_issue_links 指向的白盒问题（一用例多 link 时与原 COALESCE 口径一致取 related 优先、其次最早 source）。
 // TODO(二期后): issue 三列同白盒，固定 否/空/否。
 func (s *Store) ExportBlackboxRows(ctx context.Context, filter ExportFilter) ([][]string, error) {
+	return s.exportBlackboxRows(ctx, filter, false)
+}
+
+// exportBlackboxRows 黑盒导出行查询：withInfo=true 时追加 3 个用例信息列
+//（等级/测试步骤/预期结果；批次全量导出「黑盒用例」sheet 用）。
+func (s *Store) exportBlackboxRows(ctx context.Context, filter ExportFilter, withInfo bool) ([][]string, error) {
 	scope, args := filter.scopeSQL()
 	// scope 子句里别名用 f，这里主表是 c，替换一下（保持 scopeSQL 单一实现）
 	if filter.BatchID != "" {
@@ -148,16 +172,19 @@ func (s *Store) ExportBlackboxRows(ctx context.Context, filter ExportFilter) ([]
 		SELECT c.case_key, l.name, l.private_repo_url,
 		       COALESCE(l.test_owner,''), COALESCE(l.dev_owner,''),
 		       COALESCE(c.test_result,''), COALESCE(c.dev_result,''), c.title,
-		       COALESCE(c.related_finding_id, c.derived_finding_id),
+		       cl.finding_id, COALESCE(cl.role,''),
 		       COALESCE(lf.problem_type,''), COALESCE(lf.title,''),
 		       COALESCE(lf.file,''), COALESCE(lf.line,0), COALESCE(lf.symbol,''),
 		       COALESCE(json_extract(lf.raw,'$.fix_plan.primary_fix.change'),''),
-		       CASE WHEN c.related_finding_id IS NOT NULL THEN 1 ELSE 0 END,
-		       CASE WHEN c.related_finding_id IS NULL AND c.derived_finding_id IS NOT NULL THEN 1 ELSE 0 END
+		       COALESCE(c.level,''), COALESCE(c.test_steps,''), COALESCE(c.expected_result,'')
 		FROM blackbox_cases c
 		JOIN scan_batches b ON b.id=c.batch_id AND b.deleted_at IS NULL
 		JOIN libraries l ON l.id=b.library_id AND l.deleted_at IS NULL
-		LEFT JOIN whitebox_findings lf ON lf.id=COALESCE(c.related_finding_id, c.derived_finding_id) AND lf.deleted_at IS NULL
+		LEFT JOIN case_issue_links cl ON cl.id = (
+			SELECT cl2.id FROM case_issue_links cl2
+			WHERE cl2.case_type='blackbox' AND cl2.case_id=c.id
+			ORDER BY CASE cl2.role WHEN 'related' THEN 0 ELSE 1 END, cl2.created_at LIMIT 1)
+		LEFT JOIN whitebox_findings lf ON lf.id=cl.finding_id AND lf.deleted_at IS NULL
 		WHERE c.deleted_at IS NULL`+scope+`
 		ORDER BY l.name, b.created_at, c.case_key`, args...)
 	if err != nil {
@@ -169,13 +196,13 @@ func (s *Store) ExportBlackboxRows(ctx context.Context, filter ExportFilter) ([]
 		var key, libName, libURL, testOwner, devOwner string
 		var testResult, devResult, title string
 		var linkedID sql.NullString
-		var ptype, linkedTitle, file, symbol, fix string
+		var role, ptype, linkedTitle, file, symbol, fix string
 		var line int
-		var hasRelated, hasDerived int
+		var level, steps, expected string
 		if err := rows.Scan(&key, &libName, &libURL, &testOwner, &devOwner,
-			&testResult, &devResult, &title, &linkedID,
+			&testResult, &devResult, &title, &linkedID, &role,
 			&ptype, &linkedTitle, &file, &line, &symbol, &fix,
-			&hasRelated, &hasDerived); err != nil {
+			&level, &steps, &expected); err != nil {
 			return nil, err
 		}
 		// 问题类型：测试不通过且有关联/转出问题时取关联问题类型
@@ -183,11 +210,11 @@ func (s *Store) ExportBlackboxRows(ctx context.Context, filter ExportFilter) ([]
 		if testResult == "不通过" {
 			problemType = mapProblemType(ptype)
 		}
-		// 测试判定是否命中历史问题
+		// 测试判定是否命中历史问题（按关联 role 区分 关联/转出）
 		hit := "否"
-		if hasRelated == 1 {
+		if role == "related" {
 			hit = "是"
-		} else if hasDerived == 1 {
+		} else if role == "source" {
 			hit = "是（转出）"
 		}
 		// AI判定是否是问题 = dev_result：通过→否、不通过→是、待测试留空
@@ -206,14 +233,202 @@ func (s *Store) ExportBlackboxRows(ctx context.Context, filter ExportFilter) ([]
 			}
 			prSub, prLink, prMerged = prColumns(prURL, prStatus, prOK)
 		}
-		out = append(out, []string{
+		row := []string{
 			"VOD-SCAN", key, libName, libURL, testOwner,
 			problemType, key, linkedTitle, hit,
 			fileLine(file, line), symbol, title,
 			aiVerdict, devOwner, fix,
 			"否", "", "否", // issue 三列：平台无对应数据
 			prSub, prLink, prMerged,
-		})
+		}
+		if withInfo {
+			row = append(row, level, formatTestSteps(steps), expected)
+		}
+		out = append(out, row)
 	}
 	return out, rows.Err()
+}
+
+// formatTestSteps 黑盒测试步骤 JSON（[{action,checkpoint}]）格式化为多行文本；解析失败原样返回。
+func formatTestSteps(js string) string {
+	if js == "" {
+		return ""
+	}
+	var steps []struct {
+		Action     string `json:"action"`
+		Checkpoint string `json:"checkpoint"`
+	}
+	if err := json.Unmarshal([]byte(js), &steps); err != nil || len(steps) == 0 {
+		return js
+	}
+	lines := make([]string, 0, len(steps))
+	for i, st := range steps {
+		line := strconv.Itoa(i+1) + ". " + st.Action
+		if st.Checkpoint != "" {
+			line += " → " + st.Checkpoint
+		}
+		lines = append(lines, line)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// fmtOpTime 操作人+时间列片段（label=开发/测试；Unix 秒 → 本地时间；无人无时返回空）。
+func fmtOpTime(label, by string, at int64) string {
+	if by == "" && at == 0 {
+		return ""
+	}
+	if at > 0 {
+		return label + " " + by + " " + time.Unix(at, 0).Format("2006-01-02 15:04")
+	}
+	return label + " " + by
+}
+
+// ExportBatchData 批次全量导出的 5 个 sheet 行数据（表头在 api 层；todo/20260924.md M10）。
+type ExportBatchData struct {
+	Whitebox  [][]string // 扫描候选（20 列契约 + 9 个平台确认列）
+	Demos     [][]string // 白盒 Demo
+	Blackbox  [][]string // 黑盒用例（21 列契约 + 3 个用例信息列）
+	Graybox   [][]string // 灰盒用例
+	Confirmed [][]string // 确认问题（dev_verdict='是问题'）
+}
+
+// ExportBatch 批次全量导出（单工作簿 5 sheet 的行数据）。
+func (s *Store) ExportBatch(ctx context.Context, batchID string) (*ExportBatchData, error) {
+	d := &ExportBatchData{}
+	var err error
+	// 1) 扫描候选：白盒 20 列契约 + 平台确认列
+	if d.Whitebox, err = s.exportWhiteboxRows(ctx, FindingFilter{BatchID: batchID}, true); err != nil {
+		return nil, err
+	}
+	// 2) 白盒 Demo：关联问题 = 产物 finding_id 的 key（标注「产物」）+ links（转出/关联）
+	demos, err := s.queryCases(ctx, string(CaseDemo), `t.batch_id=?`, batchID)
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range demos {
+		linked := linkedIssueText(c)
+		op := strings.TrimSpace(strings.Join([]string{
+			fmtOpTime("开发", c.DevBy, c.DevAt), fmtOpTime("测试", c.TestBy, c.TestAt)}, "\n"))
+		d.Demos = append(d.Demos, []string{
+			c.CaseKey, c.Title, linked, c.CompileStatus, c.HapPath,
+			c.TestResult, c.TestNote, c.DevResult, c.DevConfirmType, c.DevNote, op,
+		})
+	}
+	// 3) 黑盒用例：21 列契约 + 等级/测试步骤/预期结果
+	if d.Blackbox, err = s.exportBlackboxRows(ctx, ExportFilter{BatchID: batchID}, true); err != nil {
+		return nil, err
+	}
+	// 4) 灰盒用例
+	grays, err := s.queryCases(ctx, string(CaseGraybox), `t.batch_id=?`, batchID)
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range grays {
+		d.Graybox = append(d.Graybox, []string{
+			c.CaseKey, c.ClassCode, c.Title,
+			c.TestResult, c.TestNote, c.DevResult, c.DevConfirmType, c.DevNote,
+			linkedIssueText(c),
+		})
+	}
+	// 5) 确认问题：终版口径 dev_verdict='是问题'
+	if d.Confirmed, err = s.exportConfirmedRows(ctx, batchID); err != nil {
+		return nil, err
+	}
+	return d, nil
+}
+
+// linkedIssueText 用例的关联问题列文本：产物直关联 finding_key 在前（标注「产物」），
+// 其后为 case_issue_links 逐条（转出/关联标注 role）。
+func linkedIssueText(c Case) string {
+	lines := []string{}
+	if c.FindingKey != "" {
+		lines = append(lines, c.FindingKey+"（产物）")
+	}
+	for _, l := range c.LinkedIssues {
+		role := "关联"
+		if l.Role == "source" {
+			role = "转出"
+		}
+		key := l.FindingKey
+		if key == "" {
+			key = l.FindingID
+		}
+		lines = append(lines, key+"（"+role+"）")
+	}
+	return strings.Join(lines, "\n")
+}
+
+// exportConfirmedRows 确认问题 sheet 行：编号/标题/问题类型/等级/根因/修复方案/关联用例数/修复组/PR 状态。
+func (s *Store) exportConfirmedRows(ctx context.Context, batchID string) ([][]string, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT f.id, f.finding_key, f.title,
+		       COALESCE(NULLIF(f.dev_problem_type,''), f.problem_type, ''),
+		       COALESCE(f.dev_severity,''), COALESCE(f.dev_root_cause,''), COALESCE(f.dev_fix_plan,'')
+		FROM whitebox_findings f
+		WHERE f.batch_id=? AND f.deleted_at IS NULL AND f.dev_verdict='是问题'
+		ORDER BY f.finding_key`, batchID)
+	if err != nil {
+		return nil, err
+	}
+	type row struct{ id, key, title, ptype, sev, rc, fp string }
+	list := []row{}
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.id, &r.key, &r.title, &r.ptype, &r.sev, &r.rc, &r.fp); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		list = append(list, r)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := [][]string{}
+	for _, r := range list {
+		// 关联用例数（case_issue_links 计数，转出+关联都算）
+		var linkCnt int
+		if err := s.DB.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM case_issue_links WHERE finding_id=?`, r.id).Scan(&linkCnt); err != nil {
+			return nil, err
+		}
+		// 关联修复组（标题+状态；组级 + commit 级 dev 关联，口径同 loadFindingChain）
+		grows, err := s.DB.QueryContext(ctx, `
+			SELECT DISTINCT g.title, g.status FROM fix_groups g WHERE g.deleted_at IS NULL AND g.id IN (
+				SELECT l.owner_id FROM fix_links l WHERE l.owner_type='group' AND l.target_type='whitebox_finding' AND l.target_id=? AND l.source='dev'
+				UNION
+				SELECT c.fix_group_id FROM fix_links l JOIN fix_commits c ON c.id=l.owner_id
+				WHERE l.owner_type='commit' AND l.target_type='whitebox_finding' AND l.target_id=? AND l.source='dev' AND c.deleted_at IS NULL
+			) ORDER BY g.title`, r.id, r.id)
+		if err != nil {
+			return nil, err
+		}
+		groups := []string{}
+		for grows.Next() {
+			var t, st string
+			if err := grows.Scan(&t, &st); err != nil {
+				grows.Close()
+				return nil, err
+			}
+			groups = append(groups, t+"（"+st+"）")
+		}
+		grows.Close()
+		// 最新关联 PR 状态（无 PR 留空）
+		_, prStatus, prOK, err := s.latestPRForFinding(ctx, r.id)
+		if err != nil {
+			return nil, err
+		}
+		if !prOK {
+			prStatus = ""
+		}
+		ptype := mapProblemType(r.ptype)
+		if ptype == "" {
+			ptype = r.ptype // dev_problem_type 自由文本时原样
+		}
+		out = append(out, []string{
+			r.key, r.title, ptype, r.sev, r.rc, r.fp,
+			strconv.Itoa(linkCnt), strings.Join(groups, "\n"), prStatus,
+		})
+	}
+	return out, nil
 }

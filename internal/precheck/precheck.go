@@ -24,10 +24,8 @@ import (
 
 // Result opencode 输出的预审结果。
 type Result struct {
-	Links          []store.AILink `json:"links"`
-	FixStatusHint  string         `json:"fix_status_hint"`
-	FamilyID       string         `json:"family_id"`        // PR 组：AI 建议挂的问题族（仅预选，人工确认生效）
-	NewFamilyTitle string         `json:"new_family_title"` // PR 组：AI 建议新建族标题（仅提示，不自动建）
+	Links         []store.AILink `json:"links"`
+	FixStatusHint string         `json:"fix_status_hint"`
 }
 
 // Prechecker 预审调度器。
@@ -245,7 +243,7 @@ func (p *Prechecker) precheckGroup(ctx context.Context, lib store.Library, g que
 }
 
 // precheckPRGroup PR 驱动组预审（spec 4.4）：输入 = PR 标题/body + files API patch diff（截断）+
-// 候选问题族（族标题/版本/成员 key+标题）+ 条目清单（族不足时兜底）；links 落预选态。
+// 四类条目候选清单；links 落预选态。
 func (p *Prechecker) precheckPRGroup(ctx context.Context, lib store.Library, grp *store.FixGroup) error {
 	owner, repo, err := prsync.RepoCoords(lib.UpstreamRepoURL)
 	if err != nil {
@@ -285,12 +283,6 @@ func (p *Prechecker) precheckPRGroup(ctx context.Context, lib store.Library, grp
 		fmt.Fprintf(&diffs, "--- %s（+%d -%d）---\n%s\n", f.Filename, f.Additions, f.Deletions, patch)
 	}
 
-	// 候选问题族（两级关联的第一级）
-	fams, err := p.st.ListFamilies(ctx, lib.ID)
-	if err != nil {
-		return p.fail(ctx, grp.ID, err)
-	}
-
 	// 候选条目：复用相关度初筛（把 PR 文件名包成 FixCommit.Files 口径）
 	cands, err := p.st.PrecheckCandidates(ctx, lib.ID)
 	if err != nil {
@@ -298,7 +290,7 @@ func (p *Prechecker) precheckPRGroup(ctx context.Context, lib store.Library, grp
 	}
 	cands = filterCandidates(cands, []store.FixCommit{{Files: filenames}}, p.maxEntries)
 
-	res, raw, err := p.run(ctx, buildPRPrompt(lib.Name, grp, body, diffs.String(), fams, cands))
+	res, raw, err := p.run(ctx, buildPRPrompt(lib.Name, grp, body, diffs.String(), cands))
 	if err != nil {
 		return p.fail(ctx, grp.ID, err)
 	}
@@ -322,57 +314,30 @@ func (p *Prechecker) precheckPRGroup(ctx context.Context, lib store.Library, grp
 	if len(unmatched) > 0 {
 		slog.Warn("预审关联 key 未匹配", "group", grp.ID, "unmatched", unmatched)
 	}
-	// family_id 合法性校验（必须属于本库；AI 编造则丢弃仅留提示）
-	famOK := false
-	for _, f := range fams {
-		if f.ID == res.FamilyID {
-			famOK = true
-			break
-		}
-	}
-	if res.FamilyID != "" && !famOK {
-		slog.Warn("预审建议的族 id 不存在，丢弃", "group", grp.ID, "family_id", res.FamilyID)
-		res.FamilyID = ""
-	}
 	if err := p.st.SetGroupPrecheck(ctx, grp.ID, "done", map[string]any{
 		"result": res, "unmatched": unmatched, "raw": raw,
 	}); err != nil {
 		return err
 	}
-	slog.Info("PR 组预审完成", "library", lib.Name, "group", grp.ID, "links", len(res.Links), "family", res.FamilyID)
+	slog.Info("PR 组预审完成", "library", lib.Name, "group", grp.ID, "links", len(res.Links))
 	return nil
 }
 
-// buildPRPrompt PR 组预审 prompt：问题族上下文优先（两级关联：先选族，再选族内/清单条目）。
-func buildPRPrompt(libName string, grp *store.FixGroup, prBody, diffs string, fams []store.IssueFamily, cands []store.PrecheckCandidate) string {
+// buildPRPrompt PR 组预审 prompt：PR 上下文 + 四类条目候选清单（纯条目关联）。
+func buildPRPrompt(libName string, grp *store.FixGroup, prBody, diffs string, cands []store.PrecheckCandidate) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "你是代码修复关联分析助手。鸿蒙化三方库 %s 的一个目标仓 PR 是扫描问题的修复，请分析它应关联到哪些问题。\n\n", libName)
 	fmt.Fprintf(&b, "【修复 PR】标题：%s\n目标分支：%s\n描述：%s\n\n", grp.Title, grp.PRBaseBranch, prBody)
 	b.WriteString("【PR 改动文件及 diff】\n")
 	b.WriteString(diffs)
-	if len(fams) > 0 {
-		b.WriteString("\n【候选问题族】（同库共性问题归并；family id/标题/覆盖版本/成员编号+标题）\n")
-		for _, f := range fams {
-			vers := strings.Join(f.CrossVersions, "/")
-			fmt.Fprintf(&b, "- 族 %s | %s | 版本:%s\n", f.ID, f.Title, vers)
-			for i, m := range f.Members {
-				if i >= 5 {
-					fmt.Fprintf(&b, "    …等 %d 条\n", len(f.Members))
-					break
-				}
-				fmt.Fprintf(&b, "    %s | %s\n", m.FindingKey, m.Title)
-			}
-		}
-	}
 	b.WriteString("\n【候选条目清单】（target_type/key/标题/位置提示）\n")
 	for _, c := range cands {
 		fmt.Fprintf(&b, "- %s | %s | %s | %s\n", c.TargetType, c.Key, c.Title, c.Hint)
 	}
 	b.WriteString(`
 【要求】只输出一个 JSON 对象（不要输出其他文字）：
-{"family_id":"<候选问题族的 id，完全匹配才填；都不相关填空字符串>","new_family_title":"<若这是新问题共性且没有合适族，建议的新族标题；否则空字符串>","links":[{"target_type":"whitebox_finding|whitebox_demo|blackbox_case|graybox_case","target_key":"<候选清单中的 key>","confidence":0.0-1.0,"reason":"一句话理由"}],"fix_status_hint":"修复中|修复完成"}
-优先选族：family_id 命中后，links 优先从该族成员里选；族外条目确有直接关联也可列入。
-只关联有实际代码改动的条目，宁缺毋滥；family_id 必须来自候选问题族，target_key 必须来自候选条目清单。`)
+{"links":[{"target_type":"whitebox_finding|whitebox_demo|blackbox_case|graybox_case","target_key":"<候选清单中的 key>","confidence":0.0-1.0,"reason":"一句话理由"}],"fix_status_hint":"修复中|修复完成"}
+只关联有实际代码改动的条目，宁缺毋滥；target_key 必须来自候选条目清单。`)
 	return b.String()
 }
 
@@ -406,29 +371,7 @@ func (p *Prechecker) run(ctx context.Context, prompt string) (*Result, string, e
 	return nil, raw, fmt.Errorf("全部后端失败: %s", strings.Join(errs, " | "))
 }
 
-// RunPrompt 通用 prompt 执行（AI 归族等复用预审后端与降级策略）。
-func (p *Prechecker) RunPrompt(ctx context.Context, prompt string) (string, error) {
-	start := 0
-	if p.strategy == "roundrobin" && len(p.backends) > 1 {
-		start = int(p.rrCounter.Add(1)-1) % len(p.backends)
-	}
-	var errs []string
-	for i := 0; i < len(p.backends); i++ {
-		b := p.backends[(start+i)%len(p.backends)]
-		ctx2, cancel := context.WithTimeout(ctx, p.timeout)
-		args := append(append([]string{}, b.Args...), prompt)
-		cmd := exec.CommandContext(ctx2, b.Bin, args...)
-		out, err := cmd.CombinedOutput()
-		cancel()
-		if err == nil {
-			return string(out), nil
-		}
-		errs = append(errs, b.Name+": "+err.Error())
-	}
-	return "", fmt.Errorf("全部后端失败: %s", strings.Join(errs, " | "))
-}
-
-// ParseJSONOutput 容错解析 AI 输出中的首个完整 JSON 对象（导出给 AI 归族等用）。
+// ParseJSONOutput 容错解析 AI 输出中的首个完整 JSON 对象（导出供复用）。
 func ParseJSONOutput(raw string, v any) error {
 	s := raw
 	if i := strings.Index(s, "```json"); i >= 0 {

@@ -406,8 +406,10 @@ const safeUrl = (u) => (/^https?:\/\//i.test(u || '') ? u : '');
 const emptyRow = (cols) => `<tr><td colspan="${cols}" class="empty">暂无数据</td></tr>`;
 
 // ---------- 弹窗（结构照原型 confirmMask） ----------
-function openModal(html) {
-  document.getElementById('modalBox').innerHTML = html;
+function openModal(html, cls) {
+  const box = document.getElementById('modalBox');
+  box.className = 'modal' + (cls ? ' ' + cls : '');
+  box.innerHTML = html;
   document.getElementById('mask').classList.add('show');
   document.body.style.overflow = 'hidden'; // 锁定背景滚动（防穿透）
 }
@@ -474,7 +476,7 @@ function pickSetItems(pid, items, curId) {
   const btn = document.getElementById('pickbtn_' + pid);
   if (btn) btn.textContent = (sel ? sel.name : (P.allLabel || '请选择')) + ' ▾';
 }
-// 弹窗长表格行过滤（挂族/关联修复组弹窗）
+// 弹窗长表格行过滤（关联修复组弹窗等）
 function filterModalRows(input, tbodyId) {
   const q = input.value.trim().toLowerCase();
   document.querySelectorAll('#' + tbodyId + ' tr').forEach((tr) => {
@@ -617,6 +619,14 @@ function renderInto(html, seq) {
 }
 // renderIntoS(seq, html) 代次守卫版
 function renderIntoS(seq, html) { renderInto(html, seq); }
+// reloadKeepScroll 原地重载并保持滚动位置（保存确认/解除关联等场景：
+// 避免重载开头的「加载中…」短页把文档高度压塌、浏览器滚动被挤回顶部——等最终渲染完再恢复）。
+// 注意必须传函数（() => pageXxx()）：直接传 promise 会先执行 pageXxx 渲染加载中、滚动已塌了才读 scrollY。
+async function reloadKeepScroll(fn) {
+  const y = window.scrollY;
+  await fn();
+  window.scrollTo(0, y);
+}
 function pageError(err) { renderInto(errHint('加载失败：' + err.message)); }
 
 function route() {
@@ -639,7 +649,6 @@ function route() {
     case 'fixgroups': return pageFixGroups();
     case 'fixgroup': return pageFixGroup(parts[1]);
     case 'allfindings': return pageAllFindings();
-    case 'families': return pageFamilies();
     case 'testsuites': return pageTestSuites();
     case 'prs': return pagePRs();
     case 'stats': return pageStats();
@@ -666,9 +675,9 @@ const DASH_COLUMNS = [
   { key: 'batches', label: '扫描批次', thStyle: 'min-width:180px', render: (r) => r.batchTags },
   { key: 'pusher', label: '推送人', thStyle: 'white-space:nowrap', render: (r) => r.pushers || '<span class="mono">—</span>' },
   { key: 'findings', label: '白盒问题确认', sortable: true, sortVal: (r) => r.pct, render: (r) => `<span class="mono">${r.done}/${r.total}</span>` },
-  { key: 'demo', label: '白盒用例(开/测)', sortable: true, sortVal: (r) => r.p.demo_total || 0, render: (r) => `<span class="mono">${r.p.demo_dev_pass || 0}/${r.p.demo_total || 0} · ${r.p.demo_test_pass || 0}/${r.p.demo_total || 0}</span>` },
-  { key: 'bb', label: '黑盒用例(开/测)', sortable: true, sortVal: (r) => r.p.bb_total || 0, render: (r) => `<span class="mono">${r.p.bb_dev_pass || 0}/${r.p.bb_total || 0} · ${r.p.bb_test_pass || 0}/${r.p.bb_total || 0}</span>` },
-  { key: 'gb', label: '灰盒用例(开/测)', sortable: true, sortVal: (r) => r.p.gb_total || 0, render: (r) => `<span class="mono">${r.p.gb_dev_pass || 0}/${r.p.gb_total || 0} · ${r.p.gb_test_pass || 0}/${r.p.gb_total || 0}</span>` },
+  { key: 'demo', label: '白盒用例(测/开)', sortable: true, sortVal: (r) => r.p.demo_total || 0, render: (r) => `<span class="mono">${r.p.demo_test_pass || 0}/${r.p.demo_total || 0} · ${r.p.demo_dev_pass || 0}/${r.p.demo_total || 0}</span>` },
+  { key: 'bb', label: '黑盒用例(测/开)', sortable: true, sortVal: (r) => r.p.bb_total || 0, render: (r) => `<span class="mono">${r.p.bb_test_pass || 0}/${r.p.bb_total || 0} · ${r.p.bb_dev_pass || 0}/${r.p.bb_total || 0}</span>` },
+  { key: 'gb', label: '灰盒用例(测/开)', sortable: true, sortVal: (r) => r.p.gb_total || 0, render: (r) => `<span class="mono">${r.p.gb_test_pass || 0}/${r.p.gb_total || 0} · ${r.p.gb_dev_pass || 0}/${r.p.gb_total || 0}</span>` },
   { key: 'groups', label: '修复组', sortable: true, sortVal: (r) => r.p.pending_groups || 0, render: (r) => r.p.pending_groups ? tag('t-warn', `${r.p.pending_groups} 待确认`) : '<span class="mono">无待确认</span>' },
   { key: 'pr', label: 'PR', render: (r) => {
     const c = [];
@@ -742,8 +751,8 @@ async function pageDash() {
     batchArr.forEach((b) => (batchesMap[b.library_id] = batchesMap[b.library_id] || []).push(b));
     const exMap = Object.fromEntries(libs.map((l) => [l.id, { prog: progAll[l.id] || {}, batches: batchesMap[l.id] || [] }]));
     PG.libs = libs;
-    // 待确认口径按角色：dev 看开发列、test 看测试列、admin 并列展示
-    const pend = me.role === 'test' ? stats.findings - stats.findings_test_done : stats.findings - stats.findings_dev_done;
+    // 待确认口径统一开发单侧（终版单一口径：白盒问题仅开发判）
+    const pend = stats.findings - stats.findings_dev_done;
     const df = PG.dashFilter;
     if (!Array.isArray(df.todo)) df.todo = df.todo ? [df.todo] : []; // 兼容旧的单值状态
     if (!Array.isArray(df.tags)) df.tags = [];
@@ -798,7 +807,7 @@ async function pageDash() {
     renderIntoS(_s, `
       <div class="stats">
         <div class="stat"><div class="num">${stats.libraries}</div><div class="lbl">在管库</div></div>
-        <div class="stat warn"><div class="num">${pend}</div><div class="lbl">待确认问题（开发 ${stats.findings_dev_done}/${stats.findings} · 测试 ${stats.findings_test_done}/${stats.findings}）</div></div>
+        <div class="stat warn"><div class="num">${pend}</div><div class="lbl">待确认问题（开发 ${stats.findings_dev_done}/${stats.findings}）</div></div>
         <div class="stat bad"><div class="num">${stats.fix_groups_pending}</div><div class="lbl">待确认修复组</div></div>
         <div class="stat ok"><div class="num">${stats.batches}</div><div class="lbl">扫描批次</div></div>
       </div>
@@ -945,8 +954,7 @@ async function pageBatch(batchId) {
           <span class="mono">上次同步 ${fmtTime(b.last_synced_at)}</span>
           ${b.sync_status === 'failed' ? tag('t-bad', '同步失败') : ''}
           ${b.sync_status === 'failed' && b.sync_error ? `<span class="mono" style="color:var(--bad)">${esc(b.sync_error)}</span>` : ''}
-          <a class="btn btn-sm" href="/api/export/whitebox.xlsx?batch_id=${b.id}">导出白盒</a>
-          <a class="btn btn-sm" href="/api/export/blackbox.xlsx?batch_id=${b.id}">导出黑盒</a>
+          <a class="btn btn-sm" href="/api/export/batch.xlsx?batch_id=${b.id}">导出全量</a>
           ${isAdmin() ? `<button class="btn btn-sm" style="color:var(--bad)" onclick="delBatch('${b.id}','${jsStr(b.branch_name)}')">删除批次</button>` : ''}
         </div>
         <div class="kv" style="grid-template-columns:130px 1fr 130px 1fr">
@@ -959,11 +967,12 @@ async function pageBatch(batchId) {
         </div>
       </div></div>
       <div class="tabs">
-        <div class="tab" data-btab="wb" onclick="switchBatchTab('wb')">白盒问题 <span class="badge">${findings.length}</span></div>
+        <div class="tab" data-btab="wb" onclick="switchBatchTab('wb')">白盒问题 <span class="badge">${findings.filter((x) => x.problem_type !== 'case_found').length}</span></div>
         <div class="tab" data-btab="demo" onclick="switchBatchTab('demo')">白盒 Demo <span class="badge">${demos.length}</span></div>
         <div class="tab" data-btab="bb" onclick="switchBatchTab('bb')">黑盒用例 <span class="badge">${bbs.length}</span></div>
         <div class="tab" data-btab="gb" onclick="switchBatchTab('gb')">灰盒用例 <span class="badge">${gbs.length}</span></div>
         <div class="tab" data-btab="report" onclick="switchBatchTab('report')">报告</div>
+        <div class="tab" data-btab="confirm" onclick="switchBatchTab('confirm')">确认问题 <span class="badge">${findings.filter((x) => x.dev_verdict === '是问题').length}</span></div>
       </div>
       ${b.sync_status === 'failed' ? `<div class="hint">⚠ 本批次同步失败（${esc(b.sync_error || '未知原因')}），四类条目可能无数据或停留在旧数据。修复后可在 admin 页重新同步；force push 导致的基线失效可用重置基线接口。</div>` : ''}
       <div id="batchTabBody"></div>`);
@@ -979,6 +988,7 @@ function switchBatchTab(tab) {
   else if (tab === 'demo') { body.innerHTML = demoTabHTML(); bindSort(body, PG.demoFilter, () => switchBatchTab('demo')); }
   else if (tab === 'bb') { body.innerHTML = bbTabHTML(); bindSort(body, PG.bbFilter, () => switchBatchTab('bb')); }
   else if (tab === 'report') { body.innerHTML = reportTabHTML(); }
+  else if (tab === 'confirm') { body.innerHTML = confirmTabHTML(); bindSort(body, PG.wbFilter, () => switchBatchTab('confirm')); }
   else { body.innerHTML = gbTabHTML(); bindSort(body, PG.gbFilter, () => switchBatchTab('gb')); }
 }
 
@@ -1003,16 +1013,50 @@ function filteredFindings() {
 const WB_COLUMNS = [
   { key: 'finding_key', label: '编号', sortable: true, sortVal: (x) => x.finding_key, cls: 'mono', thStyle: 'white-space:nowrap;min-width:150px', render: (x) => `<span class="link mono" onclick="go('#/issue/${x.id}')">${esc(x.finding_key)}</span>` },
   { key: 'title', label: '标题', sortable: true, sortVal: (x) => x.title, cls: 'desc-cell', title: (x) => x.title, render: (x) => `<div class="clamp2"><b>${esc(x.title)}</b></div>${x.needs_review ? ' ' + tag('t-warn', '需复核') : ''}
-    ${x.checklist_category ? `<div style="font-size:12px;color:var(--sub)">${esc(x.checklist_category)}</div>` : ''}
-    ${x.family_title ? `<div style="font-size:12px;color:var(--purple)">${esc(x.family_title)}</div>` : ''}` },
-  { key: 'problem_type', label: '类型', sortable: true, sortVal: (x) => x.problem_type, render: (x) => problemTypeTag(x.problem_type) },
+    ${x.checklist_category ? `<div style="font-size:12px;color:var(--sub)">${esc(x.checklist_category)}</div>` : ''}` },
+  { key: 'problem_type', label: '扫描类型', sortable: true, sortVal: (x) => x.problem_type, render: (x) => problemTypeTag(x.problem_type) },
   { key: 'severity', label: '等级', sortable: true, sortVal: (x) => x.dev_severity || '', render: (x) => x.dev_severity ? severityTag(x.dev_severity) : '' },
   { key: 'file', label: '位置', defVisible: false, cls: 'mono', title: (x) => (x.file || '') + (x.line ? ':' + x.line : ''), render: (x) => `${esc(x.file || '')}${x.line ? ':' + x.line : ''}` },
-  { key: 'dev_verdict', label: '开发确认', thStyle: 'white-space:nowrap', render: (x) => ccFindCell(x, 'dev') + confirmSub(x.dev_confirmed_by, x.dev_confirmed_at) },
-  { key: 'test_verdict', label: '测试确认', thStyle: 'white-space:nowrap', render: (x) => ccFindCell(x, 'test') + confirmSub(x.test_confirmed_by, x.test_confirmed_at) },
+  { key: 'dev_verdict', label: '开发确认', thStyle: 'white-space:nowrap', render: (x) => ccFindCell(x) },
+  { key: 'dev_ptype', label: '判定类型', sortable: true, sortVal: (x) => x.dev_problem_type || '', render: (x) => devTypeText(x) },
+  { key: 'dev_by', label: '确认人', sortable: true, sortVal: (x) => x.dev_confirmed_by || '', render: (x) => confirmerText(x.dev_confirmed_by) },
+  { key: 'dev_at', label: '确认时间', sortable: true, sortVal: (x) => x.dev_confirmed_at || 0, render: (x) => timeCell(x.dev_confirmed_at) },
   { key: 'derived_status', label: '综合状态', render: (x) => statusTag(x.derived_status) },
 ];
 LISTCOLS.batch_wb = { label: '批次 · 白盒问题', columns: WB_COLUMNS };
+// confirmedFindings 确认问题口径（终版单一规则：dev_verdict='是问题'）。
+// 独立函数，不写进 filteredFindings——详情页上一条/下一条复用它做导航口径。
+function confirmedFindings() {
+  return filteredFindings().filter((x) => x.dev_verdict === '是问题');
+}
+// wbCandidates 白盒问题 tab 口径：仅扫描发现（crash/malfunction）。
+// 用例转出（case_found）的问题单不归白盒渠道，统一在确认问题 tab 看（2026-09-28 用户定）。
+function wbCandidates() {
+  return filteredFindings().filter((x) => x.problem_type !== 'case_found');
+}
+// wbListHTML 白盒列表主体（筛选栏+表格，白盒问题 tab 与确认问题 tab 共用）。
+// tabName 决定筛选变更后重渲哪个 tab；hint 为口径提示（确认问题 tab 用）；total 为各 tab 口径的总数（分母）。
+function wbListHTML(base, tabName, hint, total) {
+  const f = PG.wbFilter;
+  const statuses = [...new Set(PG.findings.map((x) => x.derived_status || '待确认'))];
+  const ptypes = [...new Set(PG.findings.map((x) => x.problem_type).filter(Boolean))];
+  const list = applyClientSort(base, WB_COLUMNS, f);
+  const rerender = `switchBatchTab('${tabName}')`;
+  return `
+    <div class="filter-bar">
+      ${fItem('综合状态', `<select style="width:auto" onchange="PG.wbFilter.status=this.value;${rerender}">${sel(f.status, statuses, '全部')}</select>`)}
+      ${fItem('扫描类型', `<select style="width:auto" onchange="PG.wbFilter.ptype=this.value;${rerender}">${sel(f.ptype, ptypes, '全部')}</select>`)}
+      ${fItem('等级', `<select style="width:auto" onchange="PG.wbFilter.sev=this.value;${rerender}">${sel(f.sev, ['L0', 'L1', 'L2'], '全部')}</select>`)}
+      ${fItem('关键字', `<input type="text" id="wbSearch" placeholder="标题/文件/编号" style="width:200px" value="${esc(f.q)}"
+        onkeydown="if(event.key==='Enter'){PG.wbFilter.q=this.value;${rerender}}">`)}
+      <div class="f-actions"><button class="btn btn-sm" onclick="PG.wbFilter={status:'',ptype:'',sev:'',q:'',sort:'',desc:false};${rerender}">清空</button>
+      ${hint || ''}
+      <span class="mono">${list.length} / ${total} 条</span></div>
+    </div>
+    <div class="card"><div class="card-b" style="padding:0">
+    ${tableHTML('batch_wb', WB_COLUMNS, list, f)}
+    </div></div>`;
+}
 function wbTabHTML() {
   const view = PG.wbView || 'list';
   const toggle = `<div class="filter-bar" style="margin-bottom:8px">
@@ -1020,23 +1064,20 @@ function wbTabHTML() {
     <button class="btn btn-sm ${view === 'ledger' ? 'btn-pri' : ''}" onclick="PG.wbView='ledger';switchBatchTab('wb')">复核台账</button>
   </div>`;
   if (view === 'ledger') return toggle + ledgerTabHTML();
-  const f = PG.wbFilter;
-  const statuses = [...new Set(PG.findings.map((x) => x.derived_status || '待确认'))];
-  const ptypes = [...new Set(PG.findings.map((x) => x.problem_type).filter(Boolean))];
-  const list = applyClientSort(filteredFindings(), WB_COLUMNS, f);
-  return toggle + `
-    <div class="filter-bar">
-      ${fItem('综合状态', `<select style="width:auto" onchange="PG.wbFilter.status=this.value;switchBatchTab('wb')">${sel(f.status, statuses, '全部')}</select>`)}
-      ${fItem('问题类型', `<select style="width:auto" onchange="PG.wbFilter.ptype=this.value;switchBatchTab('wb')">${sel(f.ptype, ptypes, '全部')}</select>`)}
-      ${fItem('等级', `<select style="width:auto" onchange="PG.wbFilter.sev=this.value;switchBatchTab('wb')">${sel(f.sev, ['L0', 'L1', 'L2'], '全部')}</select>`)}
-      ${fItem('关键字', `<input type="text" id="wbSearch" placeholder="标题/文件/编号" style="width:200px" value="${esc(f.q)}"
-        onkeydown="if(event.key==='Enter'){PG.wbFilter.q=this.value;switchBatchTab('wb')}">`)}
-      <div class="f-actions"><button class="btn btn-sm" onclick="PG.wbFilter={status:'',ptype:'',sev:'',q:'',sort:'',desc:false};switchBatchTab('wb')">清空</button>
-      <span class="mono">${list.length} / ${PG.findings.length} 条</span></div>
-    </div>
-    <div class="card"><div class="card-b" style="padding:0">
-    ${tableHTML('batch_wb', WB_COLUMNS, list, f)}
-    </div></div>`;
+  return toggle + wbListHTML(wbCandidates(), 'wb',
+    '<span class="mono" style="font-size:12px;color:var(--sub)">口径：仅扫描发现；用例转出的问题单见「确认问题」tab</span>',
+    PG.findings.filter((x) => x.problem_type !== 'case_found').length);
+}
+// 确认问题顶级 tab（2026-09-28 用户定：四渠道 tab 平级不变，确认问题独立成 tab 排报告后）。
+// 口径切换：确认问题（默认，开发判「是问题」，全部来源）/ 候选（待确认+非问题，含测试转出待确认）/ 全部。
+PG.confirmScope = PG.confirmScope || 'yes';
+function confirmTabHTML() {
+  const scope = PG.confirmScope;
+  const base = scope === 'yes' ? confirmedFindings()
+    : scope === 'candidate' ? filteredFindings().filter((x) => (x.dev_verdict || '待确认') !== '是问题')
+    : filteredFindings();
+  const scopeSel = `<select style="width:auto" onchange="PG.confirmScope=this.value;switchBatchTab('confirm')">${[['yes', '确认问题'], ['candidate', '候选'], ['', '全部']].map(([v, t]) => `<option value="${v}" ${scope === v ? 'selected' : ''}>${t}</option>`).join('')}</select>`;
+  return wbListHTML(base, 'confirm', fItem('口径', scopeSel), PG.findings.length);
 }
 
 // ---------- 批次页：复核台账视图（review-ledger.json 落库数据） ----------
@@ -1115,22 +1156,46 @@ function ledgerTabHTML() {
     </details>`;
     }).join('')}`;
 }
-// 双角色确认单元格：已确认=彩色 tag；未确认=虚线按钮；有权限可点击弹确认，无权限纯文本
-function ccFindCell(x, role) {
-  const val = role === 'dev' ? x.dev_verdict : x.test_verdict;
-  const can = role === 'dev' ? canDev() : canTest();
+// 开发确认单元格：已确认=彩色 tag；未确认=虚线按钮；有权限可点击进详情确认，无权限纯文本
+function ccFindCell(x) {
+  const val = x.dev_verdict;
   const pending = !val || val === '待确认';
-  if (!can) return pending ? tag('t-gray', '待确认') : verdictTag(val);
+  if (!canDev()) return pending ? tag('t-gray', '待确认') : verdictTag(val);
   if (pending) return `<button class="cc-btn" title="进入详情页确认" onclick="go('#/issue/${x.id}')">待确认</button>`;
   return `<span class="cc-val" title="进入详情页确认" onclick="go('#/issue/${x.id}')">${verdictTag(val)}</span>`;
 }
-function ccCaseCell(c, role, typ) {
-  const val = role === 'dev' ? c.dev_result : c.test_result;
-  const can = role === 'dev' ? canDev() : canTest();
+// devTypeText 开发判定的问题类型（dev_problem_type 人工判定枚举）的展示文本；
+// 与「扫描类型」列区分——扫描类型是产物分类，这里是开发确认时的判定。独立列展示，不堆进确认列。
+function devTypeText(x) {
+  const t = { crash: '崩溃', malfunction: '功能异常' }[x.dev_problem_type] || x.dev_problem_type;
+  return t ? esc(t) : '<span class="mono">—</span>';
+}
+// confirmerText 确认人/操作人单元格（独立列）
+function confirmerText(by) {
+  return by ? esc(aliasName(by)) : '<span class="mono">—</span>';
+}
+// timeCell 确认/操作时间单元格（独立列，MM-DD HH:MM；2026-09-28 用户定：时间单列不堆叠）
+function timeCell(at) {
+  return at ? `<span class="mono">${fmtTime(at)}</span>` : '<span class="mono">—</span>';
+}
+// 测试执行结果单元格：默认文案「待测试」（M11：测试=主判，列序前移）
+function ccCaseCell(c, typ) {
+  const val = c.test_result;
   const pending = !val || val === '待测试';
-  if (!can) return pending ? tag('t-gray', '待测试') : resultTag(val);
+  if (!canTest()) return pending ? tag('t-gray', '待测试') : resultTag(val);
   if (pending) return `<button class="cc-btn" title="进入详情页确认" onclick="go('#/case/${typ}/${c.id}')">待测试</button>`;
   return `<span class="cc-val" title="进入详情页确认" onclick="go('#/case/${typ}/${c.id}')">${resultTag(val)}</span>`;
+}
+// 开发确认列单元格（M11）：默认文案「待确认」（区别于测试执行「待测试」），第二行显示确认类型
+function ccDevCaseCell(c, typ) {
+  const pending = !c.dev_result || c.dev_result === '待测试';
+  if (!canDev()) return pending ? tag('t-gray', '待确认') : resultTag(c.dev_result);
+  if (pending) return `<button class="cc-btn" title="进入详情页确认" onclick="go('#/case/${typ}/${c.id}')">待确认</button>`;
+  return `<span class="cc-val" title="进入详情页确认" onclick="go('#/case/${typ}/${c.id}')">${resultTag(c.dev_result)}</span>`;
+}
+// ccConfirmTypeCell 开发确认类型单元格（独立列；M11 字段：库问题/用例问题/非问题，NULL=待确认）
+function ccConfirmTypeCell(c) {
+  return c.dev_confirm_type ? esc(c.dev_confirm_type) : '<span class="mono">—</span>';
 }
 function ccSuiteCell(c, role) {
   const val = role === 'dev' ? c.dev_result : c.test_result;
@@ -1169,7 +1234,7 @@ async function saveSuiteEditor(caseId, role) {
       result: document.getElementById(`se_r_${caseId}_${role}`).value,
       note: document.getElementById(`se_n_${caseId}_${role}`).value,
     });
-    pageTestSuites();
+    reloadKeepScroll(() => pageTestSuites());
   } catch (err) { alert(err.message); }
 }
 
@@ -1195,8 +1260,13 @@ const DEMO_COLUMNS = [
     ? `<span class="link mono" onclick="go('#/issue/${c.finding_id}')">${esc(c.finding_key)}</span>`
     : esc(c.finding_key || '—') },
   { key: 'compile', label: '编译', sortable: true, sortVal: (c) => c.compile_status || '', render: (c) => compileTag(c.compile_status) },
-  { key: 'dev', label: '开发结果', render: (c) => ccCaseCell(c, 'dev', 'demo') + confirmSub(c.dev_by, c.dev_at) },
-  { key: 'test', label: '测试结果', render: (c) => ccCaseCell(c, 'test', 'demo') + confirmSub(c.test_by, c.test_at) },
+  { key: 'test', label: '测试结果', render: (c) => ccCaseCell(c, 'demo') },
+  { key: 'test_by', label: '测试操作人', render: (c) => confirmerText(c.test_by) },
+  { key: 'test_at', label: '测试时间', render: (c) => timeCell(c.test_at) },
+  { key: 'dev', label: '开发确认', render: (c) => ccDevCaseCell(c, 'demo') },
+  { key: 'confirm_type', label: '确认类型', render: (c) => ccConfirmTypeCell(c) },
+  { key: 'dev_by', label: '开发操作人', render: (c) => confirmerText(c.dev_by) },
+  { key: 'dev_at', label: '开发时间', render: (c) => timeCell(c.dev_at) },
 ];
 LISTCOLS.batch_demo = { label: '批次 · 白盒 Demo', columns: DEMO_COLUMNS };
 function demoTabHTML() {
@@ -1336,8 +1406,13 @@ const BB_COLUMNS = [
   { key: 'module', label: '模块', sortable: true, sortVal: (c) => c.module_code || '', thStyle: 'width:190px', title: (c) => c.module_name || '', render: (c) => `<div style="font-size:12px">${esc(c.module_name || '—')}</div>${c.module_code ? `<div class="mono">${esc(c.module_code)}</div>` : ''}` },
   { key: 'level', label: '等级', sortable: true, sortVal: (c) => c.level || '', thStyle: 'width:60px', render: (c) => severityTag(c.level) },
   { key: 'compile', label: 'Demo 编译', thStyle: 'width:90px', render: (c) => compileTag(c.compile_status) },
-  { key: 'dev', label: '开发结果', thStyle: 'width:150px', render: (c) => ccCaseCell(c, 'dev', 'blackbox') + confirmSub(c.dev_by, c.dev_at) },
-  { key: 'test', label: '测试结果', thStyle: 'width:150px', render: (c) => ccCaseCell(c, 'test', 'blackbox') + confirmSub(c.test_by, c.test_at) },
+  { key: 'test', label: '测试结果', thStyle: 'width:110px', render: (c) => ccCaseCell(c, 'blackbox') },
+  { key: 'test_by', label: '测试操作人', thStyle: 'width:100px', render: (c) => confirmerText(c.test_by) },
+  { key: 'test_at', label: '测试时间', thStyle: 'width:90px', render: (c) => timeCell(c.test_at) },
+  { key: 'dev', label: '开发确认', thStyle: 'width:110px', render: (c) => ccDevCaseCell(c, 'blackbox') },
+  { key: 'confirm_type', label: '确认类型', thStyle: 'width:90px', render: (c) => ccConfirmTypeCell(c) },
+  { key: 'dev_by', label: '开发操作人', thStyle: 'width:100px', render: (c) => confirmerText(c.dev_by) },
+  { key: 'dev_at', label: '开发时间', thStyle: 'width:90px', render: (c) => timeCell(c.dev_at) },
 ];
 LISTCOLS.batch_bb = { label: '批次 · 黑盒用例', columns: BB_COLUMNS, tableCls: 'fixed-tbl' };
 function bbTabHTML() {
@@ -1390,8 +1465,13 @@ const GB_COLUMNS = [
   { key: 'case_key', label: '用例', sortable: true, sortVal: (c) => c.case_key, cls: 'mono', thStyle: 'width:130px', render: (c) => `<span class="link mono" onclick="go('#/case/graybox/${c.id}')">${esc(c.case_key)}</span>` },
   { key: 'title', label: '场景', sortable: true, sortVal: (c) => c.title, cls: 'desc-cell', title: (c) => c.title, render: (c) => `<div class="clamp2">${esc(c.title)}</div>` },
   { key: 'class', label: '归属类', cls: 'mono', thStyle: 'width:230px', title: (c) => { let n = ''; try { n = JSON.parse(c.raw || '{}').class_name || ''; } catch {} return n || c.class_code || ''; }, render: (c) => { let n = ''; try { n = JSON.parse(c.raw || '{}').class_name || ''; } catch {} return esc(n || c.class_code || '—'); } },
-  { key: 'dev', label: '开发结果', thStyle: 'width:150px', render: (c) => ccCaseCell(c, 'dev', 'graybox') + confirmSub(c.dev_by, c.dev_at) },
-  { key: 'test', label: '测试结果', thStyle: 'width:150px', render: (c) => ccCaseCell(c, 'test', 'graybox') + confirmSub(c.test_by, c.test_at) },
+  { key: 'test', label: '测试结果', thStyle: 'width:110px', render: (c) => ccCaseCell(c, 'graybox') },
+  { key: 'test_by', label: '测试操作人', thStyle: 'width:100px', render: (c) => confirmerText(c.test_by) },
+  { key: 'test_at', label: '测试时间', thStyle: 'width:90px', render: (c) => timeCell(c.test_at) },
+  { key: 'dev', label: '开发确认', thStyle: 'width:110px', render: (c) => ccDevCaseCell(c, 'graybox') },
+  { key: 'confirm_type', label: '确认类型', thStyle: 'width:90px', render: (c) => ccConfirmTypeCell(c) },
+  { key: 'dev_by', label: '开发操作人', thStyle: 'width:100px', render: (c) => confirmerText(c.dev_by) },
+  { key: 'dev_at', label: '开发时间', thStyle: 'width:90px', render: (c) => timeCell(c.dev_at) },
 ];
 LISTCOLS.batch_gb = { label: '批次 · 灰盒用例', columns: GB_COLUMNS, tableCls: 'fixed-tbl' };
 function gbTabHTML() {
@@ -1447,9 +1527,9 @@ async function pageIssue(id) {
         ${idx >= 0 ? `<span class="mono">${idx + 1} / ${nav.length}</span>` : ''}
         <b style="font-size:17px">${esc(x.finding_key)}</b>
         ${problemTypeTag(x.problem_type)}${x.dev_severity ? severityTag(x.dev_severity) : ''}${statusTag(x.derived_status)}
-        ${x.needs_review ? `<span title="扫描产物已更新且此前已有确认，请重新复核（任一方重新确认后标记消失）">${tag('t-warn', '需复核')}</span>` : ''}
-        ${x.family_title ? tag('t-purple', '问题族 · ' + x.family_title) : ''}
-        ${canDev() ? `<button class="btn btn-sm" onclick="openFamilyModal()">${x.family_title ? '调整问题族' : '挂入问题族'}</button>` : ''}
+        ${x.needs_review ? `<span title="扫描产物已更新且此前已有确认，请重新复核（重新确认后标记消失）">${tag('t-warn', '需复核')}</span>` : ''}
+        <div class="spacer"></div>
+        ${x.problem_type === 'case_found' ? `<button class="btn btn-sm" style="color:var(--bad)" onclick="deleteCaseFoundIssue('${x.id}','${jsStr(x.finding_key)}')">删除问题</button>` : ''}
       </div>
       <div class="card"><div class="card-b">
         <b style="font-size:15px">${esc(x.title)}</b>
@@ -1460,9 +1540,8 @@ async function pageIssue(id) {
           <span class="mono">${esc([x.framework_version, x.branch_name].filter(Boolean).join(' · '))}</span>
         </div>
         ${x.file ? `<div class="mono" style="margin-top:4px">${esc(x.file)}${x.line ? ':' + x.line : ''}${x.symbol ? ' · ' + esc(x.symbol) : ''}</div>` : ''}
-        ${x.problem_type === 'case_found' ? `<div style="margin-top:6px;font-size:13px;color:var(--sub)">来源：${x.source_case_key
-          ? `<span class="link" onclick="go('#/case/${x.source_case_type}/${x.source_case_id}')">用例 ${esc(x.source_case_key)}</span>` : '用例'}
-          测试不通过转出${x.test_confirmed_by ? ' · ' + esc(x.test_confirmed_by) : ''}${x.test_confirmed_at ? ' · ' + fmtTime(x.test_confirmed_at) : ''}</div>` : ''}
+        ${x.problem_type === 'case_found' ? `<div style="margin-top:6px;font-size:13px;color:var(--sub)">关联用例：${issueLinkedCasesHTML(x)}
+          ${x.source_case_by ? `<span style="margin-left:8px">转出 ${esc(x.source_case_by)}${x.source_case_at ? ' · ' + fmtTime(x.source_case_at) : ''}</span>` : ''}</div>` : ''}
       </div></div>
       <div class="tabs">
         <div class="tab" data-dtab="analysis" onclick="switchIssueTab('analysis')">AI 扫描分析与确认</div>
@@ -1473,74 +1552,28 @@ async function pageIssue(id) {
     switchIssueTab(PG.issueTab);
   } catch (err) { pageError(err); }
 }
+// issueLinkedCasesHTML 问题详情头部「关联用例」：列出全部 links 用例（对称 M:N 可多条），
+// 按 role 标注 来源（转出）/关联；demo 产物直关联标「产物」。可跳转用例详情。
+function issueLinkedCasesHTML(x) {
+  const all = [
+    ...(x.demos || []).map((c) => ({ c, typ: 'demo' })),
+    ...(x.cases || []).map((c) => ({ c, typ: c.case_key.startsWith('GB-') ? 'graybox' : 'blackbox' })),
+  ];
+  if (!all.length) return '<span class="mono">—</span>';
+  return all.map(({ c, typ }) => {
+    const l = (c.linked_issues || []).find((l) => l.finding_id === x.id);
+    const roleTag = l ? (l.role === 'source' ? tag('t-pri', '来源') : tag('t-gray', '关联')) : tag('t-gray', '产物');
+    return `<span class="link mono" onclick="go('#/case/${typ}/${c.id}')">${esc(c.case_key)}</span> ${roleTag}`;
+  }).join(' ');
+}
 function switchIssueTab(tab) {
   PG.issueTab = tab;
   document.querySelectorAll('[data-dtab]').forEach((e) => e.classList.toggle('on', e.dataset.dtab === tab));
-  const body = document.getElementById('issueTabBody');
-  if (!body) return;
+  const body = document.getElementById('issueTabBody');  if (!body) return;
   const x = PG.issue;
   if (tab === 'analysis') body.innerHTML = issueAnalysisHTML(x);
   else if (tab === 'fix') body.innerHTML = issueFixHTML(x);
   else body.innerHTML = issueTimelineHTML(x);
-}
-// ---------- 问题族管理（dev/admin：建族/挂族/摘族；版本共性由后端自动重算） ----------
-async function openFamilyModal() {
-  const x = PG.issue;
-  try {
-    const b = await api(`/api/batches/${x.batch_id}`);
-    const fams = await api(`/api/libraries/${b.library_id}/families`);
-    PG.familyLib = b.library_id;
-    const rows = fams.map((f) => `
-      <tr>
-        <td><b>${esc(f.title)}</b>
-          ${f.is_cross_version ? tag('t-purple', '跨版本共性 ' + f.cross_versions.join('/')) : ''}
-          <div class="mono" style="font-size:12px">${f.finding_keys.map(esc).join(' · ') || '（空族）'}</div></td>
-        <td style="white-space:nowrap">
-          ${x.family_id === f.id ? '<span class="tag t-ok">当前族</span>'
-            : `<button class="btn btn-sm" onclick="attachFamily('${f.id}')">挂到此族</button>`}
-        </td>
-      </tr>`).join('');
-    openModal(`
-      <div class="modal-h"><b>问题族管理 — ${esc(x.finding_key)}</b>
-        <div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
-      <div class="modal-b">
-        ${x.family_id ? `<div class="hint blue" style="display:flex;align-items:center">当前已挂族：${esc(x.family_title)}
-          <div class="spacer"></div><button class="btn btn-sm" onclick="detachFamily()">摘族</button></div>` : ''}
-        <div class="subttl">库内问题族（按跨版本覆盖排序）</div>
-        ${fams.length > 5 ? '<div class="f-row"><input type="text" placeholder="搜索族标题 / 成员编号…" oninput="filterModalRows(this,\'famPickTbl\')"></div>' : ''}
-        <table id="famPickTbl">${rows || emptyRow(2)}</table>
-        <div class="subttl">新建族并挂入</div>
-        <div class="f-row"><input type="text" id="fam_title" placeholder="族标题（如 边缘手势除零崩溃）"></div>
-        <div class="f-row"><input type="text" id="fam_note" placeholder="备注（可选）"></div>
-      </div>
-      <div class="modal-f">
-        <button class="btn" onclick="closeModal()">取消</button>
-        <button class="btn btn-pri" onclick="createAndAttachFamily()">创建并挂入</button>
-      </div>`);
-  } catch (err) { alert(err.message); }
-}
-async function attachFamily(famId) {
-  try {
-    await apiPut(`/api/families/${famId}/findings`, { finding_id: PG.issue.id });
-    closeModal(); pageIssue(PG.issue.id);
-  } catch (err) { alert(err.message); }
-}
-async function detachFamily() {
-  try {
-    await apiDel(`/api/families/${PG.issue.family_id}/findings/${PG.issue.id}`);
-    closeModal(); pageIssue(PG.issue.id);
-  } catch (err) { alert(err.message); }
-}
-async function createAndAttachFamily() {
-  const title = document.getElementById('fam_title').value.trim();
-  if (!title) return alert('族标题不能为空');
-  try {
-    const fam = await apiPost(`/api/libraries/${PG.familyLib}/families`, {
-      title, note: document.getElementById('fam_note').value.trim(),
-    });
-    await apiPut(`/api/families/${fam.id}/findings`, { finding_id: PG.issue.id });
-    closeModal(); pageIssue(PG.issue.id);
-  } catch (err) { alert(err.message); }
 }
 
 // raw JSON 解析：对象则按 kv 展示关键字段，失败则 <pre> 原文
@@ -1765,75 +1798,69 @@ function issueAnalysisHTML(x) {
     </div>`;
 }
 
-// 右侧吸顶确认面板：开发/测试两节纵列，有权限则内联编辑（不用弹窗，方便对照左侧内容）
+// 右侧吸顶确认面板：白盒问题仅开发单侧确认（终版单一口径 dev_verdict），内联编辑（不用弹窗，方便对照左侧内容）
 function issueConfirmPanel(x) {
-  const sec = (role, title) => {
-    const isDev = role === 'dev';
-    const can = isDev ? canDev() : canTest();
-    const verdict = isDev ? x.dev_verdict : x.test_verdict;
-    const done = verdict && verdict !== '待确认';
-    const by = isDev ? x.dev_confirmed_by : x.test_confirmed_by;
-    const at = isDev ? x.dev_confirmed_at : x.test_confirmed_at;
-    const note = isDev ? x.dev_note : x.test_note;
-    if (!can) {
-      // 只读视图
-      const kvRow = (k, v) => `<div class="k">${k}</div><div>${v || '<span class="mono">—</span>'}</div>`;
-      return `<div class="subttl">${title} ${done ? verdictTag(verdict) : tag('t-warn', '待确认')}</div>
-        <div class="kv">
-          ${kvRow('确认人', by ? `${esc(by)} · ${fmtTime(at)}` : '')}
-          ${isDev ? kvRow('问题类型', esc(x.dev_problem_type)) + kvRow('问题类型分析', esc(x.dev_ptype_analysis))
-            + kvRow('问题影响分析', esc(x.dev_impact_analysis)) + kvRow('问题等级', esc(x.dev_severity))
-            + kvRow('根因分析', esc(x.dev_root_cause)) + kvRow('修复优先级分析', esc(x.dev_priority_analysis))
-            + kvRow('修复方案', esc(x.dev_fix_plan)) + kvRow('相关资料', refLinksHTML(x.dev_ref_links)) : ''}
-          ${kvRow(isDev ? '说明' : '备注', esc(note))}
-        </div>`;
-    }
-    // 内联编辑（预填当前值；类型兼容英文产物值；「用例发现」是系统来源标记不可选——来源看标题行的来源线 tag）
-    const tmap = { crash: '崩溃', malfunction: '功能异常' };
-    const curType = tmap[x.dev_problem_type] || x.dev_problem_type || '';
-    const sevs = ['', 'L0', 'L1', 'L2']
-      .map((o) => `<option value="${o}" ${o === (x.dev_severity || '') ? 'selected' : ''}>${o || '不指定'}</option>`).join('');
-    return `<div class="subttl">${title} ${done ? verdictTag(verdict) : tag('t-warn', '待确认')}
-        ${by ? `<span class="mono" style="font-weight:400"> ${esc(by)} · ${fmtTime(at)}</span>` : ''}</div>
-      <div class="f-row"><label>判定</label>
-        <select id="ic_${role}_verdict">${['是问题', '非问题', '待确认'].map((o) => `<option ${o === (verdict || '待确认') ? 'selected' : ''}>${o}</option>`).join('')}</select></div>
-      ${isDev ? `<div class="f-row"><label>问题类型</label>${ptypeSelectHTML('ic_dev_ptype', curType)}</div>
-      <div class="f-row"><label>问题类型分析</label><textarea id="ic_dev_ptype_analysis" placeholder="为什么属于该类型（可选）">${esc(x.dev_ptype_analysis || '')}</textarea></div>
-      <div class="f-row"><label>问题影响分析</label><textarea id="ic_dev_impact_analysis" placeholder="影响范围/表现（可选）">${esc(x.dev_impact_analysis || '')}</textarea></div>
-      <div class="f-row"><label>问题等级</label><select id="ic_dev_sev">${sevs}</select></div>
-      <div class="f-row"><label>根因分析</label><textarea id="ic_dev_cause" placeholder="问题根因（可选）">${esc(x.dev_root_cause || '')}</textarea></div>
-      <div class="f-row"><label>修复优先级分析</label><textarea id="ic_dev_priority_analysis" placeholder="修复紧急度/依赖（可选）">${esc(x.dev_priority_analysis || '')}</textarea></div>
-      <div class="f-row"><label>修复方案</label><textarea id="ic_dev_fix_plan" placeholder="拟采用的修复思路（可选）">${esc(x.dev_fix_plan || '')}</textarea></div>
-      <div class="f-row"><label>相关资料</label><textarea id="ic_dev_links" placeholder="链接/资料，每行一条（可选）">${esc(x.dev_ref_links || '')}</textarea></div>` : ''}
-      <div class="f-row"><label>${isDev ? '说明' : '备注'}</label><textarea id="ic_${role}_note">${esc(note || '')}</textarea></div>
-      <button class="btn btn-pri btn-sm" onclick="issueConfirmSave('${role}')">${done ? '修改确认' : '保存确认'}</button>`;
-  };
-  // 白盒问题只保留开发确认（2026-09-23 用户定：白盒由开发单侧确认）
+  const can = canDev();
+  const verdict = x.dev_verdict;
+  const done = verdict && verdict !== '待确认';
+  const by = x.dev_confirmed_by;
+  const at = x.dev_confirmed_at;
+  const head = `<div class="subttl">开发确认 ${done ? verdictTag(verdict) : tag('t-warn', '待确认')}
+      ${by ? `<span class="mono" style="font-weight:400"> ${esc(by)} · ${fmtTime(at)}</span>` : ''}</div>`;
+  if (!can) {
+    // 只读视图
+    const kvRow = (k, v) => `<div class="k">${k}</div><div>${v || '<span class="mono">—</span>'}</div>`;
+    return `<div class="card" data-confirm><div class="card-h"><b>问题确认</b></div><div class="card-b">
+      ${head}
+      <div class="kv">
+        ${kvRow('确认人', by ? `${esc(by)} · ${fmtTime(at)}` : '')}
+        ${kvRow('问题类型', esc(x.dev_problem_type)) + kvRow('问题类型分析', esc(x.dev_ptype_analysis))
+          + kvRow('问题影响分析', esc(x.dev_impact_analysis)) + kvRow('问题等级', esc(x.dev_severity))
+          + kvRow('根因分析', esc(x.dev_root_cause)) + kvRow('修复优先级分析', esc(x.dev_priority_analysis))
+          + kvRow('修复方案', esc(x.dev_fix_plan)) + kvRow('相关资料', refLinksHTML(x.dev_ref_links))}
+        ${kvRow('说明', esc(x.dev_note))}
+      </div></div></div>`;
+  }
+  // 内联编辑（预填当前值；类型兼容英文产物值；「用例发现」是系统来源标记不可选——来源看标题行的来源线 tag）
+  const tmap = { crash: '崩溃', malfunction: '功能异常' };
+  const curType = tmap[x.dev_problem_type] || x.dev_problem_type || '';
+  const sevs = ['', 'L0', 'L1', 'L2']
+    .map((o) => `<option value="${o}" ${o === (x.dev_severity || '') ? 'selected' : ''}>${o || '不指定'}</option>`).join('');
   return `<div class="card" data-confirm><div class="card-h"><b>问题确认</b></div><div class="card-b">
-    ${sec('dev', '开发确认')}
+    ${head}
+    <div class="f-row"><label>判定</label>
+      <select id="ic_dev_verdict">${['是问题', '非问题', '待确认'].map((o) => `<option ${o === (verdict || '待确认') ? 'selected' : ''}>${o}</option>`).join('')}</select></div>
+    <div class="f-row"><label>问题类型</label>${ptypeSelectHTML('ic_dev_ptype', curType)}</div>
+    <div class="f-row"><label>问题类型分析</label><textarea id="ic_dev_ptype_analysis" placeholder="为什么属于该类型（可选）">${esc(x.dev_ptype_analysis || '')}</textarea></div>
+    <div class="f-row"><label>问题影响分析</label><textarea id="ic_dev_impact_analysis" placeholder="影响范围/表现（可选）">${esc(x.dev_impact_analysis || '')}</textarea></div>
+    <div class="f-row"><label>问题等级</label><select id="ic_dev_sev">${sevs}</select></div>
+    <div class="f-row"><label>根因分析</label><textarea id="ic_dev_cause" placeholder="问题根因（可选）">${esc(x.dev_root_cause || '')}</textarea></div>
+    <div class="f-row"><label>修复优先级分析</label><textarea id="ic_dev_priority_analysis" placeholder="修复紧急度/依赖（可选）">${esc(x.dev_priority_analysis || '')}</textarea></div>
+    <div class="f-row"><label>修复方案</label><textarea id="ic_dev_fix_plan" placeholder="拟采用的修复思路（可选）">${esc(x.dev_fix_plan || '')}</textarea></div>
+    <div class="f-row"><label>相关资料</label><textarea id="ic_dev_links" placeholder="链接/资料，每行一条（可选）">${esc(x.dev_ref_links || '')}</textarea></div>
+    <div class="f-row"><label>说明</label><textarea id="ic_dev_note">${esc(x.dev_note || '')}</textarea></div>
+    <button class="btn btn-pri btn-sm" onclick="issueConfirmSave()">${done ? '修改确认' : '保存确认'}</button>
   </div></div>`;
 }
 
-// 吸顶面板的确认保存（内联，不开弹窗）
-async function issueConfirmSave(role) {
+// 吸顶面板的确认保存（内联，不开弹窗；仅 dev-confirm 一路）
+async function issueConfirmSave() {
   const x = PG.issue;
   const body = {
-    verdict: document.getElementById(`ic_${role}_verdict`).value,
-    note: document.getElementById(`ic_${role}_note`).value,
+    verdict: document.getElementById('ic_dev_verdict').value,
+    note: document.getElementById('ic_dev_note').value,
+    problem_type: document.getElementById('ic_dev_ptype').value,
+    severity: document.getElementById('ic_dev_sev').value,
+    root_cause: document.getElementById('ic_dev_cause').value.trim(),
+    ref_links: document.getElementById('ic_dev_links').value.trim(),
+    ptype_analysis: document.getElementById('ic_dev_ptype_analysis').value.trim(),
+    impact_analysis: document.getElementById('ic_dev_impact_analysis').value.trim(),
+    priority_analysis: document.getElementById('ic_dev_priority_analysis').value.trim(),
+    fix_plan: document.getElementById('ic_dev_fix_plan').value.trim(),
   };
-  if (role === 'dev') {
-    body.problem_type = document.getElementById('ic_dev_ptype').value;
-    body.severity = document.getElementById('ic_dev_sev').value;
-    body.root_cause = document.getElementById('ic_dev_cause').value.trim();
-    body.ref_links = document.getElementById('ic_dev_links').value.trim();
-    body.ptype_analysis = document.getElementById('ic_dev_ptype_analysis').value.trim();
-    body.impact_analysis = document.getElementById('ic_dev_impact_analysis').value.trim();
-    body.priority_analysis = document.getElementById('ic_dev_priority_analysis').value.trim();
-    body.fix_plan = document.getElementById('ic_dev_fix_plan').value.trim();
-  }
   try {
-    await apiPut(`/api/findings/${x.id}/${role}-confirm`, body);
-    pageIssue(x.id); // 重载（PG.issueTab 保留当前 tab，滚动位置保持）
+    await apiPut(`/api/findings/${x.id}/dev-confirm`, body);
+    reloadKeepScroll(() => pageIssue(x.id)); // 重载（PG.issueTab 保留当前 tab，滚动位置保持）
   } catch (err) { alert(err.message); }
 }
 function issueFixHTML(x) {
@@ -1851,13 +1878,19 @@ function issueFixHTML(x) {
         </div>`).join('') || '<div class="empty">组内暂无 commit</div>'}
       <div style="display:flex;justify-content:flex-end"><button class="btn btn-sm" onclick="go('#/fixgroup/${g.id}')">查看修复组 →</button></div>
     </div></div>`).join('');
-  const linkRow = (env, key, title, dev, tst, link) => `<tr><td>${env}</td>
+  const linkRow = (env, key, title, dev, tst, link, roleTag) => `<tr><td>${env}${roleTag ? ' ' + roleTag : ''}</td>
     <td class="mono ${link ? 'link' : ''}" ${link ? `onclick="go('${link}')"` : ''}>${esc(key)}${title ? ' ' + esc(title) : ''}</td>
     <td>${dev}</td><td>${tst}</td></tr>`;
+  // 关联用例平权展示：按 case_issue_links role 标注 来源（转出）/关联；demo 产物直关联标「产物」
+  const caseRoleTag = (c) => {
+    const l = (c.linked_issues || []).find((l) => l.finding_id === x.id);
+    if (l) return l.role === 'source' ? tag('t-pri', '来源用例') : tag('t-gray', '关联');
+    return tag('t-gray', '产物');
+  };
   const chain = [
-    ...(x.demos || []).map((c) => linkRow('白盒 Bug Demo', c.case_key, c.title, resultTag(c.dev_result), resultTag(c.test_result), `#/case/demo/${c.id}`)),
+    ...(x.demos || []).map((c) => linkRow('白盒 Bug Demo', c.case_key, c.title, resultTag(c.dev_result), resultTag(c.test_result), `#/case/demo/${c.id}`, caseRoleTag(c))),
     ...(x.cases || []).map((c) => linkRow('用例', c.case_key, c.title, resultTag(c.dev_result), resultTag(c.test_result),
-      `#/case/${c.case_key.startsWith('GB-') ? 'graybox' : 'blackbox'}/${c.id}`)),
+      `#/case/${c.case_key.startsWith('GB-') ? 'graybox' : 'blackbox'}/${c.id}`, caseRoleTag(c))),
     ...(x.suite_cases || []).map((c) => linkRow('验证测试集', c.case_key, c.title, resultTag(c.dev_result), resultTag(c.test_result), '')),
     ...(x.prs || []).map((p) => `<tr><td>目标库 PR</td><td class="mono">${safeUrl(p.pr_url) ? `<a href="${esc(p.pr_url)}" target="_blank" rel="noopener noreferrer">${esc(p.pr_title || p.pr_url)}</a>` : esc(p.pr_title || p.pr_url)}</td>
       <td colspan="2">${prStatusTag(p.status)} · 原库测试 ${upstreamResultTag(p.upstream_test_result)}</td></tr>`),
@@ -1980,14 +2013,20 @@ async function pageCase(typ, id) {
       </div>
       <div class="card"><div class="card-h"><b>关联</b>
         <div class="spacer"></div>
-        ${failed ? `<button class="btn btn-sm btn-pri" onclick="openToIssue()">转问题 / 关联问题</button>` : `<button class="btn btn-sm" onclick="openToIssue()">转问题 / 关联问题</button>`}
+        ${typ === 'demo'
+          // M6：demo 天然关联问题（finding_id），转出/关联只是兜底场景，按钮弱化不加 btn-pri
+          ? `<button class="btn btn-sm" onclick="openToIssue()">转问题 / 关联问题</button>`
+          : (failed ? `<button class="btn btn-sm btn-pri" onclick="openToIssue()">转问题 / 关联问题</button>` : `<button class="btn btn-sm" onclick="openToIssue()">转问题 / 关联问题</button>`)}
       </div><div class="card-b">
-        <div class="kv">
-          <div class="k">关联问题</div><div>${c.related_finding_id
-            ? `<span class="link mono" onclick="go('#/issue/${c.related_finding_id}')">${esc(c.related_finding_key)}</span>` : '<span class="mono">—</span>'}</div>
-          <div class="k">转出问题</div><div>${c.derived_finding_id
-            ? `<span class="link mono" onclick="go('#/issue/${c.derived_finding_id}')">${esc(c.derived_finding_key)}（case_found）</span>` : '<span class="mono">—</span>'}</div>
-        </div>
+        ${typ === 'demo' ? `<div class="hint" style="margin-bottom:8px">Demo 复现的问题通常已由开发在白盒问题侧确认；仅当暴露出关联问题之外的新缺陷时才转出。</div>` : ''}
+        ${(c.linked_issues || []).length ? `<div class="kv">
+          ${(c.linked_issues || []).map((l) => `
+          <div class="k">${l.role === 'source' ? '转出问题' : '关联问题'}</div><div>
+            <span class="link mono" onclick="go('#/issue/${l.finding_id}')">${esc(l.finding_key)}</span>
+            ${l.role === 'source' ? tag('t-pri', '转出') : tag('t-gray', '关联')}
+            <span class="mono" style="font-size:12px;color:var(--sub)"> ${esc(l.created_by || '')} · ${fmtTime(l.created_at)}</span>
+            <button class="btn btn-sm" style="margin-left:8px" onclick="unlinkCaseIssue('${l.finding_id}','${jsStr(l.finding_key)}')">解除</button></div>`).join('')}
+        </div>` : '<div class="empty" style="padding:8px 0">尚未关联问题</div>'}
       </div></div>`);
   } catch (err) { pageError(err); }
 }
@@ -2001,7 +2040,8 @@ function caseConfirmPanel(c, typ) {
     const by = isDev ? c.dev_by : c.test_by;
     const at = isDev ? c.dev_at : c.test_at;
     const note = isDev ? c.dev_note : c.test_note;
-    const head = `<summary style="cursor:pointer;padding:2px 0"><b>${title}</b> ${done ? resultTag(result) : tag('t-warn', '待测试')}
+    const pendText = isDev ? '待确认' : '待测试'; // M11：开发节默认文案「待确认」（存储值仍 待测试），测试节保持「待测试」
+    const head = `<summary style="cursor:pointer;padding:2px 0"><b>${title}</b> ${done ? resultTag(result) : tag('t-warn', pendText)}
       ${by ? `<span class="mono" style="font-weight:400;font-size:12px;color:var(--sub)"> ${esc(by)} · ${fmtTime(at)}</span>` : ''}</summary>`;
     let body = '';
     if (!can) {
@@ -2011,7 +2051,8 @@ function caseConfirmPanel(c, typ) {
           ${isDev ? kvRow('问题类型', esc(c.dev_ptype)) + kvRow('问题类型分析', esc(c.dev_ptype_analysis))
             + kvRow('问题影响分析', esc(c.dev_impact_analysis)) + kvRow('问题等级', esc(c.dev_severity))
             + kvRow('根因分析', esc(c.dev_root_cause)) + kvRow('修复优先级分析', esc(c.dev_priority_analysis))
-            + kvRow('修复方案', esc(c.dev_fix_plan)) + kvRow('相关资料', refLinksHTML(c.dev_ref_links)) : ''}
+            + kvRow('修复方案', esc(c.dev_fix_plan)) + kvRow('相关资料', refLinksHTML(c.dev_ref_links))
+            + kvRow('确认类型', esc(c.dev_confirm_type)) : ''}
           ${kvRow('说明', esc(note))}
         </div>`;
     } else {
@@ -2021,8 +2062,10 @@ function caseConfirmPanel(c, typ) {
         .map((o) => `<option value="${o}" ${o === (c.dev_severity || '') ? 'selected' : ''}>${o || '不指定'}</option>`).join('');
       body = `<div style="margin-top:8px">
       <div class="f-row"><label>执行结果</label>
-        <select id="cc_${role}_result">${['通过', '不通过', '待测试'].map((o) => `<option ${o === (result || '待测试') ? 'selected' : ''}>${o}</option>`).join('')}</select></div>
-      ${isDev ? `<div class="f-row"><label>问题类型</label>${ptypeSelectHTML('cc_dev_ptype', curType)}</div>
+        <select id="cc_${role}_result">${['通过', '不通过', '待测试'].map((o) => `<option value="${o}" ${o === (result || '待测试') ? 'selected' : ''}>${isDev && o === '待测试' ? '待确认' : o}</option>`).join('')}</select></div>
+      ${isDev ? `<div class="f-row"><label>确认类型</label>
+        <select id="cc_dev_confirm_type">${['', '库问题', '用例问题', '非问题'].map((o) => `<option value="${o}" ${o === (c.dev_confirm_type || '') ? 'selected' : ''}>${o || '待确认'}</option>`).join('')}</select></div>
+      <div class="f-row"><label>问题类型</label>${ptypeSelectHTML('cc_dev_ptype', curType)}</div>
       <div class="f-row"><label>问题类型分析</label><textarea id="cc_dev_ptype_analysis" placeholder="为什么属于该类型（可选）">${esc(c.dev_ptype_analysis || '')}</textarea></div>
       <div class="f-row"><label>问题影响分析</label><textarea id="cc_dev_impact_analysis" placeholder="影响范围/表现（可选）">${esc(c.dev_impact_analysis || '')}</textarea></div>
       <div class="f-row"><label>问题等级</label><select id="cc_dev_sev">${sevOpts}</select></div>
@@ -2057,35 +2100,77 @@ async function caseConfirmSave(typ, role) {
       body.impact_analysis = document.getElementById('cc_dev_impact_analysis').value.trim();
       body.priority_analysis = document.getElementById('cc_dev_priority_analysis').value.trim();
       body.fix_plan = document.getElementById('cc_dev_fix_plan').value.trim();
+      body.confirm_type = document.getElementById('cc_dev_confirm_type').value;
     }
     await apiPut(`/api/cases/${typ}/${c.id}/${role}-confirm`, body);
-    pageCase(typ, c.id); // 重载（滚动位置保持）
+    reloadKeepScroll(() => pageCase(typ, c.id)); // 重载（滚动位置保持，保存后接着转问题不用回滚）
   } catch (err) { alert(err.message); }
 }
 
-// 转问题/关联问题弹窗：二选一（关联既有问题 / 转出新问题）
+// 转问题/关联问题弹窗：二选一（关联既有问题 / 转出新问题）。
+// M12：宽弹窗（modal-lg）；关联选择器限高内滚 + 关键字过滤 + 排除已关闭/非问题候选。
+// M9：转出路径展开问题表单，当场编辑后一次创建（标题/描述/判定/类型/等级/根因/资料/4 分析字段/确认类型），不再先建后改。
 async function openToIssue() {
   const c = PG.caseDetail;
+  const tmap = { crash: '崩溃', malfunction: '功能异常', case_found: '用例发现' };
+  const curType = tmap[c.dev_ptype] || c.dev_ptype || '';
+  const sevOpts = ['', 'L0', 'L1', 'L2']
+    .map((o) => `<option value="${o}" ${o === (c.dev_severity || '') ? 'selected' : ''}>${o || '不指定'}</option>`).join('');
+  const defVerdict = canDev() ? '是问题' : '待确认';
+  // M11 联动提示：开发已判「库问题」且存在不通过时，转出/关联是强信号
+  const hint = (c.dev_confirm_type === '库问题' && (c.dev_result === '不通过' || c.test_result === '不通过'))
+    ? `<div class="hint blue">开发已确认该用例为「库问题」且执行不通过，建议转出或关联问题。</div>` : '';
   openModal(`
     <div class="modal-h"><b>转问题 / 关联问题 — ${esc(c.case_key)}</b><div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
     <div class="modal-b">
+      ${hint}
+      ${(c.linked_issues || []).length ? `<div class="f-row"><label>当前关联</label><div style="flex:1">
+        ${(c.linked_issues || []).map((l) => `<div style="display:flex;gap:8px;align-items:center;padding:2px 0">
+          <span class="link mono" onclick="closeModal();go('#/issue/${l.finding_id}')">${esc(l.finding_key)}</span>
+          ${l.role === 'source' ? tag('t-pri', '转出') : tag('t-gray', '关联')}
+          <button class="btn btn-sm" onclick="unlinkCaseIssueModal('${l.finding_id}','${jsStr(l.finding_key)}')">解除</button></div>`).join('')}
+        <div class="mono" style="font-size:12px;color:var(--sub)">最小关联原则：一条用例的失败通常只归因一个问题，继续关联/转出前请确认确有必要；不合适的关联可点「解除」（解除后零关联的转出问题会提示可删除）</div></div></div>` : ''}
       <div class="f-row"><label><b>*</b> 方式</label>
-        ${segHTML(['关联既有问题', '转出新问题'], '关联既有问题').replace('class="seg"', 'class="seg" id="tiSeg"')}
+        ${segHTML(['转出新问题', '关联既有问题'], '转出新问题').replace('class="seg"', 'class="seg" id="tiSeg"')}
       </div>
-      <div class="f-row" id="tiFindRow"><label>选择既有问题（本批次）</label>
+      <div class="f-row" id="tiFindRow" style="display:none"><label>选择既有问题（本批次）</label>
         <input type="hidden" id="tiFinding">
-        ${pickHTML('tiFindPick', [], '', '', (id) => { document.getElementById('tiFinding').value = id; })}</div>
+        ${pickHTML('tiFindPick', [], '', '', (id) => { document.getElementById('tiFinding').value = id; })}
+        <div class="mono" style="font-size:12px;color:var(--sub);margin-top:4px">已排除「非问题/已关闭」候选；可输入编号或标题关键字过滤</div></div>
+      <div id="tiNewBox">
+        <div class="f-row"><label><b>*</b> 标题</label><input type="text" id="ti_title" value="${esc(c.title || c.case_key)}"></div>
+        <div class="f-row"><label>描述</label><textarea id="ti_desc" rows="2">${esc(`用例 ${c.case_key} 测试不通过转出的问题。`)}</textarea></div>
+        <div class="f-row"><label>判定</label>
+          <select id="ti_verdict" ${canDev() ? '' : 'disabled'}>${['是问题', '非问题', '待确认'].map((o) => `<option ${o === defVerdict ? 'selected' : ''}>${o}</option>`).join('')}</select>
+          ${canDev() ? '' : '<div class="mono" style="font-size:12px;color:var(--sub)">测试角色转出默认「待确认」，流入候选等开发确认</div>'}</div>
+        <div class="f-row"><label>问题类型</label>${ptypeSelectHTML('ti_ptype', curType)}</div>
+        <div class="f-row"><label>问题等级</label><select id="ti_sev">${sevOpts}</select></div>
+        <div class="f-row"><label>根因分析</label><textarea id="ti_cause" rows="2" placeholder="问题根因（可选）">${esc(c.dev_root_cause || '')}</textarea></div>
+        <div class="f-row"><label>相关资料</label><textarea id="ti_links" rows="2" placeholder="链接/资料，每行一条（可选）">${esc(c.dev_ref_links || '')}</textarea></div>
+        <div class="f-row"><label>类型分析</label><textarea id="ti_ptype_analysis" rows="2" placeholder="为什么属于该类型（可选）">${esc(c.dev_ptype_analysis || '')}</textarea></div>
+        <div class="f-row"><label>影响分析</label><textarea id="ti_impact_analysis" rows="2" placeholder="影响范围/表现（可选）">${esc(c.dev_impact_analysis || '')}</textarea></div>
+        <div class="f-row"><label>优先级分析</label><textarea id="ti_priority_analysis" rows="2" placeholder="修复紧急度/依赖（可选）">${esc(c.dev_priority_analysis || '')}</textarea></div>
+        <div class="f-row"><label>修复方案</label><textarea id="ti_fix_plan" rows="2" placeholder="拟采用的修复思路（可选）">${esc(c.dev_fix_plan || '')}</textarea></div>
+        <div class="f-row"><label>确认类型</label>
+          <select id="ti_confirm_type" ${canDev() ? '' : 'disabled'}>${['库问题', '用例问题', '非问题'].map((o) => `<option ${o === (c.dev_confirm_type || '库问题') ? 'selected' : ''}>${o}</option>`).join('')}</select>
+          <div class="mono" style="font-size:12px;color:var(--sub)">写回用例的开发确认类型（默认「库问题」）</div></div>
+      </div>
     </div>
     <div class="modal-f"><button class="btn" onclick="closeModal()">取消</button>
-      <button class="btn btn-pri" onclick="submitToIssue()">提交</button></div>`);
+      <button class="btn btn-pri" onclick="submitToIssue()">提交</button></div>`, 'modal-lg');
   document.getElementById('tiSeg').addEventListener('click', () => {
     setTimeout(() => {
-      document.getElementById('tiFindRow').style.display = segVal('tiSeg') === '关联既有问题' ? 'block' : 'none';
+      const relate = segVal('tiSeg') === '关联既有问题';
+      document.getElementById('tiFindRow').style.display = relate ? 'block' : 'none';
+      document.getElementById('tiNewBox').style.display = relate ? 'none' : 'block';
     }, 0);
   });
   try {
     const findings = await api(`/api/batches/${c.batch_id}/findings`);
-    const items = findings.map((f) => ({ id: f.id, name: `${f.finding_key} · ${f.title}` }));
+    // 候选收窄：排除已关闭/非问题（dev 判非问题即关闭，终版单一口径）
+    const items = findings
+      .filter((f) => f.dev_verdict !== '非问题')
+      .map((f) => ({ id: f.id, name: `${f.finding_key} · ${f.title}` }));
     pickSetItems('tiFindPick', items, items[0] ? items[0].id : '');
     document.getElementById('tiFinding').value = items[0] ? items[0].id : '';
   } catch (err) {
@@ -2095,12 +2180,79 @@ async function openToIssue() {
 async function submitToIssue() {
   const c = PG.caseDetail;
   const mode = segVal('tiSeg');
-  const body = mode === '关联既有问题' ? { finding_id: document.getElementById('tiFinding').value } : {};
-  if (mode === '关联既有问题' && !body.finding_id) return alert('请选择要关联的问题');
+  let body;
+  if (mode === '关联既有问题') {
+    body = { finding_id: document.getElementById('tiFinding').value };
+    if (!body.finding_id) return alert('请选择要关联的问题');
+    // 最小关联原则软提醒：已有关联/转出时再关联需确认（硬限制已取消，仅引导）
+    const cur = c.linked_issues || [];
+    if (cur.length && !confirm(`本用例已有 ${cur.length} 条关联/转出（${cur.map((l) => l.finding_key).join('、')}）。按最小关联原则，一条用例的失败通常只归因一个问题，确定还要再关联？`)) return;
+  } else {
+    const title = document.getElementById('ti_title').value.trim();
+    if (!title) return alert('标题必填');
+    // 二次转出软提示（对称 M:N 允许一转多，防手滑重复建单）
+    const srcs = (c.linked_issues || []).filter((l) => l.role === 'source');
+    if (srcs.length && !confirm(`本用例已转出过 ${srcs.map((l) => l.finding_key).join('、')}，确定要再转出一个新问题？`)) return;
+    body = {
+      title,
+      description: document.getElementById('ti_desc').value.trim(),
+      verdict: document.getElementById('ti_verdict').value,
+      problem_type: document.getElementById('ti_ptype').value,
+      severity: document.getElementById('ti_sev').value,
+      root_cause: document.getElementById('ti_cause').value.trim(),
+      ref_links: document.getElementById('ti_links').value.trim(),
+      ptype_analysis: document.getElementById('ti_ptype_analysis').value.trim(),
+      impact_analysis: document.getElementById('ti_impact_analysis').value.trim(),
+      priority_analysis: document.getElementById('ti_priority_analysis').value.trim(),
+      fix_plan: document.getElementById('ti_fix_plan').value.trim(),
+      confirm_type: document.getElementById('ti_confirm_type').value,
+    };
+  }
   try {
     const r = await apiPost(`/api/cases/${PG.caseType}/${c.id}/to-issue`, body);
     closeModal();
-    if (r.finding_id) go(`#/issue/${r.finding_id}`); else route();
+    if (mode === '关联既有问题') {
+      // 关联后留在用例页（关联卡即时更新，可继续关联/转出——对称 M:N 支持多关联，挂一个不该被拽走）
+      reloadKeepScroll(() => pageCase(PG.caseType, c.id));
+    } else if (r.finding_id) go(`#/issue/${r.finding_id}`); // 转出后跳到新问题详情
+    else route();
+  } catch (err) { alert(err.message); }
+}
+
+// unlinkCaseIssue 解除用例与问题的关联（关联卡入口）。
+// 解除后该问题剩余关联为零且是转出问题（case_found）→ 当场确认是否删除该问题（2026-09-28 用户定）。
+async function unlinkCaseIssue(findingId, findingKey) {
+  const c = PG.caseDetail;
+  if (!confirm(`解除本用例与问题 ${findingKey} 的关联？`)) return;
+  try {
+    const r = await apiDel(`/api/cases/${PG.caseType}/${c.id}/links/${findingId}`);
+    if (r.case_found && r.remaining === 0
+      && confirm(`问题 ${findingKey} 已无任何用例关联，是否删除该问题？`)) {
+      await apiDel(`/api/findings/${findingId}`);
+    }
+    reloadKeepScroll(() => pageCase(PG.caseType, c.id));
+  } catch (err) { alert(err.message); }
+}
+// unlinkCaseIssueModal 弹窗内解除（换绑场景：解除老问题后留在弹窗继续关联/转出）
+async function unlinkCaseIssueModal(findingId, findingKey) {
+  const c = PG.caseDetail;
+  if (!confirm(`解除本用例与问题 ${findingKey} 的关联？`)) return;
+  try {
+    const r = await apiDel(`/api/cases/${PG.caseType}/${c.id}/links/${findingId}`);
+    if (r.case_found && r.remaining === 0
+      && confirm(`问题 ${findingKey} 已无任何用例关联，是否删除该问题？`)) {
+      await apiDel(`/api/findings/${findingId}`);
+    }
+    PG.caseDetail = await api(`/api/cases/${PG.caseType}/${c.id}`); // 刷新关联列表后重开弹窗
+    openToIssue();
+  } catch (err) { alert(err.message); }
+}
+// deleteCaseFoundIssue 删除转出问题（问题详情入口，仅 case_found 显示；须已解除全部用例关联，否则后端拒绝）
+async function deleteCaseFoundIssue(id, key) {
+  if (!confirm(`删除问题 ${key}？（仅用例转出的问题可删除；须已解除全部用例关联；软删后页面不可恢复）`)) return;
+  try {
+    await apiDel(`/api/findings/${id}`);
+    history.back();
   } catch (err) { alert(err.message); }
 }
 
@@ -2391,7 +2543,7 @@ async function linkIssueGroup(findingId, groupId) {
   try {
     await apiPost(`/api/fix-groups/${groupId}/links`, { target_type: 'whitebox_finding', target_id: findingId });
     closeModal();
-    pageIssue(findingId);
+    reloadKeepScroll(() => pageIssue(findingId));
   } catch (err) { alert(err.message); }
 }
 async function unlinkIssueGroup(groupId, findingId) {
@@ -2402,7 +2554,7 @@ async function unlinkIssueGroup(groupId, findingId) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ target_type: 'whitebox_finding', target_id: findingId }),
     });
-    pageIssue(findingId);
+    reloadKeepScroll(() => pageIssue(findingId));
   } catch (err) { alert(err.message); }
 }
 async function retryPrecheck(id) {
@@ -2500,17 +2652,19 @@ async function reopenGroup(id) {
 
 // ==================== 7.2 问题总表 #/allfindings（跨库检索，姊妹工程 viewTotal 对应物） ====================
 // 筛选为应用制：控件改动只写暂存区，点「筛选」（或输入框回车）统一生效；枚举类为多选下拉。
-PG.afFilter = PG.afFilter || { library_id: '', lib_type: '', tags: [], family: '', derived: [], severity: [], verdict: [], owner: '', q: '', confirmed_by: '', from: '', to: '', page: 1, page_size: 50, sort: 'updated_at', desc: true };
+PG.afFilter = PG.afFilter || { library_id: '', lib_type: '', tags: [], derived: [], severity: [], verdict: [], owner: '', q: '', confirmed_by: '', confirmed: 'yes', from: '', to: '', page: 1, page_size: 50, sort: 'updated_at', desc: true };
 // AF_COLUMNS 列定义（key 与后端排序白名单 findingSorts 对应才标 sortable）
 const AF_COLUMNS = [
   { key: 'finding_key', label: '编号', sortable: true, cls: 'mono', thStyle: 'white-space:nowrap;min-width:150px', render: (x) => `<span class="link mono" onclick="go('#/issue/${x.id}')"><b>${esc(x.finding_key)}</b></span>` },
-  { key: 'title', label: '标题', sortable: true, cls: 'desc-cell', title: (x) => x.title, render: (x) => `<div class="clamp2"><b>${esc(x.title)}</b></div>${x.needs_review ? tag('t-warn', '需复核') : ''}${x.family_title ? `<div style="font-size:12px;color:var(--purple)">${esc(x.family_title)}</div>` : ''}` },
+  { key: 'title', label: '标题', sortable: true, cls: 'desc-cell', title: (x) => x.title, render: (x) => `<div class="clamp2"><b>${esc(x.title)}</b></div>${x.needs_review ? tag('t-warn', '需复核') : ''}` },
   { key: 'library', label: '库 / 分支', sortable: true, render: (x) => `<span style="font-size:12px;font-weight:600">${esc(x.library_name || '')}</span><div style="font-size:11px">${x.framework_version ? `<span class="tag t-gray" style="font-size:10px">${esc(x.framework_version)}</span> ` : ''}<span class="mono btag" style="color:var(--sub)" title="${esc(x.branch_name || '')}">${esc(x.branch_name || '')}</span></div>` },
-  { key: 'problem_type', label: '类型', render: (x) => problemTypeTag(x.problem_type) },
+  { key: 'problem_type', label: '扫描类型', render: (x) => problemTypeTag(x.problem_type) },
   { key: 'severity', label: '等级', sortable: true, render: (x) => x.dev_severity ? severityTag(x.dev_severity) : '' },
   { key: 'owners', label: '负责人', render: (x) => ownerCell(x.dev_owner, x.test_owner) },
-  { key: 'dev_verdict', label: '开发确认', sortable: true, render: (x) => verdictTag(x.dev_verdict) + confirmSub(x.dev_confirmed_by, x.dev_confirmed_at) },
-  { key: 'test_verdict', label: '测试确认', sortable: true, render: (x) => verdictTag(x.test_verdict) + confirmSub(x.test_confirmed_by, x.test_confirmed_at) },
+  { key: 'dev_verdict', label: '开发确认', sortable: true, render: (x) => verdictTag(x.dev_verdict) },
+  { key: 'dev_ptype', label: '判定类型', render: (x) => devTypeText(x) },
+  { key: 'dev_by', label: '确认人', render: (x) => confirmerText(x.dev_confirmed_by) },
+  { key: 'dev_at', label: '确认时间', render: (x) => timeCell(x.dev_confirmed_at) },
   { key: 'derived_status', label: '综合状态', render: (x) => statusTag(x.derived_status) },
   { key: 'updated_at', label: '更新时间', sortable: true, cls: 'mono muted', render: (x) => fmtTimeBr(x.updated_at) },
 ];
@@ -2523,10 +2677,11 @@ function afQS(f) {
     return isNaN(t) ? 0 : Math.floor(t);
   };
   const p = new URLSearchParams();
-  p.set('library_id', f.library_id); p.set('lib_type', f.lib_type || ''); p.set('tags', (f.tags || []).join(',')); p.set('family', f.family || '');
+  p.set('library_id', f.library_id); p.set('lib_type', f.lib_type || ''); p.set('tags', (f.tags || []).join(','));
   p.set('derived_status', (f.derived || []).join(',')); p.set('severity', (f.severity || []).join(','));
   p.set('verdict', (f.verdict || []).join(','));
   p.set('owner', f.owner || ''); p.set('q', f.q || ''); p.set('confirmed_by', f.confirmed_by || '');
+  p.set('confirmed', f.confirmed || '');
   p.set('from', dayEpoch(f.from, false)); p.set('to', dayEpoch(f.to, true));
   p.set('sort', f.sort || 'updated_at'); p.set('desc', f.desc === false ? '0' : '1');
   p.set('page', f.page); p.set('page_size', f.page_size || 50);
@@ -2549,10 +2704,10 @@ async function pageAllFindings() {
     f.tags = (f.tags || []).filter((t) => afTagOpts.includes(t));
     renderIntoS(_s, `
       <div class="filter-bar">
+        ${fItem('口径', `<select id="af_confirmed" style="width:auto">${[['yes', '确认问题'], ['candidate', '候选'], ['', '全部']].map(([v, t]) => `<option value="${v}" ${(f.confirmed || '') === v ? 'selected' : ''}>${t}</option>`).join('')}</select>`)}
         ${fItem('库', `<input type="hidden" id="af_lib">${pickHTML('afLib', typeLibs(libs, lt, f.lib_type).map((l) => ({ id: l.id, name: l.name })), f.library_id, '全部', (id) => { document.getElementById('af_lib').value = id; })}`)}
         ${fItem('库类型', `<select id="af_type" style="width:auto">${libTypeOpts(f.lib_type || '')}</select>`)}
         ${fItem('标签', msHTML('af_tags', afTagOpts, f.tags || []))}
-        ${fItem('问题族', `<select id="af_fam" style="width:auto"><option value="">全部</option>${[['none', '未挂族'], ['any', '已挂族'], ['cross', '跨版本共性族']].map(([v, t]) => `<option value="${v}" ${v === (f.family || '') ? 'selected' : ''}>${t}</option>`).join('')}</select>`)}
         ${fItem('综合状态', msHTML('af_derived', meta.derived_statuses || [], f.derived))}
         ${fItem('等级', msHTML('af_sev', meta.severities || [], f.severity))}
         ${fItem('判定', msHTML('af_verdict', meta.verdicts || [], f.verdict))}
@@ -2565,6 +2720,7 @@ async function pageAllFindings() {
           <button class="btn btn-pri btn-sm" id="afApply">筛选</button>
           <button class="btn btn-sm" id="afClear">清空</button>
           <button class="btn btn-sm" id="afExport" title="导出当前筛选下全部问题（不分页）">⬇ 导出 Excel</button>
+          <span class="mono" style="font-size:12px;color:var(--sub);align-self:center">口径默认只显示确认问题，候选/全部走「口径」下拉</span>
         </div>
       </div>
       <div class="card"><div class="card-b" style="padding:0" id="afTableBox">
@@ -2577,10 +2733,10 @@ async function pageAllFindings() {
     bindSort(tbox, f, pageAllFindings);
     bindPager(tbox, f, d.total, pageAllFindings);
     const apply = () => {
+      f.confirmed = document.getElementById('af_confirmed').value;
       f.library_id = document.getElementById('af_lib').value;
       f.lib_type = document.getElementById('af_type').value;
       f.tags = msValue(null, 'af_tags');
-      f.family = document.getElementById('af_fam').value;
       f.derived = msValue(null, 'af_derived'); f.severity = msValue(null, 'af_sev'); f.verdict = msValue(null, 'af_verdict');
       f.owner = document.getElementById('af_owner').value.trim();
       f.confirmed_by = document.getElementById('af_cby').value.trim();
@@ -2590,168 +2746,12 @@ async function pageAllFindings() {
     };
     document.getElementById('afApply').onclick = apply;
     document.getElementById('afClear').onclick = () => {
-      PG.afFilter = { library_id: '', lib_type: '', tags: [], family: '', derived: [], severity: [], verdict: [], owner: '', q: '', confirmed_by: '', from: '', to: '', page: 1, page_size: f.page_size, sort: 'updated_at', desc: true };
+      PG.afFilter = { library_id: '', lib_type: '', tags: [], derived: [], severity: [], verdict: [], owner: '', q: '', confirmed_by: '', confirmed: 'yes', from: '', to: '', page: 1, page_size: f.page_size, sort: 'updated_at', desc: true };
       pageAllFindings();
     };
     document.getElementById('afExport').onclick = () => { location.href = '/api/export/whitebox.xlsx?' + afQS(f); };
     bindEnter(['af_owner', 'af_cby', 'af_q'], apply);
   } catch (err) { pageError(err); }
-}
-
-// ==================== 7.5 问题族 #/families ====================
-// 族视图：跨版本共性优先（后端已按 is_cross_version DESC 排序），成员可跳问题详情。
-// FAM_MEMBER_COLUMNS 问题族成员列定义（卡片内成员表）
-const FAM_MEMBER_COLUMNS = [
-  { key: 'finding_key', label: '编号', cls: 'mono', thStyle: 'width:150px;white-space:nowrap', render: (m) => `<span class="link mono" onclick="go('#/issue/${m.id}')">${esc(m.finding_key)}</span>` },
-  { key: 'title', label: '标题', cls: 'desc-cell', title: (m) => m.title, render: (m) => `<div class="clamp2">${esc(m.title)}</div>` },
-  { key: 'batch_label', label: '批次', cls: 'mono', thStyle: 'width:150px', render: (m) => esc(m.batch_label) },
-  { key: 'derived_status', label: '综合状态', thStyle: 'width:110px', render: (m) => statusTag(m.derived_status) },
-  { key: '_act', label: '', always: true, render: (m) => canDev() ? `<button class="btn btn-sm" onclick="event.stopPropagation();detachMember('${m._fid}','${m.id}','${jsStr(m.finding_key)}')">摘出</button>` : '' },
-];
-LISTCOLS.families = { label: '问题族 · 成员', columns: FAM_MEMBER_COLUMNS.filter((c) => c.key !== '_act'), tableCls: 'fixed-tbl' };
-async function pageFamilies() {
-  const _s = PG._seq;
-  setNav('families'); setCrumb('问题族');
-  renderIntoS(_s, '<div class="empty">加载中…</div>');
-  try {
-    PG.famLib = PG.famLib ?? '';
-    PG.famType = PG.famType ?? '';
-    PG.famCross = PG.famCross ?? '';
-    // 默认全部库：服务端一次聚合（族带 library_name/library_type），库内共性优先；libs 与 fams 并发
-    const famP = PG.famLib ? api(`/api/libraries/${PG.famLib}/families`) : api('/api/families');
-    const [libs, fams0] = await Promise.all([api('/api/libraries'), famP]);
-    let fams = fams0;
-    if (!PG.famLib && PG.famType) fams = fams.filter((f) => f.library_type === PG.famType);
-    const lt = libTypeMap(libs);
-    // 「库」选择器随库类型收敛；已选库不在类型内时清掉并重取（famLib 决定数据源）
-    if (PG.famLib && PG.famType && lt[PG.famLib] !== PG.famType) { PG.famLib = ''; pageFamilies(); return; }
-    if (PG.famCross === 'cross') fams = fams.filter((f) => f.is_cross_version);
-    if (PG.famCross === 'single') fams = fams.filter((f) => !f.is_cross_version);
-    if (PG.famQ) {
-      const q = PG.famQ.trim().toLowerCase();
-      fams = fams.filter((f) =>
-        (f.title + (f.library_name || '') + (f.note || '') + (f.finding_keys || []).join(' ')).toLowerCase().includes(q));
-    }
-    const cards = fams.map((f) => `
-      <div class="card">
-        <div class="card-h"><b>${esc(f.title)}</b>
-          ${f.library_name ? `<span class="mono" style="font-weight:400">${esc(f.library_name)}</span>` : ''}
-          ${f.is_cross_version ? tag('t-purple', '跨版本共性 ' + (f.cross_versions || []).join('/')) : tag('t-gray', '单版本')}
-          <span class="mono">${f.finding_count} 条</span>
-          ${f.note ? `<span class="mono" style="font-weight:400">${esc(f.note)}</span>` : ''}
-          <div class="spacer"></div>
-          ${canDev() ? `<button class="btn btn-sm" onclick="openAddMember('${f.id}','${f.library_id}')">添加成员</button>
-          <button class="btn btn-sm" onclick="editFamily('${f.id}','${jsStr(f.title)}','${jsStr(f.note || '')}')">改名</button>
-          <button class="btn btn-sm" onclick="delFamily('${f.id}','${jsStr(f.title)}')">删族</button>` : ''}
-        </div>
-        ${(f.linked_groups || []).length ? `<div style="padding:8px 14px;border-bottom:1px solid var(--line);font-size:12px;color:var(--sub)">修复组：
-          ${f.linked_groups.map((g2) => `<div style="margin:3px 0 0 1em"><span class="link" onclick="go('#/fixgroup/${g2.id}')">${esc(g2.title)}</span> ${g2.source === 'pr' ? tag('t-purple', 'PR') : ''} ${statusTag(g2.status)}</div>`).join('')}</div>` : ''}
-        <div class="card-b" style="padding:0">
-        ${tableHTML('families', FAM_MEMBER_COLUMNS, (f.members || []).map((m) => ({ ...m, _fid: f.id })), null)}
-        </div>
-      </div>`).join('');
-    renderIntoS(_s, `
-      <div class="hint blue">同一问题跨批次/跨版本再现归为一族，族内确认状态独立、共性上下文共享。<b>跨版本共性族优先修复</b>（按覆盖版本数排序）。成员确认在各批次内独立进行。</div>
-      <div class="filter-bar">
-        ${fItem('库', pickHTML('famLib', typeLibs(libs, lt, PG.famType).map((l) => ({ id: l.id, name: l.name })), PG.famLib, '全部', (id) => { PG.famLib = id; pageFamilies(); }))}
-        ${fItem('库类型', `<select style="width:auto" onchange="PG.famType=this.value;pageFamilies()">${libTypeOpts(PG.famType)}</select>`)}
-        ${fItem('版本共性', `<select style="width:auto" onchange="PG.famCross=this.value;pageFamilies()">
-          <option value="">全部</option>
-          <option value="cross" ${PG.famCross === 'cross' ? 'selected' : ''}>仅跨版本共性</option>
-          <option value="single" ${PG.famCross === 'single' ? 'selected' : ''}>仅单版本</option></select>`)}
-        ${fItem('关键字', `<input type="text" placeholder="族标题/编号" style="width:170px" value="${esc(PG.famQ || '')}"
-          onkeydown="if(event.key==='Enter'){PG.famQ=this.value;pageFamilies()}">`)}
-        <div class="f-actions">
-          <button class="btn btn-sm" onclick="PG.famLib='';PG.famType='';PG.famCross='';PG.famQ='';pageFamilies()">清空</button>
-          <span class="mono" style="align-self:center">${fams.length} 个族</span>
-          ${canDev() && PG.famLib ? '<button class="btn btn-sm btn-pri" id="aiMergeBtn" onclick="aiMergeFamilies()">AI 归族（本库）</button>' : ''}
-        </div>
-      </div>
-      ${cards || `<div class="card"><div class="empty">${PG.famLib ? '该库暂无问题族' : '暂无问题族'}</div></div>`}`);
-  } catch (err) { pageError(err); }
-}
-function editFamily(id, title, note) {
-  openModal(`
-    <div class="modal-h"><b>修改问题族</b><div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
-    <div class="modal-b">
-      <div class="f-row"><label>族标题</label><input type="text" id="ef_title" value="${title}"></div>
-      <div class="f-row"><label>备注</label><input type="text" id="ef_note" value="${note}"></div>
-    </div>
-    <div class="modal-f"><button class="btn" onclick="closeModal()">取消</button>
-      <button class="btn btn-pri" onclick="submitEditFamily('${id}')">保存</button></div>`);
-}
-async function submitEditFamily(id) {
-  try {
-    await apiPut(`/api/families/${id}`, {
-      title: document.getElementById('ef_title').value.trim(),
-      note: document.getElementById('ef_note').value.trim(),
-    });
-    closeModal(); pageFamilies();
-  } catch (err) { alert(err.message); }
-}
-// 摘出成员（族内移除，不删问题）
-async function detachMember(famId, findingId, key) {
-  if (!confirm(`把 ${key} 摘出该族？（问题本身保留，仅解除族归属）`)) return;
-  try {
-    await apiDel(`/api/families/${famId}/findings/${findingId}`);
-    pageFamilies();
-  } catch (err) { alert(err.message); }
-}
-// 添加成员：本库未挂族问题列表（可搜索）
-async function openAddMember(famId, libraryId) {
-  try {
-    const libId = libraryId || PG.famLib;
-    const fams = await api(`/api/libraries/${libId}/families`);
-    const assigned = new Set(fams.flatMap((f) => (f.members || []).map((m) => m.id)));
-    // 库内全部批次的问题（经 link-candidates 的白盒清单即是未闭环全集）
-    const cand = await api(`/api/libraries/${libId}/link-candidates`);
-    const list = (cand.whitebox_finding || []).filter((c) => !assigned.has(c.id));
-    PG.addMemberFam = famId;
-    openModal(`
-      <div class="modal-h"><b>添加成员到族</b><div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
-      <div class="modal-b">
-        <div class="f-row"><input type="text" id="am_q" placeholder="搜索编号/标题" oninput="renderAddMember(this.value)"></div>
-        <div id="am_list"></div>
-      </div>`);
-    PG.amList = list;
-    renderAddMember('');
-  } catch (err) { alert(err.message); }
-}
-function renderAddMember(q) {
-  const list = (PG.amList || []).filter((c) => !q || (c.key + c.title).toLowerCase().includes(q.toLowerCase()));
-  document.getElementById('am_list').innerHTML = list.length
-    ? list.slice(0, 50).map((c) => `<label class="ms-item" style="display:flex">
-        <span class="k">${esc(c.key)}</span><span class="t" style="flex:1">${esc(c.title)}</span>
-        <button class="btn btn-sm" onclick="attachMember('${c.id}',this)">挂入</button></label>`).join('')
-    : '<div class="empty">本库没有可挂入的未挂族问题</div>';
-}
-async function attachMember(findingId, btn) {
-  try {
-    btn.disabled = true;
-    await apiPut(`/api/families/${PG.addMemberFam}/findings`, { finding_id: findingId });
-    closeModal(); pageFamilies();
-  } catch (err) { btn.disabled = false; alert(err.message); }
-}
-// AI 归族（当前筛选库）：AI 分析未挂族问题并自动挂/建族
-async function aiMergeFamilies() {
-  const btn = document.getElementById('aiMergeBtn');
-  const setBtn = (t, d) => { if (btn) { btn.textContent = t; btn.disabled = !!d; } };
-  try {
-    setBtn('AI 归族中（约 1-2 分钟）…', true);
-    const r = await apiPost(`/api/libraries/${PG.famLib}/families/ai-merge`);
-    alert(`AI 归族完成：挂入 ${r.attached} 条，新建 ${r.created} 个族${(r.skipped || []).length ? '；跳过 ' + r.skipped.length + ' 条' : ''}`);
-    pageFamilies();
-  } catch (err) {
-    setBtn('AI 归族（本库）', false);
-    alert(err.message);
-  }
-}
-async function delFamily(id, title) {
-  if (!confirm(`删除问题族「${title}」？族内问题会自动摘除（问题本身不删）。`)) return;
-  try {
-    await apiDel(`/api/families/${id}`);
-    pageFamilies();
-  } catch (err) { alert(err.message); }
 }
 
 // ==================== 8. 验证测试集 #/testsuites ====================
@@ -2777,8 +2777,12 @@ const TS_COLUMNS = [
       return `${rel.map((k) => `<span class="link" onclick="jumpRelated('${jsStr(k)}')">${esc(k)}</span>`).join(' · ') || '—'}
         ${unmatched.length ? `<div>${tag('t-warn', '未匹配: ' + unmatched.join(' · '))}</div>` : ''}`;
     } },
-  { key: 'dev', label: '开发自验', render: (c) => ccSuiteCell(c, 'dev') + confirmSub(c.dev_by, c.dev_at) },
-  { key: 'test', label: '测试验证', render: (c) => ccSuiteCell(c, 'test') + confirmSub(c.test_by, c.test_at) },
+  { key: 'dev', label: '开发自验', render: (c) => ccSuiteCell(c, 'dev') },
+  { key: 'dev_by', label: '自验操作人', render: (c) => confirmerText(c.dev_by) },
+  { key: 'dev_at', label: '自验时间', render: (c) => timeCell(c.dev_at) },
+  { key: 'test', label: '测试验证', render: (c) => ccSuiteCell(c, 'test') },
+  { key: 'test_by', label: '验证操作人', render: (c) => confirmerText(c.test_by) },
+  { key: 'test_at', label: '验证时间', render: (c) => timeCell(c.test_at) },
   { key: 'note', label: '备注', cls: 'mono', render: (c) => esc(c.test_note || c.dev_note || '—') },
 ];
 LISTCOLS.tsuites = { label: '验证测试集', columns: TS_COLUMNS };
@@ -2973,7 +2977,7 @@ async function submitAddPR() {
       library_id: v('pr_lib'), fix_group_id: v('pr_group'),
     });
     closeModal();
-    pagePRs();
+    reloadKeepScroll(() => pagePRs());
   } catch (err) { alert(err.message); }
 }
 // 更新 PR：状态（dev/admin）+ 原库测试结果与说明（三角色）+ 关联修复组（dev/admin，可补挂/改挂）
@@ -3006,7 +3010,7 @@ async function delPR(id) {
   if (!confirm('删除这条 PR 记录？（仅删平台记录，不影响 GitCode 上的 PR）')) return;
   try {
     await apiDel(`/api/upstream-prs/${id}`);
-    pagePRs();
+    reloadKeepScroll(() => pagePRs());
   } catch (err) { alert(err.message); }
 }
 async function submitPRUpdate(id) {
@@ -3021,7 +3025,7 @@ async function submitPRUpdate(id) {
   try {
     await apiPut(`/api/upstream-prs/${id}`, body);
     closeModal();
-    pagePRs();
+    reloadKeepScroll(() => pagePRs());
   } catch (err) { alert(err.message); }
 }
 
@@ -3044,7 +3048,7 @@ async function loadMemberStats() {
         <td>${m.suite_dev || '—'}</td><td>${m.suite_test || '—'}</td>
         <td>${m.groups_confirmed || '—'}</td><td>${m.prs_submitted || '—'}</td><td>${m.prs_authored || '—'}</td></tr>`).join('');
     el.innerHTML = `<table>
-      <tr><th>成员</th><th>白盒问题(开)</th><th>白盒问题(测)</th><th>白盒用例(开)</th><th>白盒用例(测)</th><th>黑盒用例(开)</th><th>黑盒用例(测)</th><th>灰盒用例(开)</th><th>灰盒用例(测)</th><th>自验测试集</th><th>验证测试集</th><th>确认修复组</th><th>录入 PR</th><th>PR 作者</th></tr>
+      <tr><th>成员</th><th>白盒问题(开)</th><th>白盒问题(测·历史)</th><th>白盒用例(开)</th><th>白盒用例(测)</th><th>黑盒用例(开)</th><th>黑盒用例(测)</th><th>灰盒用例(开)</th><th>灰盒用例(测)</th><th>自验测试集</th><th>验证测试集</th><th>确认修复组</th><th>录入 PR</th><th>PR 作者</th></tr>
       ${rows || emptyRow(14)}
     </table>`;
   } catch {}
@@ -3070,7 +3074,7 @@ async function pageStats() {
       <td>${esc(m.library)}</td><td class="mono">${esc(m.batch_label)}</td>
       <td>${m.found}</td><td>${m.valid}</td><td>${m.fix_done}</td><td>${m.verified}</td>
       <td>${m.pr_submitted} / ${m.merged}</td><td>${m.upstream_passed}</td>
-      <td class="mono">${m.case_dev_pass}/${m.case_total} · ${m.case_test_pass}/${m.case_total}</td>
+      <td class="mono">${m.case_test_pass}/${m.case_total} · ${m.case_dev_pass}/${m.case_total}</td>
     </tr>`).join('');
     renderIntoS(_s, `
       <div class="hint blue" style="display:flex;align-items:center">过程漏斗：扫描 → 确认 → 修复 → 验证 → 合入，白盒问题 / 白盒用例 / 黑盒用例 / 灰盒用例 四线分列，纵览各阶段流转与流失。
@@ -3080,9 +3084,7 @@ async function pageStats() {
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;align-items:start">
         <div class="card"><div class="card-h"><b>白盒问题漏斗</b><span class="mono">全部库合计</span></div><div class="card-b">
           ${funRow('扫描发现', w.total, w.total)}
-          ${funRow('开发确认有效', w.dev_valid, w.total)}
-          ${funRow('测试确认有效', w.test_valid, w.total)}
-          ${funRow('任一方有效', w.any_valid, w.total)}
+          ${funRow('确认有效', w.dev_valid, w.total)}
           ${funRow('挂修复组', w.linked, w.total)}
           ${funRow('修复完成', w.fix_done, w.total)}
           ${funRow('验证通过', w.verified, w.total, green)}
@@ -3118,7 +3120,7 @@ async function pageStats() {
       <div class="card" style="grid-column:1/3"><div class="card-h"><b>成员产出</b><span class="mono">双角色确认/执行/验证/录入归因</span></div><div class="card-b" style="padding:0" id="memberStats"><div class="empty">加载中…</div></div></div>
       <div class="card"><div class="card-h"><b>按库过程矩阵</b><span class="mono">发现 → 确认 → 修复 → 验证 → 合入 → 原库通过</span></div><div class="card-b" style="padding:0">
       <table>
-        <tr><th>库</th><th>批次</th><th>发现</th><th>任一方有效</th><th>修复完成</th><th>验证通过</th><th>PR/合入</th><th>原库通过</th><th>用例通过(开/测)</th></tr>
+        <tr><th>库</th><th>批次</th><th>发现</th><th>确认有效</th><th>修复完成</th><th>验证通过</th><th>PR/合入</th><th>原库通过</th><th>用例通过(测/开)</th></tr>
         ${matrixRows || emptyRow(9)}
       </table>
       </div></div>`);
@@ -3330,7 +3332,7 @@ async function submitEditLib(id) {
   } catch (err) { alert(err.message); }
 }
 async function delLib(id, name) {
-  if (!confirm(`删除库「${name}」？将级联软删其全部批次、四类条目、测试集、修复组、问题族与 PR（mirror 目录同步删除）。此操作不可恢复！`)) return;
+  if (!confirm(`删除库「${name}」？将级联软删其全部批次、四类条目、测试集、修复组与 PR（mirror 目录同步删除）。此操作不可恢复！`)) return;
   try {
     await apiDel(`/api/libraries/${id}`);
     pageAdmin();

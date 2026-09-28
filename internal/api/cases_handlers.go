@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"scanfix/internal/auth"
+	"scanfix/internal/store"
 )
 
 // listCases 批次内用例列表：GET /api/batches/{id}/cases?tab=demo|blackbox|graybox
@@ -91,13 +92,14 @@ func (s *Server) caseConfirm(role string) http.HandlerFunc {
 			ImpactAnalysis   string `json:"impact_analysis"`
 			PriorityAnalysis string `json:"priority_analysis"`
 			FixPlan          string `json:"fix_plan"`
+			ConfirmType      string `json:"confirm_type"` // dev：确认类型 库问题/用例问题/非问题（M11，撤销时清空）
 		}
 		if err := decode(r, &in); err != nil {
 			writeErr(w, 400, "请求体格式错误")
 			return
 		}
 		ok, err := s.st.CaseConfirm(r.Context(), r.PathValue("type"), r.PathValue("id"), role, in.Result, in.Note, in.Ptype, in.Severity, in.RootCause, in.RefLinks,
-			in.PtypeAnalysis, in.ImpactAnalysis, in.PriorityAnalysis, in.FixPlan, id.Username)
+			in.PtypeAnalysis, in.ImpactAnalysis, in.PriorityAnalysis, in.FixPlan, in.ConfirmType, id.Username)
 		if err != nil {
 			writeErr(w, 400, err.Error())
 			return
@@ -112,17 +114,18 @@ func (s *Server) caseConfirm(role string) http.HandlerFunc {
 }
 
 // caseToIssue 用例转问题/关联问题：POST /api/cases/{type}/{id}/to-issue（三角色均可）。
-// body 带 finding_id=关联既有问题；不带=转出 case_found 新问题。
+// body 带 finding_id=关联既有问题（写 role=related link）；不带=转出 case_found 新问题（P-NNN 编号 + role=source link）。
+// M9：转出路径可带问题字段当场编辑（title/description/verdict/类型/等级/根因/资料/4 分析字段/confirm_type）。
+// 权限口径：verdict 与 dev_* 问题字段仅 CanConfirmAsDev 生效——非 dev 操作判定强制「待确认」、dev 字段不预填
+//（与确认接口的 CanConfirmAsDev/CanConfirmAsTest 分权风格一致，详见 store.CaseToIssue 注释）。
 func (s *Server) caseToIssue(w http.ResponseWriter, r *http.Request) {
 	id := auth.FromContext(r.Context())
-	var in struct {
-		FindingID string `json:"finding_id"`
-	}
+	var in store.CaseToIssueInput
 	if err := decode(r, &in); err != nil {
 		writeErr(w, 400, "请求体格式错误")
 		return
 	}
-	fid, err := s.st.CaseToIssue(r.Context(), r.PathValue("type"), r.PathValue("id"), in.FindingID, id.Username)
+	fid, err := s.st.CaseToIssue(r.Context(), r.PathValue("type"), r.PathValue("id"), in, id.CanConfirmAsDev(), id.Username)
 	if err == sql.ErrNoRows {
 		writeErr(w, 404, "用例不存在")
 		return
@@ -133,4 +136,34 @@ func (s *Server) caseToIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	s.st.Audit(r.Context(), id.Username, "to_issue", "case_"+r.PathValue("type"), r.PathValue("id"), in)
 	writeJSON(w, 200, map[string]string{"finding_id": fid})
+}
+
+// unlinkCaseIssue 解除用例与问题的关联：DELETE /api/cases/{type}/{id}/links/{findingId}（三角色均可）。
+// 响应 {remaining, case_found}：remaining=该问题剩余关联数；为零且 case_found 时前端提示可删除该问题。
+func (s *Server) unlinkCaseIssue(w http.ResponseWriter, r *http.Request) {
+	id := auth.FromContext(r.Context())
+	remaining, caseFound, err := s.st.UnlinkCaseIssue(r.Context(), r.PathValue("type"), r.PathValue("id"), r.PathValue("findingId"))
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	s.st.Audit(r.Context(), id.Username, "unlink_issue", "case_"+r.PathValue("type"), r.PathValue("id"),
+		map[string]string{"finding_id": r.PathValue("findingId")})
+	writeJSON(w, 200, map[string]any{"remaining": remaining, "case_found": caseFound})
+}
+
+// deleteFinding 删除转出问题：DELETE /api/findings/{id}（三角色均可；仅 case_found 可删，须已解除全部用例关联）。
+func (s *Server) deleteFinding(w http.ResponseWriter, r *http.Request) {
+	id := auth.FromContext(r.Context())
+	ok, err := s.st.DeleteCaseFoundIssue(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if !ok {
+		writeErr(w, 404, "问题不存在")
+		return
+	}
+	s.st.Audit(r.Context(), id.Username, "delete_finding", "whitebox_finding", r.PathValue("id"), nil)
+	writeJSON(w, 200, map[string]string{"status": "ok"})
 }

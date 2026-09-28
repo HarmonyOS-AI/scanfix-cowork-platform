@@ -10,12 +10,13 @@ import (
 
 // 综合状态派生（事件表优先序：回退 > 原库通过 > 已合入 > PR提交 > 验证通过 > 修复完成 > 修复中）。
 //
-// 输入：双列判定 + 关联修复组状态集 + 验证集统计 + 最新关联 PR。
-func deriveFindingStatus(devVerdict, testVerdict string, groupStatuses []string,
+// 终版单一口径（2026-09-24 拍板）：有效 = dev_verdict=='是问题'，非问题关闭 = dev=='非问题'。
+// 白盒问题仅开发单侧确认；用例转出问题经转出表单写 dev 判定（开发转出默认「是问题」直接流入）。
+// 输入：开发判定 + 关联修复组状态集 + 验证集统计 + 最新关联 PR。
+func deriveFindingStatus(devVerdict string, groupStatuses []string,
 	verifyTotal, verifyPass int, latestPRStatus, latestUpstream string) string {
-	effective := devVerdict == "是问题" || testVerdict == "是问题"
-	if !effective {
-		if devVerdict == "非问题" && testVerdict == "非问题" {
+	if devVerdict != "是问题" {
+		if devVerdict == "非问题" {
 			return "非问题关闭"
 		}
 		return "待确认"
@@ -260,8 +261,6 @@ func (s *Store) loadChainsBatch(ctx context.Context, findingIDs []string) (map[s
 type IssueDetail struct {
 	Finding
 	Raw         string `json:"raw"`
-	FamilyID    string `json:"family_id"`
-	FamilyTitle string `json:"family_title"`
 	NeedsReview bool   `json:"needs_review"`
 	// 修复与验证链
 	FixGroups  []FixGroup      `json:"fix_groups"`
@@ -270,10 +269,12 @@ type IssueDetail struct {
 	SuiteCases []TestSuiteCase `json:"suite_cases"` // related 含本问题 key 的验证用例
 	PRs        []UpstreamPR    `json:"prs"`
 	Timeline   []TimelineEvent `json:"timeline"`
-	// case_found 转出问题的来源用例（反查三张用例表的 derived_finding_id）
+	// case_found 转出问题的来源用例（反查 case_issue_links role=source）
 	SourceCaseType string `json:"source_case_type"` // demo/blackbox/graybox
 	SourceCaseID   string `json:"source_case_id"`
 	SourceCaseKey  string `json:"source_case_key"`
+	SourceCaseBy   string `json:"source_case_by"` // 转出操作人（link created_by）
+	SourceCaseAt   int64  `json:"source_case_at"`
 	// 开发确认补充字段（对齐姊妹工程问题表单）
 	DevRootCause string `json:"dev_root_cause"`
 	DevRefLinks  string `json:"dev_ref_links"`
@@ -296,19 +297,17 @@ type TimelineEvent struct {
 // GetIssue 问题详情（不存在返回 nil, nil）。
 func (s *Store) GetIssue(ctx context.Context, id string) (*IssueDetail, error) {
 	var d IssueDetail
-	var famID, famTitle string
 	err := s.DB.QueryRowContext(ctx, `
 		SELECT f.id,f.batch_id,f.finding_key,f.title,COALESCE(f.problem_type,''),COALESCE(f.checklist_category,''),
 		       COALESCE(f.file,''),COALESCE(f.line,0),COALESCE(f.symbol,''),
 		       COALESCE(f.dev_verdict,'待确认'),COALESCE(f.dev_problem_type,''),COALESCE(f.dev_severity,''),
 		       COALESCE(f.dev_note,''),COALESCE(f.dev_confirmed_by,''),COALESCE(f.dev_confirmed_at,0),
 		       COALESCE(f.test_verdict,'待确认'),COALESCE(f.test_note,''),COALESCE(f.test_confirmed_by,''),COALESCE(f.test_confirmed_at,0),
-		       COALESCE(f.raw,''),COALESCE(f.family_id,''),COALESCE(fam.title,''),COALESCE(f.needs_review,0),
+		       COALESCE(f.raw,''),COALESCE(f.needs_review,0),
 		       COALESCE(f.description,''),COALESCE(f.dev_root_cause,''),COALESCE(f.dev_ref_links,''),
 		       COALESCE(f.dev_ptype_analysis,''),COALESCE(f.dev_impact_analysis,''),COALESCE(f.dev_priority_analysis,''),COALESCE(f.dev_fix_plan,''),
 		       COALESCE(l.name,''),COALESCE(l.project_type,''),COALESCE(b.branch_name,''),COALESCE(b.framework_version,'')
 		FROM whitebox_findings f
-		LEFT JOIN issue_families fam ON fam.id=f.family_id
 		JOIN scan_batches b ON b.id=f.batch_id
 		JOIN libraries l ON l.id=b.library_id
 		WHERE f.id=? AND f.deleted_at IS NULL`, id).
@@ -316,7 +315,7 @@ func (s *Store) GetIssue(ctx context.Context, id string) (*IssueDetail, error) {
 			&d.File, &d.Line, &d.Symbol,
 			&d.DevVerdict, &d.DevProblemType, &d.DevSeverity, &d.DevNote, &d.DevConfirmedBy, &d.DevConfirmedAt,
 			&d.TestVerdict, &d.TestNote, &d.TestConfirmedBy, &d.TestConfirmedAt,
-			&d.Raw, &famID, &famTitle, &d.NeedsReview, &d.Description, &d.DevRootCause, &d.DevRefLinks,
+			&d.Raw, &d.NeedsReview, &d.Description, &d.DevRootCause, &d.DevRefLinks,
 			&d.DevPtypeAnalysis, &d.DevImpactAnalysis, &d.DevPriorityAnalysis, &d.DevFixPlan,
 			&d.Finding.LibraryName, &d.ProjectType, &d.Finding.BranchName, &d.Finding.FrameworkVersion)
 	if err == sql.ErrNoRows {
@@ -325,23 +324,28 @@ func (s *Store) GetIssue(ctx context.Context, id string) (*IssueDetail, error) {
 	if err != nil {
 		return nil, err
 	}
-	d.FamilyID, d.FamilyTitle = famID, famTitle
 
-	// case_found 问题反查来源用例（转出时用例表 derived_finding_id 指向本问题）
+	// case_found 问题反查来源用例（case_issue_links role=source，替代原三表 derived_finding_id 扫描）
 	if d.ProblemType == "case_found" {
-		for _, tc := range []struct{ typ, tbl string }{
-			{"demo", "whitebox_demos"}, {"blackbox", "blackbox_cases"}, {"graybox", "graybox_cases"},
-		} {
-			var cid, ckey string
-			err := s.DB.QueryRowContext(ctx,
-				`SELECT id,case_key FROM `+tc.tbl+` WHERE derived_finding_id=? AND deleted_at IS NULL`, d.ID).Scan(&cid, &ckey)
-			if err == nil {
-				d.SourceCaseType, d.SourceCaseID, d.SourceCaseKey = tc.typ, cid, ckey
-				break
+		var typ, cid, lby string
+		var lat int64
+		err := s.DB.QueryRowContext(ctx,
+			`SELECT case_type, case_id, COALESCE(created_by,''), created_at
+			FROM case_issue_links WHERE finding_id=? AND role='source' LIMIT 1`, d.ID).Scan(&typ, &cid, &lby, &lat)
+		if err == nil {
+			tbl, terr := caseTable(typ)
+			if terr != nil {
+				return nil, terr
 			}
-			if err != sql.ErrNoRows {
+			var ckey string
+			if err := s.DB.QueryRowContext(ctx,
+				`SELECT case_key FROM `+tbl+` WHERE id=? AND deleted_at IS NULL`, cid).Scan(&ckey); err != nil && err != sql.ErrNoRows {
 				return nil, err
 			}
+			d.SourceCaseType, d.SourceCaseID, d.SourceCaseKey = typ, cid, ckey
+			d.SourceCaseBy, d.SourceCaseAt = lby, lat
+		} else if err != sql.ErrNoRows {
+			return nil, err
 		}
 	}
 
@@ -349,7 +353,7 @@ func (s *Store) GetIssue(ctx context.Context, id string) (*IssueDetail, error) {
 	if err != nil {
 		return nil, err
 	}
-	d.DerivedStatus = deriveFindingStatus(d.DevVerdict, d.TestVerdict,
+	d.DerivedStatus = deriveFindingStatus(d.DevVerdict,
 		chain.GroupStatuses, chain.VerifyTotal, chain.VerifyPass, chain.LatestPRStatus, chain.LatestUpstreamRes)
 
 	// 关联修复组（组级 + commit 级）
@@ -384,14 +388,16 @@ func (s *Store) GetIssue(ctx context.Context, id string) (*IssueDetail, error) {
 		}
 	}
 
-	// 验证链：demo（finding_id 或 related）、黑盒/灰盒（related）
-	d.Demos, err = s.queryCases(ctx, "demo", `t.finding_id=? OR t.related_finding_id=? OR t.derived_finding_id=?`, d.ID, d.ID, d.ID)
+	// 验证链：demo（产物 finding_id 或 links）、黑盒/灰盒（links）
+	d.Demos, err = s.queryCases(ctx, "demo",
+		`t.finding_id=? OR t.id IN (SELECT case_id FROM case_issue_links WHERE case_type='demo' AND finding_id=?)`, d.ID, d.ID)
 	if err != nil {
 		return nil, err
 	}
 	d.Cases = []Case{}
 	for _, typ := range []string{"blackbox", "graybox"} {
-		cs, err := s.queryCases(ctx, typ, `t.related_finding_id=? OR t.derived_finding_id=?`, d.ID, d.ID)
+		cs, err := s.queryCases(ctx, typ,
+			`t.id IN (SELECT case_id FROM case_issue_links WHERE case_type='`+typ+`' AND finding_id=?)`, d.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -526,13 +532,13 @@ type FindingFilter struct {
 	BatchID     string   // 导出按批次限定用
 	LibType     string   // 库类型（rn/flutter/sdk）
 	Tags        []string // 库标签（逗号分隔列的 LIKE 任一命中）
-	Family      string   // 问题族归属：none=未挂族 any=已挂族 cross=跨版本共性族
 	Derived     []string // 综合状态（派生值，查询后内存过滤）
 	Severity    []string
-	Verdict     []string // 任一列判定值
+	Verdict     []string // 开发判定值（终版单一口径：只查 dev_verdict）
 	Owner       string   // 负责人（库上 dev_owner/test_owner 任一，模糊）
 	Keyword     string
 	ConfirmedBy string // 确认人（开发/测试任一侧，模糊）
+	Confirmed   string // 确认口径：''=全部 / yes=确认问题（dev=是问题）/ candidate=候选（其余）
 	From        int64  // 更新时间起（Unix 秒，0=不限）
 	To          int64  // 更新时间止（Unix 秒，0=不限）
 	Sort        string // 排序键（findingSorts 白名单，默认 updated_at）
@@ -549,7 +555,6 @@ var findingSorts = map[string]string{
 	"library":     "l.name",
 	"severity":    "f.dev_severity",
 	"dev_verdict": "f.dev_verdict",
-	"test_verdict": "f.test_verdict",
 }
 
 // inClause 多值 IN 子句（空切片不加条件）。
@@ -569,7 +574,7 @@ func inClause(col string, vals []string, args *[]any) string {
 }
 
 // findingCond 全局总表/导出共用的 SQL 级筛选条件（综合状态为派生值，不在此处）。
-// 依赖 FROM 别名：findings f + batches b + libraries l + LEFT JOIN issue_families fam。
+// 依赖 FROM 别名：findings f + batches b + libraries l。
 func findingCond(f FindingFilter) (string, []any) {
 	cond := `f.deleted_at IS NULL AND b.deleted_at IS NULL AND l.deleted_at IS NULL`
 	args := []any{}
@@ -596,15 +601,7 @@ func findingCond(f FindingFilter) (string, []any) {
 		}
 		cond += ` AND (` + sub + `)`
 	}
-	switch f.Family {
-	case "none":
-		cond += ` AND COALESCE(f.family_id,'')=''`
-	case "any":
-		cond += ` AND COALESCE(f.family_id,'')<>''`
-	case "cross":
-		cond += ` AND COALESCE(fam.is_cross_version,0)=1`
-	}
-	if len(f.Verdict) > 0 { // 任一列命中任一勾选值
+	if len(f.Verdict) > 0 { // 终版单一口径：判定筛选只查开发列
 		ph := ""
 		for i := range f.Verdict {
 			if i > 0 {
@@ -612,13 +609,16 @@ func findingCond(f FindingFilter) (string, []any) {
 			}
 			ph += "?"
 		}
-		cond += ` AND (COALESCE(f.dev_verdict,'待确认') IN (` + ph + `) OR COALESCE(f.test_verdict,'待确认') IN (` + ph + `))`
+		cond += ` AND COALESCE(f.dev_verdict,'待确认') IN (` + ph + `)`
 		for _, v := range f.Verdict {
 			args = append(args, v)
 		}
-		for _, v := range f.Verdict {
-			args = append(args, v)
-		}
+	}
+	// 确认口径（M3）：yes=确认问题；candidate=候选（待确认/非问题/未判）
+	if f.Confirmed == "yes" {
+		cond += ` AND f.dev_verdict='是问题'`
+	} else if f.Confirmed == "candidate" {
+		cond += ` AND COALESCE(f.dev_verdict,'')<>'是问题'`
 	}
 	cond += inClause("f.dev_severity", f.Severity, &args)
 	if f.Owner != "" {
@@ -675,7 +675,6 @@ func (s *Store) ListAllFindings(ctx context.Context, f FindingFilter) (*PagedFin
 	fromJoins := `FROM whitebox_findings f
 		JOIN scan_batches b ON b.id=f.batch_id
 		JOIN libraries l ON l.id=b.library_id
-		LEFT JOIN issue_families fam ON fam.id=f.family_id
 		WHERE ` + cond
 	scanRows := func(rows *sql.Rows) ([]Finding, error) {
 		out := []Finding{}
@@ -683,7 +682,7 @@ func (s *Store) ListAllFindings(ctx context.Context, f FindingFilter) (*PagedFin
 			var f2 Finding
 			if err := rows.Scan(&f2.ID, &f2.BatchID, &f2.FindingKey, &f2.Title, &f2.ProblemType, &f2.ChecklistCategory,
 				&f2.File, &f2.Line, &f2.Symbol, &f2.Description,
-				&f2.NeedsReview, &f2.FamilyID, &f2.FamilyTitle,
+				&f2.NeedsReview,
 				&f2.DevVerdict, &f2.DevProblemType, &f2.DevSeverity, &f2.DevNote, &f2.DevConfirmedBy, &f2.DevConfirmedAt,
 				&f2.TestVerdict, &f2.TestNote, &f2.TestConfirmedBy, &f2.TestConfirmedAt, &f2.LibraryName, &f2.FrameworkVersion, &f2.BranchName,
 				&f2.DevOwner, &f2.TestOwner, &f2.UpdatedAt); err != nil {
@@ -710,14 +709,14 @@ func (s *Store) ListAllFindings(ctx context.Context, f FindingFilter) (*PagedFin
 			if c == nil {
 				c = &findingChain{}
 			}
-			out[i].DerivedStatus = deriveFindingStatus(out[i].DevVerdict, out[i].TestVerdict,
+			out[i].DerivedStatus = deriveFindingStatus(out[i].DevVerdict,
 				c.GroupStatuses, c.VerifyTotal, c.VerifyPass, c.LatestPRStatus, c.LatestUpstreamRes)
 		}
 		return nil
 	}
 	selectCols := `SELECT f.id,f.batch_id,f.finding_key,f.title,COALESCE(f.problem_type,''),COALESCE(f.checklist_category,''),
 	       COALESCE(f.file,''),COALESCE(f.line,0),COALESCE(f.symbol,''),COALESCE(f.description,''),
-	       COALESCE(f.needs_review,0),COALESCE(f.family_id,''),COALESCE(fam.title,''),
+	       COALESCE(f.needs_review,0),
 	       COALESCE(f.dev_verdict,'待确认'),COALESCE(f.dev_problem_type,''),COALESCE(f.dev_severity,''),
 	       COALESCE(f.dev_note,''),COALESCE(f.dev_confirmed_by,''),COALESCE(f.dev_confirmed_at,0),
 	       COALESCE(f.test_verdict,'待确认'),COALESCE(f.test_note,''),COALESCE(f.test_confirmed_by,''),COALESCE(f.test_confirmed_at,0),

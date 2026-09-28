@@ -42,7 +42,7 @@ VOD-SCAN 是对 Flutter / React Native / 原生 SDK 三方库已鸿蒙化的原�
 |---|---|
 | 数据接入 | 平台主动定时 `git fetch` 私仓扫描分支，解析 `.ohos-scan/` 产物入库；VOD-SCAN 侧零改动 |
 | 「白盒demo」含义 | 白盒线 bug-demo 阶段产物（`BUG-DEMO-{key}` 用例 + HAP） |
-| 批次迭代 | 批次独立入库确认；同一问题跨批次再现时按规则关联到「问题族」，继承共性上下文，确认状态重新走 |
+| 批次迭代 | 批次独立入库确认；~~同一问题跨批次再现时按规则关联到「问题族」，继承共性上下文，~~确认状态重新走（**问题族已删除（2026-09-24 拍板）**，跨版本折叠职责归修复组，见第 11 节） |
 | 技术栈 | 沿用 autofix：Go + SQLite(modernc 纯 Go) + 原生 HTML/JS go:embed + 版本化迁移 |
 | 跨版本 commit 确认 | 自动聚合修复组：同作者 + 时间窗口 + 标题/文件相似 → 一组，组级一次确认，组内各分支 commit 继承，可单独覆盖 |
 | AI 预审 | 服务器起子进程调 pi agent CLI（`pi -p` 非交互，多 provider 降级；一期为 opencode，2026-09 已替换） |
@@ -64,7 +64,7 @@ internal/auth                 三角色会话（cookie + Bearer token，凭证�
 internal/api                  路由/handler/中间件/在线文档（含 export_handlers.go 导出接口）
 internal/gitfetch             私仓 mirror 克隆与 fetch、git show 读文件、commit log 解析（登记扫描分支 + 全分支增量收集）
 internal/parser               产物解析器（whitebox / bugdemo / blackbox / graybox / testsuite，接口化）
-internal/aggregate            修复组聚合（跨批次 commit 相似度聚类）+ 问题族规则自动关联
+internal/aggregate            修复组聚合（跨批次 commit 相似度聚类；~~问题族规则自动关联~~已随删族移除）
 internal/precheck             AI 预审（pi agent 子进程，多后端降级，异步 job）
 internal/prsync               原库 PR 自动拉取（作者白名单 + 滚动窗口，sync.pr_auto_pull 开关）
 internal/backup               定时备份（VACUUM INTO，同 autofix）
@@ -109,7 +109,7 @@ libraries 库
      └─ fix_commits 修复commit（该分支上产物之后的新提交）
           └─ 归属 fix_groups 修复组（跨批次聚合，组级关联四类条目）
 
-issue_families 问题族（跨批次/跨版本关联，共性标记）
+~~issue_families 问题族（跨批次/跨版本关联，共性标记）~~（已删除，2026-09-24 拍板）
 upstream_prs 原库PR（人工录入，关联修复组与四类条目，跟踪评审/合入/原库测试结果）
 ```
 
@@ -119,11 +119,13 @@ upstream_prs 原库PR（人工录入，关联修复组与四类条目，跟踪�
 
 **scan_batches**：`library_id` `branch_name` `framework_version`(0.72) `batch_date`(0824) `base_branch`(基础分支，可选) `head_sha` `last_commit_at` `last_synced_at` `sync_status` `sync_error`。唯一索引 `(library_id, branch_name)`。分支命名现状不统一（`br_rnoh0.72_0824` / `0.72_0823dev_0824` / `br_0.72_0824` 混用），**框架版本与批次日期由 admin 登记时人工标注，不做名称解析**。
 
-**whitebox_findings**：`batch_id` `finding_key`(如 C03-M01-P01-005) `title` `problem_type`(crash/malfunction/**case_found**——第三种为用例转出的问题，见 6.2) `checklist_category` `file` `line` `symbol` `description` `raw`(JSON 快照) `needs_review`(产物更新且已有确认时置 1) + 开发列（`dev_verdict` 是问题/非问题/待确认、`dev_problem_type`、`dev_severity`、`dev_note`、`dev_confirmed_by/at`）+ 测试列（`test_verdict`、`test_note`、`test_confirmed_by/at`）+ `family_id`。唯一 `(batch_id, finding_key)`。
+**whitebox_findings**：`batch_id` `finding_key`(如 C03-M01-P01-005) `title` `problem_type`(crash/malfunction/**case_found**——第三种为用例转出的问题，见 6.2) `checklist_category` `file` `line` `symbol` `description` `raw`(JSON 快照) `needs_review`(产物更新且已有确认时置 1) + 开发列（`dev_verdict` 是问题/非问题/待确认、`dev_problem_type`、`dev_severity`、`dev_note`、`dev_confirmed_by/at`）+ 测试列（`test_verdict`、`test_note`、`test_confirmed_by/at`）~~+ `family_id`~~（列已随删族 DROP）。唯一 `(batch_id, finding_key)`。
 
 **whitebox_demos / blackbox_cases / graybox_cases**：结构同 6.1 表定义，均带 `dev_result/test_result` 双列，另含两个问题引用列：`related_finding_id`（测试执行不通过时**关联既有白盒问题**，展示用）与 `derived_finding_id`（**转出为新问题**——在 whitebox_findings 建一条 `problem_type='case_found'` 的问题，`test_verdict` 预填「是问题」，进入统一状态机与修复流程；转出动作由测试/开发在用例详情发起）。
 
-**issue_families**：`library_id` `title` `is_cross_version`(是否跨版本共性) `cross_versions`(JSON，如 ["0.72","0.77"]) `note`。问题条目挂 `family_id`；`is_cross_version / cross_versions` **由族内问题所在批次的 framework_version 集合自动计算维护**（集合大小 >1 即共性），不手工填写。
+> 修订（2026-09-28，迁移 0023/0025，todo/20260924.md M8/M9/M11）：上述两列已 DROP（存量未投产不搬运），用例↔问题改 **M:N 关联表 `case_issue_links`**（`case_type/case_id/finding_id/role/created_by/created_at`；role=source 转出、role=related 关联既有问题）。**对称 M:N（0025）**：转出/关联只是来源标记、基数一致——允许一转多、source+related 共存，仅防呆「同用例+同问题+同角色不重复」；最小关联原则（一条用例的失败通常只归因一个问题）由前端软提示引导，不做硬限制。转出问题改批次内 **P-NNN** 独立编号（不再 `CASE-{case_key}`，存量 CASE-* key 不回改），判定默认开发操作=「是问题」/测试操作=「待确认」，**不再写 test 三列**；转出弹窗当场可编辑问题字段（标题/描述/判定/类型/等级/根因/资料/4 分析字段/确认类型）。三用例表新增 `dev_confirm_type`（开发确认类型：库问题/用例问题/非问题）。`whitebox_demos.finding_id`（产物直关联）保留。解除关联 `DELETE /api/cases/{type}/{id}/links/{findingId}`（零关联 case_found 当场提示可删除）；删除转出问题 `DELETE /api/findings/{id}`（仅 case_found、须先解除全部用例关联，fix_links 一并清理、行软删）。
+
+~~**issue_families**：`library_id` `title` `is_cross_version`(是否跨版本共性) `cross_versions`(JSON，如 ["0.72","0.77"]) `note`。问题条目挂 `family_id`；`is_cross_version / cross_versions` **由族内问题所在批次的 framework_version 集合自动计算维护**（集合大小 >1 即共性），不手工填写。~~（**表已删除（2026-09-24 拍板，迁移 0022）**，跨版本折叠职责归修复组 fix_links M:N。）
 
 **fix_groups**：`library_id` `title`(代表 commit 标题) `status`(待确认/修复中/修复完成) `dev_confirmed_by/at` `ai_precheck_status`(pending/done/failed) `ai_precheck_result`(JSON) `ai_precheck_at`。**组生命周期**：新建即「待确认」；开发确认后转「修复中/修复完成」；**「修复完成」的组关闭，不再接收新 commit 聚合**（后续 commit 一律开新组）；admin/组确认人可重开（完成→修复中）。
 
@@ -153,7 +155,7 @@ upstream_prs 原库PR（人工录入，关联修复组与四类条目，跟踪�
 | → 原库测试通过 | 已合入 PR 的 `upstream_test_result=通过`（终态） |
 | **回退** → 修复中 | 原库测试不通过（自动）；或 PR 未合入被拒时开发在修复组手动「重开」 |
 
-- **用例综合**：开发列 + 测试列两列并排展示；双方均通过 → 通过；任一不通过 → 不通过；否则待测试。**不合并成单列**。用例（Demo/黑盒/灰盒）**测试执行不通过**时：可「关联既有白盒问题」或「转出新问题」（`problem_type='case_found'`，走上面同一状态机），转出后用例自身状态保持「不通过」，修复验证后由测试改判「通过」闭环——这是黑盒/灰盒用例失败进入修复流程的机制。
+- **用例综合**：开发列 + 测试列两列并排展示；双方均通过 → 通过；任一不通过 → 不通过；否则待测试。**不合并成单列**。用例（Demo/黑盒/灰盒）**测试执行不通过**时：可「关联既有白盒问题」或「转出新问题」（`problem_type='case_found'`，走上面同一状态机），转出后用例自身状态保持「不通过」，修复验证后由测试改判「通过」闭环——这是黑盒/灰盒用例失败进入修复流程的机制。（修订 2026-09-28：关联/转出关系落 `case_issue_links` 表，转出问题编号 P-NNN，判定默认按操作角色，详见 6.1 修订注记。）
 - 派生逻辑集中在 store 层拍平视图（同 autofix `issueRowBase` 模式），供列表 / 导出 / 统计复用。
 - **统计漏斗口径对齐**：漏斗中「确认有效」=任一方是问题（同上）；「测试确认有效」=`test_verdict=是问题` 的子集，两个口径并存展示、不混用。
 
@@ -166,7 +168,7 @@ upstream_prs 原库PR（人工录入，关联修复组与四类条目，跟踪�
 - 凭证：GitCode 用户名 + Access Token（https），配 `config.json`，chmod 600。
 - 周期：默认 30 分钟（可配），admin 可手动触发；单库串行、多库并行（并发上限可配）。
 - **凭证卫生**：GitCode token 只进 mirror 的 remote URL，日志输出一律 redact（`https://user:***@...`）；删库（admin purge）时同步删除 `data/repos/<library>.git` 物理目录。备份只备 DB——mirror 可由私仓重建，不备份。
-- **软删级联范围**：删库 → 级联软删其 scan_batches、四类条目、test_suites/test_suite_cases、fix_commits（经批次）、fix_groups、issue_families、upstream_prs；删批次 → 级联软删该批次的四类条目、test_suites/cases、fix_commits。fix_links 无软删列（物理行，随 owner/target 软删后不再展示）。级联在单事务内执行。
+- **软删级联范围**：删库 → 级联软删其 scan_batches、四类条目、test_suites/test_suite_cases、fix_commits（经批次）、fix_groups、~~issue_families~~（已删表）、upstream_prs；删批次 → 级联软删该批次的四类条目、test_suites/cases、fix_commits。fix_links 无软删列（物理行，随 owner/target 软删后不再展示）。级联在单事务内执行。
 
 ### 7.2 产物解析器（接口化，Go 实现）
 
@@ -266,11 +268,13 @@ upstream_prs 原库PR（人工录入，关联修复组与四类条目，跟踪�
 
 ## 11. 跨批次关联与共性问题
 
-- **问题族（issue_families）**：同库内，跨批次（0.72_0824 → 0.72_0829）或跨版本（0.72 → 0.77）再现的同一问题挂到同一族。
-- **规则自动关联（已实现 2026-09-01，`internal/aggregate`）**：同库 + `file + symbol` 一致 + 标题相似度 ≥0.7 → 命中则挂既有族、无命中族则自动建族；**白盒解析入库后自动执行**。**挂族/建族/摘族时自动重算**族内问题覆盖的 `framework_version` 去重集合 → 维护 `is_cross_version`（集合 >1）与 `cross_versions`，不手工填写。人工建族/挂族/摘族 API 通道保留。
-- ~~二期增强（待做）：AI 关联~~ → **AI 归族已实现（2026-09-03）**：`POST /api/libraries/{id}/families/ai-merge`（dev/admin）复用 pi 预审通道——既有族清单 + 未挂族问题（上限 50/100）送 pi，输出 assignments 挂既有族或建 NEW 族。族成员支持页面增删（挂入弹窗搜索本库未挂族问题 / 成员行摘出）。
-- **确认状态不继承**：新批次条目重新走双角色确认（已确认决策）。
-- 修复原则对齐：优先修共性问题（跨版本），族视图按 `cross_versions` 覆盖度排序提示开发。
+> **本节已废弃（2026-09-24 拍板删除问题族实体）**：问题族的「位置+症状相似」聚类口径与「同一个问题」对不上，且与修复组的跨版本聚合职责重叠；当前流程以单分支扫描+人工确认为主，属过度设计。**跨版本同一问题折叠职责归修复组**（经 `fix_links` M:N 直接关联各版本问题）；共性上下文继承放弃（后续真痛可补「疑似重复」提示或轻量 `duplicate_of` 指针）；跨版本共性统计改走报表视图不落实体。以下为历史设计存档。
+
+- ~~**问题族（issue_families）**：同库内，跨批次（0.72_0824 → 0.72_0829）或跨版本（0.72 → 0.77）再现的同一问题挂到同一族。~~
+- ~~**规则自动关联（已实现 2026-09-01，`internal/aggregate`）**：同库 + `file + symbol` 一致 + 标题相似度 ≥0.7 → 命中则挂既有族、无命中族则自动建族；**白盒解析入库后自动执行**。**挂族/建族/摘族时自动重算**族内问题覆盖的 `framework_version` 去重集合 → 维护 `is_cross_version`（集合 >1）与 `cross_versions`，不手工填写。人工建族/挂族/摘族 API 通道保留。~~
+- ~~二期增强（待做）：AI 关联~~ → ~~**AI 归族已实现（2026-09-03）**：`POST /api/libraries/{id}/families/ai-merge`（dev/admin）复用 pi 预审通道——既有族清单 + 未挂族问题（上限 50/100）送 pi，输出 assignments 挂既有族或建 NEW 族。族成员支持页面增删（挂入弹窗搜索本库未挂族问题 / 成员行摘出）。~~
+- **确认状态不继承**：新批次条目重新走双角色确认（已确认决策，删族后仍然成立——同问题跨批次再现是独立行，各自走确认）。
+- ~~修复原则对齐：优先修共性问题（跨版本），族视图按 `cross_versions` 覆盖度排序提示开发。~~
 
 ## 12. 页面设计
 
@@ -290,7 +294,7 @@ upstream_prs 原库PR（人工录入，关联修复组与四类条目，跟踪�
 7. **admin 页**：库/批次注册、同步触发与日志、指派、审计、预审批量失败告警。
 
 > **2026-09-03/04 页面与交互追认**（实现为准，原型为视觉基准）：
-> - 新增**问题族专页**（#/families：族卡片 + 成员表 + 挂入/摘出/改名 + AI 归族）与**问题总表**（#/allfindings：跨库检索 + 库/版本/状态/等级/判定筛选 + 分页）。
+> - 新增~~**问题族专页**~~（已随删族移除）与**问题总表**（#/allfindings：跨库检索 + 库/版本/状态/等级/判定筛选 + 分页）。
 > - **确认交互全站页面内联，弹窗移除**：白盒问题/三类用例详情页统一为「左内容 2/3 滚动 + 右侧 1/3 吸顶确认面板」（sticky，开发/测试两节纵列，有权限内联编辑、无权限只读归因）；列表页点确认格直接跳详情；测试集（无详情页）行内展开编辑器。问题详情「确认记录」tab 已并入右侧面板删除。
 > - 问题/用例详情页头部支持「‹ 上一条 / 下一条 › + i/N」连续确认，导航口径沿用列表页筛选。
 > - **批次=分支展示统一**：全站以 branch_name 标识批次（framework_version/batch_date 保留驱动统计与 cross_versions，不做分支名解析）。
@@ -308,13 +312,13 @@ upstream_prs 原库PR（人工录入，关联修复组与四类条目，跟踪�
 - `PUT /api/cases/{type}/{id}/dev-confirm`、`PUT /api/cases/{type}/{id}/test-confirm`（demo/blackbox/graybox 统一用例接口）
 - `GET /api/fix-groups?status=待确认|修复中|修复完成`（**中文取值**，非 pending）、`GET|PUT /api/fix-groups/{id}`（关联 + 状态 + 重开）、`PUT /api/fix-groups/{id}/commits`（人工并组/移出）、`PUT /api/fix-commits/{id}/links`（单 commit 覆盖关联）
 - `GET /api/batches/{id}/test-suites`、`PUT /api/test-suite-cases/{id}/verify`（测试列）、`PUT /api/test-suite-cases/{id}/dev-verify`（开发自验列）
-- `POST /api/cases/{type}/{id}/to-issue`（用例转问题：body 带 `finding_id`=关联既有；不带=新建 `problem_type='case_found'` 问题）
+- `POST /api/cases/{type}/{id}/to-issue`（用例转问题：body 带 `finding_id`=关联既有；不带=新建 `problem_type='case_found'` 问题；修订 2026-09-28：关系落 case_issue_links，转出编号 P-NNN，可带 M9 编辑字段，契约以 docs/openapi.yaml 为准）
 - `GET /api/issues/{id}`（问题详情：raw 快照 + 根因链 + 确认记录 + 关联修复组/commit + 验证链 + 时间线聚合）
 - `GET /api/stats/funnel`（三线漏斗 + 按库矩阵，口径见 6.2）
 - `POST|GET /api/upstream-prs`、`PUT /api/upstream-prs/{id}`（状态 + 原库测试结果）
 - `GET /api/stats`（进度/质量统计）、`GET /api/export/*.xlsx`（二期）
 - `GET /api/meta/filters`、在线 OpenAPI 文档（同 autofix docs.go 模式）
-- **2026-09-03/04 新增**（完整契约以 `docs/openapi.yaml` 为准）：`GET /api/findings`（问题总表）、`GET /api/stats/members`（按人产出）、`GET /api/libraries-progress`（全库进度单请求）、`POST /api/libraries/assign-owners`（统一委派）、`DELETE /api/fix-groups/{id}`、`DELETE /api/upstream-prs/{id}`、`PUT /api/families/{id}`、`POST|DELETE /api/fix-groups/{id}/links`（问题详情挂/摘组）、`POST /api/libraries/{id}/families/ai-merge`（AI 归族）、`POST /api/fix-groups/{id}/precheck`（单组重试）、`POST /api/admin/precheck-retry-failed`（批量重试）、`POST /api/batches/{id}/reset-baseline`。
+- **2026-09-03/04 新增**（完整契约以 `docs/openapi.yaml` 为准）：`GET /api/findings`（问题总表）、`GET /api/stats/members`（按人产出）、`GET /api/libraries-progress`（全库进度单请求）、`POST /api/libraries/assign-owners`（统一委派）、`DELETE /api/fix-groups/{id}`、`DELETE /api/upstream-prs/{id}`、~~`PUT /api/families/{id}`~~（已随删族移除）、`POST|DELETE /api/fix-groups/{id}/links`（问题详情挂/摘组）、~~`POST /api/libraries/{id}/families/ai-merge`（AI 归族）~~（已随删族移除）、`POST /api/fix-groups/{id}/precheck`（单组重试）、`POST /api/admin/precheck-retry-failed`（批量重试）、`POST /api/batches/{id}/reset-baseline`。
 
 ## 14. 部署方案
 
@@ -327,11 +331,11 @@ upstream_prs 原库PR（人工录入，关联修复组与四类条目，跟踪�
 
 ## 15. 一期 / 二期划分
 
-**一期（MVP）**：✅ **已全部完成（2026-09-01）**——库/批次注册（网页+API）、定时同步 + 四类产物解析、四标签页双角色确认、修复 commit 拉取 + 聚合修复组 + 人工确认（四多选）、AI 预审（含降级；一期 opencode，2026-09 已换 pi agent 多后端）、测试集解析 + 测试验证、PR 人工录入 + 状态 + 原库测试结果、基础统计、问题族人工建族/挂族。
+**一期（MVP）**：✅ **已全部完成（2026-09-01）**——库/批次注册（网页+API）、定时同步 + 四类产物解析、四标签页双角色确认、修复 commit 拉取 + 聚合修复组 + 人工确认（四多选）、AI 预审（含降级；一期 opencode，2026-09 已换 pi agent 多后端）、测试集解析 + 测试验证、PR 人工录入 + 状态 + 原库测试结果、基础统计、~~问题族人工建族/挂族~~（已随删族移除，2026-09-24）。
 
 **二期**：
-- ✅ 问题族规则自动关联（2026-09-01）：同库 file+symbol 一致 + 标题相似 ≥0.7 → 挂既有族或自动建族，白盒解析入库后自动执行（见第 11 节）。
-- ✅ AI 归族（2026-09-03）：复用 pi 通道，见第 11 节；问题族专页 + 成员增删同步落地。
+- ~~✅ 问题族规则自动关联（2026-09-01）：同库 file+symbol 一致 + 标题相似 ≥0.7 → 挂既有族或自动建族，白盒解析入库后自动执行（见第 11 节）。~~（已随删族移除，2026-09-24）
+- ~~✅ AI 归族（2026-09-03）：复用 pi 通道，见第 11 节；问题族专页 + 成员增删同步落地。~~（已随删族移除，2026-09-24）
 - ✅ PR 自动拉取（2026-09-01；2026-09-03 升级为作者白名单 + 滚动窗口 + closed→已关闭语义）：详见第 10 节。
 - ✅ Excel 导出（2026-09-01）：列契约对齐 VOD-SCAN export.py——**WHITEBOX 20 列 / BLACKBOX 21 列**（export.py 注释自称 21 有误）：来源/编号/库名/责任人/AI判定/测试判定/issue/PR 闭环字段；`GET /api/export/whitebox.xlsx|blackbox.xlsx`。
 - ✅ 2026-09-03/04 集中迭代：全分支增量收集 + commit 作者白名单、批次=分支展示统一、确认全站内联（吸顶面板+上一条/下一条）、全实体 CRUD 补齐、预审批量重试、性能优化（loadChainsBatch 消 N+1，生产漏斗 1123ms→51ms；全库进度单请求）、统一委派 + 工作台筛选、问题总表、按人产出统计。

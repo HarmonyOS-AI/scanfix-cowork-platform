@@ -13,31 +13,27 @@ INSERT OR IGNORE INTO scan_batches(id,library_id,branch_name,framework_version,b
 ('b0000000-0000-4000-8000-000000000002','a0000000-0000-4000-8000-000000000001','br_rnoh0.77_0901','0.77','0901','br_rnoh0.77','e7a8b90000000000000000000000000000aa02','5567bc4000000000000000000000000000bb02',strftime('%s','now')-86400,strftime('%s','now')-7200,'ok','admin',strftime('%s','now')-86400*3,strftime('%s','now')-7200),
 ('b0000000-0000-4000-8000-000000000003','a0000000-0000-4000-8000-000000000002','br_0.72_0824','0.72','0824','br_rnoh0.72','f8b9ca0000000000000000000000000000aa03','6678cd5000000000000000000000000000bb03',NULL,strftime('%s','now')-86400,'ok','admin',strftime('%s','now')-86400*6,strftime('%s','now')-86400);
 
--- ===== 问题族（跨版本共性示例） =====
-INSERT OR IGNORE INTO issue_families(id,library_id,title,is_cross_version,cross_versions,note,created_by,created_at,updated_at) VALUES
-('f0000000-0000-4000-8000-000000000001','a0000000-0000-4000-8000-000000000001','边缘手势除零崩溃（0.72/0.77 共性）',1,'["0.72","0.77"]','同 file+symbol 跨版本再现','admin',strftime('%s','now')-86400*5,strftime('%s','now')-86400*5);
-
 -- ===== 白盒问题（批次 0.72_0824，覆盖各种确认状态） =====
-INSERT OR IGNORE INTO whitebox_findings(id,batch_id,finding_key,title,problem_type,checklist_category,file,line,symbol,description,raw,family_id,needs_review,
+INSERT OR IGNORE INTO whitebox_findings(id,batch_id,finding_key,title,problem_type,checklist_category,file,line,symbol,description,raw,needs_review,
   dev_verdict,dev_problem_type,dev_severity,dev_note,dev_confirmed_by,dev_confirmed_at,
   test_verdict,test_note,test_confirmed_by,test_confirmed_at,created_at,updated_at) VALUES
-('c0000000-0000-4000-8000-000000000001','b0000000-0000-4000-8000-000000000001','C03-M01-P01-001','边缘手势回调中除零导致崩溃','crash','空指针/除零','src/ModalGestureHandler.cpp',182,'onEdgePan','手势速度为 0 时未做判空，直接作为除数。','{"defect_kind":"除零崩溃"}','f0000000-0000-4000-8000-000000000001',0,
+('c0000000-0000-4000-8000-000000000001','b0000000-0000-4000-8000-000000000001','C03-M01-P01-001','边缘手势回调中除零导致崩溃','crash','空指针/除零','src/ModalGestureHandler.cpp',182,'onEdgePan','手势速度为 0 时未做判空，直接作为除数。','{"defect_kind":"除零崩溃"}',0,
  '是问题','崩溃','L0','确认为除零，需加保护','dev1',strftime('%s','now')-86400*4,
  '是问题','真机复现崩溃','test1',strftime('%s','now')-86400*3,strftime('%s','now')-86400*6,strftime('%s','now')-86400*3),
-('c0000000-0000-4000-8000-000000000002','b0000000-0000-4000-8000-000000000001','C03-M01-P01-002','backdrop 透明度动画闪烁','malfunction','动画时序','src/Backdrop.tsx',64,'Backdrop','透明度插值在快速开关时跳变。','{"defect_kind":"动画异常"}',NULL,0,
+('c0000000-0000-4000-8000-000000000002','b0000000-0000-4000-8000-000000000001','C03-M01-P01-002','backdrop 透明度动画闪烁','malfunction','动画时序','src/Backdrop.tsx',64,'Backdrop','透明度插值在快速开关时跳变。','{"defect_kind":"动画异常"}',0,
  '是问题','功能异常','L2','出现概率低，降级 L2','dev1',strftime('%s','now')-86400*4,
  '待确认',NULL,NULL,NULL,strftime('%s','now')-86400*6,strftime('%s','now')-86400*4),
-('c0000000-0000-4000-8000-000000000003','b0000000-0000-4000-8000-000000000001','C03-M01-P01-003','prop 默认值与文档不符','malfunction','API 一致性','src/types.ts',12,'ModalProps','文档默认值 false，实际为 true。','{"defect_kind":"文档不一致"}',NULL,0,
+('c0000000-0000-4000-8000-000000000003','b0000000-0000-4000-8000-000000000001','C03-M01-P01-003','prop 默认值与文档不符','malfunction','API 一致性','src/types.ts',12,'ModalProps','文档默认值 false，实际为 true。','{"defect_kind":"文档不一致"}',0,
  '非问题',NULL,NULL,'0.72 分支文档未更新，以代码为准','dev1',strftime('%s','now')-86400*4,
  '非问题','同意开发结论','test1',strftime('%s','now')-86400*3,strftime('%s','now')-86400*6,strftime('%s','now')-86400*3),
-('c0000000-0000-4000-8000-000000000004','b0000000-0000-4000-8000-000000000001','C03-M01-P01-004','横屏下遮罩点击区域偏移','malfunction','布局适配','src/Modal.tsx',233,'MeasureLayout','横屏状态栏高度未纳入偏移计算。','{"defect_kind":"布局错误"}',NULL,0,
+('c0000000-0000-4000-8000-000000000004','b0000000-0000-4000-8000-000000000001','C03-M01-P01-004','横屏下遮罩点击区域偏移','malfunction','布局适配','src/Modal.tsx',233,'MeasureLayout','横屏状态栏高度未纳入偏移计算。','{"defect_kind":"布局错误"}',0,
  '待确认',NULL,NULL,NULL,NULL,NULL,
  '待确认',NULL,NULL,NULL,strftime('%s','now')-86400*6,strftime('%s','now')-86400*6),
-('c0000000-0000-4000-8000-000000000005','b0000000-0000-4000-8000-000000000001','C03-M01-P01-005','连续弹出时内存泄漏','crash','资源释放','src/ModalManager.cpp',97,'~ModalManager','关闭时未释放 gesture handler。','{"defect_kind":"内存泄漏"}',NULL,1,
+('c0000000-0000-4000-8000-000000000005','b0000000-0000-4000-8000-000000000001','C03-M01-P01-005','连续弹出时内存泄漏','crash','资源释放','src/ModalManager.cpp',97,'~ModalManager','关闭时未释放 gesture handler。','{"defect_kind":"内存泄漏"}',1,
  '待确认',NULL,NULL,NULL,NULL,NULL,
  '是问题','压测内存持续上涨','test1',strftime('%s','now')-86400*2,strftime('%s','now')-86400*6,strftime('%s','now')-86400*2),
--- 批次 0.77_0901：同族问题跨版本再现（确认状态重新走）
-('c0000000-0000-4000-8000-000000000006','b0000000-0000-4000-8000-000000000002','C03-M01-P01-001','边缘手势回调中除零导致崩溃','crash','空指针/除零','src/ModalGestureHandler.cpp',195,'onEdgePan','手势速度为 0 时未做判空，直接作为除数。','{"defect_kind":"除零崩溃"}','f0000000-0000-4000-8000-000000000001',0,
+-- 批次 0.77_0901：同一问题跨版本再现（独立行，确认状态重新走）
+('c0000000-0000-4000-8000-000000000006','b0000000-0000-4000-8000-000000000002','C03-M01-P01-001','边缘手势回调中除零导致崩溃','crash','空指针/除零','src/ModalGestureHandler.cpp',195,'onEdgePan','手势速度为 0 时未做判空，直接作为除数。','{"defect_kind":"除零崩溃"}',0,
  '待确认',NULL,NULL,NULL,NULL,NULL,
  '待确认',NULL,NULL,NULL,strftime('%s','now')-86400,strftime('%s','now')-86400);
 
@@ -59,8 +55,17 @@ INSERT OR IGNORE INTO blackbox_cases(id,batch_id,case_key,module_code,module_nam
 ('e0000000-0000-4000-8000-000000000003','b0000000-0000-4000-8000-000000000001','F-02-01','F-02','动画','backdrop 透明度动画','L1','[{"action":"快速重复开关模态框","checkpoint":"透明度过渡平滑"}]','无闪烁跳变','failed','{}',
  '待测试',NULL,NULL,NULL,'待测试',NULL,NULL,NULL,strftime('%s','now')-86400*6,strftime('%s','now')-86400*6);
 
-UPDATE blackbox_cases SET related_finding_id='c0000000-0000-4000-8000-000000000001'
-WHERE id='e0000000-0000-4000-8000-000000000002' AND related_finding_id IS NULL;
+-- ===== 用例↔问题关联（case_issue_links，迁移 0023 起；related=关联既有 / source=转出） =====
+-- 关联既有问题：黑盒 F-01-02 → C03-M01-P01-001
+INSERT OR IGNORE INTO case_issue_links(id,case_type,case_id,finding_id,role,created_by,created_at) VALUES
+('96000000-0000-4000-8000-000000000001','blackbox','e0000000-0000-4000-8000-000000000002','c0000000-0000-4000-8000-000000000001','related','dev1',strftime('%s','now')-86400*2);
+-- 转出新问题：demo 复现失败根因是另一个问题（M6 兜底场景）→ P-001 + role=source link
+INSERT OR IGNORE INTO whitebox_findings(id,batch_id,finding_key,title,problem_type,description,
+  dev_verdict,dev_problem_type,dev_severity,dev_confirmed_by,dev_confirmed_at,created_at,updated_at) VALUES
+('c0000000-0000-4000-8000-000000000010','b0000000-0000-4000-8000-000000000001','P-001','Demo 复现失败转出的新问题','case_found','用例 BUG-DEMO-crash-C03-M01-P01-01 测试不通过转出的问题。',
+ '是问题','崩溃','L1','dev1',strftime('%s','now')-86400*2,strftime('%s','now')-86400*2,strftime('%s','now')-86400*2);
+INSERT OR IGNORE INTO case_issue_links(id,case_type,case_id,finding_id,role,created_by,created_at) VALUES
+('96000000-0000-4000-8000-000000000002','demo','d0000000-0000-4000-8000-000000000001','c0000000-0000-4000-8000-000000000010','source','dev1',strftime('%s','now')-86400*2);
 
 -- ===== 灰盒用例 =====
 INSERT OR IGNORE INTO graybox_cases(id,batch_id,case_key,class_code,title,raw,
