@@ -199,8 +199,6 @@ function bindEnter(ids, apply) {
     if (el) el.onkeydown = (e) => { if (e.key === 'Enter') apply(); };
   });
 }
-// fmtTimeBr：两行时间（MM-DD 折行 HH:mm），防列宽抖动
-function fmtTimeBr(sec) { const t = fmtTime(sec); return t === '—' ? '<span class="mono">—</span>' : t.replace(' ', '<br>'); }
 // ownerCell：责任人两行堆叠（开发/测试；全空显未指派）
 function ownerCell(dev, test) {
   const parts = [];
@@ -498,38 +496,20 @@ function showLogin() {
   document.getElementById('loginBox').classList.remove('hidden');
   document.getElementById('main').classList.add('hidden');
 }
-// toggleSide 侧栏收缩/展开（窄条显示首字 + title 悬浮全文；状态存 localStorage）
+// toggleSide 侧栏收缩/展开（收缩后只留图标，label 由 CSS 隐藏；nav-item title 悬浮全文；状态存 localStorage）
 function toggleSide() {
-  const side = document.querySelector('.side');
-  const collapsed = side.classList.toggle('collapsed');
+  const collapsed = document.querySelector('.side').classList.toggle('collapsed');
   localStorage.setItem('sideCollapsed', collapsed ? '1' : '');
   const tg = document.getElementById('sideToggle');
   tg.textContent = collapsed ? '▶' : '◀';
   tg.title = collapsed ? '展开导航' : '收起导航';
-  document.querySelector('.logo').innerHTML = collapsed ? 's' : 'scan<span>fix</span>';
-  document.querySelectorAll('.nav-item').forEach((el) => {
-    if (!el.dataset.fullHtml) el.dataset.fullHtml = el.innerHTML; // 保留 badge 等内联元素
-    if (collapsed) {
-      el.textContent = [...el.textContent.trim()][0]; // 首字
-      el.title = el.textContent.trim() !== '' ? el.dataset.fullHtml.replace(/<[^>]+>/g, '').trim() : '';
-    } else {
-      el.innerHTML = el.dataset.fullHtml;
-      el.title = '';
-    }
-  });
 }
-// initSide：启动时恢复收缩状态
+// initSide：启动时恢复收缩状态（图标/label 显隐全走 CSS，无需改 DOM）
 function initSide() {
   if (localStorage.getItem('sideCollapsed')) {
     document.querySelector('.side').classList.add('collapsed');
     const tg = document.getElementById('sideToggle');
     tg.textContent = '▶'; tg.title = '展开导航';
-    document.querySelector('.logo').innerHTML = 's';
-    document.querySelectorAll('.nav-item').forEach((el) => {
-      if (!el.dataset.fullHtml) el.dataset.fullHtml = el.innerHTML;
-      el.title = el.innerHTML.replace(/<[^>]+>/g, '').trim();
-      el.textContent = [...el.title][0];
-    });
   }
 }
 function showMain() {
@@ -2317,7 +2297,7 @@ const FG_COLUMNS = [
   { key: 'commit_count', label: 'commit', sortable: true, sortVal: (g) => g.source === 'pr' ? g.pr_commit_count : g.commit_count, cls: 'mono', render: (g) => String(g.source === 'pr' ? g.pr_commit_count : g.commit_count) },
   { key: 'ai', label: 'AI 预审', sortable: true, sortVal: (g) => g.ai_precheck_status || '', render: (g) => aiPrecheckTag(g.ai_precheck_status) },
   { key: 'status', label: '修复状态', sortable: true, sortVal: (g) => g.status, render: (g) => statusTag(g.status) + confirmSub(g.dev_confirmed_by, g.dev_confirmed_at) },
-  { key: 'created_at', label: '聚合时间', sortable: true, sortVal: (g) => g.created_at, cls: 'mono muted', render: (g) => fmtTimeBr(g.created_at) },
+  { key: 'created_at', label: '聚合时间', sortable: true, sortVal: (g) => g.created_at, cls: 'mono muted', render: (g) => fmtTime(g.created_at) },
   { key: '_act', label: '', always: true, render: (g) => `<button class="btn btn-sm ${g.status === '待确认' ? 'btn-pri' : ''}" onclick="go('#/fixgroup/${g.id}')">${g.status === '待确认' ? '确认' : '查看'}</button>` },
 ];
 LISTCOLS.fixgroups = { label: '修复组', columns: FG_COLUMNS.filter((c) => c.key !== '_act') };
@@ -2708,7 +2688,7 @@ const AF_COLUMNS = [
   { key: 'dev_by', label: '确认人', render: (x) => confirmerText(x.dev_confirmed_by) },
   { key: 'dev_at', label: '确认时间', render: (x) => timeCell(x.dev_confirmed_at) },
   { key: 'derived_status', label: '综合状态', render: (x) => statusTag(x.derived_status) },
-  { key: 'updated_at', label: '更新时间', sortable: true, cls: 'mono muted', render: (x) => fmtTimeBr(x.updated_at) },
+  { key: 'updated_at', label: '更新时间', sortable: true, cls: 'mono muted', render: (x) => fmtTime(x.updated_at) },
 ];
 LISTCOLS.allfindings = { label: '问题总表', columns: AF_COLUMNS };
 // afQS：筛选状态 → 查询串（枚举多值逗号拼接；from/to 为本地日期转 Unix 秒；导出复用同串）
@@ -2915,7 +2895,7 @@ const PR_COLUMNS = [
     ? `<span class="link" onclick="event.stopPropagation();go('#/fixgroup/${p.fix_group_id}')">${esc(p.fix_group_title || p.fix_group_id.slice(0, 8))}</span>` : '<span class="mono">—</span>' },
   { key: 'status', label: '状态', sortable: true, sortVal: (p) => p.status, render: (p) => prStatusTag(p.status) },
   { key: 'upstream', label: '原库测试', render: (p) => upstreamResultTag(p.upstream_test_result) + (p.upstream_test_note ? `<div style="font-size:12px;color:var(--sub)" title="${esc(p.upstream_test_note)}">${esc(p.upstream_test_note.slice(0, 30))}</div>` : '') + confirmSub(p.updated_by, p.upstream_test_at) },
-  { key: 'submitted_at', label: '录入', sortable: true, sortVal: (p) => p.submitted_at, cls: 'mono muted', render: (p) => fmtTimeBr(p.submitted_at) + (p.submitted_by ? `<div style="font-size:11px">${esc(p.submitted_by)}</div>` : '') },
+  { key: 'submitted_at', label: '录入', sortable: true, sortVal: (p) => p.submitted_at, cls: 'mono muted', render: (p) => fmtTime(p.submitted_at) + (p.submitted_by ? `<div style="font-size:11px">${esc(p.submitted_by)}</div>` : '') },
   { key: '_act', label: '', always: true, render: (p) => `<button class="btn btn-sm" onclick="event.stopPropagation();openPRUpdate('${p.id}')">更新</button>
     ${canDev() ? `<button class="btn btn-sm" onclick="event.stopPropagation();delPR('${p.id}')">删</button>` : ''}` },
 ];
@@ -3186,7 +3166,7 @@ const ADM_COLUMNS = [
   { key: 'owners', label: '负责人', sortable: true, sortVal: (l) => l.dev_owner || '', render: (l) => ownerCell(l.dev_owner, l.test_owner) },
   { key: 'batches', label: '批次（同步）', sortable: true, sortVal: (l) => l._bs.length, render: (l) => l._bs.length
     ? `<span class="mono">${l._bs.length} 批</span> ${syncStatusTag(l._sync)}${l._failed ? ' ' + tag('t-bad', l._failed + ' 失败') : ''}` : '<span class="mono">无批次</span>' },
-  { key: 'last_sync', label: '上次同步', sortable: true, sortVal: (l) => l._lastSync || 0, cls: 'mono muted', render: (l) => fmtTimeBr(l._lastSync) },
+  { key: 'last_sync', label: '上次同步', sortable: true, sortVal: (l) => l._lastSync || 0, cls: 'mono muted', render: (l) => fmtTime(l._lastSync) },
   { key: '_act', label: '', always: true, render: (l) => `
     <button class="btn btn-sm" onclick="event.stopPropagation();openEditLib('${l.id}')">编辑</button>
     <button class="btn btn-sm" onclick="event.stopPropagation();delLib('${l.id}','${jsStr(l.name)}')">删除</button>` },
@@ -3468,7 +3448,7 @@ function fmtAuditDetail(detail) {
 }
 // AUDIT_COLUMNS 审计日志列定义（对齐姊妹工程：时间/操作人/动作/实体/ID/详情，全中文可读）
 const AUDIT_COLUMNS = [
-  { key: 'created_at', label: '时间', sortable: true, sortVal: (a) => a.created_at, cls: 'mono', render: (a) => fmtTimeBr(a.created_at) },
+  { key: 'created_at', label: '时间', sortable: true, sortVal: (a) => a.created_at, cls: 'mono', thStyle: 'white-space:nowrap', render: (a) => fmtTime(a.created_at) },
   { key: 'username', label: '操作人', sortable: true, sortVal: (a) => a.username, render: (a) => esc(a.username) },
   { key: 'action', label: '动作', sortable: true, sortVal: (a) => a.action, render: (a) => tag('t-pri', AUDIT_ACTION_CN[a.action] || a.action) },
   { key: 'entity_type', label: '对象', sortable: true, sortVal: (a) => a.entity_type, render: (a) => esc(AUDIT_ENTITY_CN[a.entity_type] || a.entity_type || '—') },
