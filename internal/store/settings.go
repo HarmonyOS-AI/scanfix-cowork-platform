@@ -52,3 +52,25 @@ func (s *Store) SetProblemTypes(ctx context.Context, types []string) error {
 		settingProblemTypes, string(b))
 	return err
 }
+
+// AppendProblemType 追加单个问题类型（开发确认时快捷新增，2026-09-29 用户定：dev/admin 可写）。
+// 返回最新枚举；已存在（含空白）返回当前枚举，added=false。
+func (s *Store) AppendProblemType(ctx context.Context, t string) (types []string, added bool, err error) {
+	t = strings.TrimSpace(t)
+	if t == "" {
+		return nil, false, errAlias("类型名称不能为空")
+	}
+	types, err = s.GetProblemTypes(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	for _, x := range types {
+		if x == t {
+			return types, false, nil
+		}
+	}
+	if err := s.SetProblemTypes(ctx, append(types, t)); err != nil {
+		return nil, false, err
+	}
+	return append(types, t), true, nil
+}

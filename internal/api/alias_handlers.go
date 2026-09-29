@@ -96,3 +96,28 @@ func (s *Server) putProblemTypes(w http.ResponseWriter, r *http.Request) {
 	s.st.Audit(r.Context(), auth.FromContext(r.Context()).Username, "set_problem_types", "app_settings", "dev_problem_types", in)
 	writeJSON(w, 200, map[string]string{"status": "ok"})
 }
+
+// postProblemType POST /api/meta/problem-types（dev/admin；body {type}，确认面板快捷新增单个类型，追加去重）。
+func (s *Server) postProblemType(w http.ResponseWriter, r *http.Request) {
+	id := auth.FromContext(r.Context())
+	if !id.CanConfirmAsDev() {
+		writeErr(w, 403, "需要开发角色")
+		return
+	}
+	var in struct {
+		Type string `json:"type"`
+	}
+	if err := decode(r, &in); err != nil {
+		writeErr(w, 400, "请求体格式错误")
+		return
+	}
+	types, added, err := s.st.AppendProblemType(r.Context(), in.Type)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if added {
+		s.st.Audit(r.Context(), id.Username, "add_problem_type", "app_settings", "dev_problem_types", in)
+	}
+	writeJSON(w, 200, map[string]any{"types": types, "added": added})
+}

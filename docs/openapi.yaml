@@ -452,6 +452,18 @@ paths:
       summary: 导出黑盒用例 Excel（21 列契约；?batch_id=|library_id= 限定范围）
       responses:
         '200': { description: xlsx 文件 }
+  /api/meta/problem-types:
+    get:
+      tags: [元数据]
+      summary: 问题类型枚举（登录即可；确认面板/筛选用）
+      responses:
+        '200': { description: 枚举数组 }
+    post:
+      tags: [元数据]
+      summary: 快捷追加问题类型（dev/admin，确认面板「+」入口；body {type}，去重追加，响应 {types, added}）
+      responses:
+        '200': { description: '{types, added}' }
+        '403': { description: 需要开发角色 }
   /api/export/libraries.xlsx:
     get:
       tags: [导出]

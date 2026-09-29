@@ -125,6 +125,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/libraries-progress", s.auth(s.allLibraryProgress, false))
 	mux.HandleFunc("GET /api/meta/filters", s.auth(s.metaFilters, false))
 	mux.HandleFunc("GET /api/meta/problem-types", s.auth(s.getProblemTypes, false))
+	mux.HandleFunc("POST /api/meta/problem-types", s.auth(s.postProblemType, false))
 	mux.HandleFunc("PUT /api/admin/problem-types", s.auth(s.putProblemTypes, true))
 
 	// Excel 导出（二期；登录即可下载）

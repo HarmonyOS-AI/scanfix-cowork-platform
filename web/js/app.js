@@ -261,9 +261,30 @@ function ptypeOptions(cur) {
   const all = cur && !types.includes(cur) ? [...types, cur] : types;
   return ['不指定', ...all];
 }
-// ptypeSelectHTML 问题类型下拉（确认面板共用）
+// ptypeSelectHTML 问题类型下拉（确认面板共用；dev/admin 旁带「+」快捷新增入口，2026-09-29 用户定）
 function ptypeSelectHTML(id, cur) {
-  return `<select id="${id}">${ptypeOptions(cur).map((o) => `<option value="${o === '不指定' ? '' : o}" ${o === cur || (!cur && o === '不指定') ? 'selected' : ''}>${o}</option>`).join('')}</select>`;
+  const opts = ptypeOptions(cur).map((o) => `<option value="${o === '不指定' ? '' : o}" ${o === cur || (!cur && o === '不指定') ? 'selected' : ''}>${o}</option>`).join('');
+  const sel = `<select id="${id}" style="flex:1">${opts}</select>`;
+  if (!canDev()) return sel;
+  // 「不指定」加引导文案（选项里写明新增入口），配合右侧 + 按钮
+  const guided = sel.replace('>不指定</option>', '>不指定（新增点右侧 +）</option>');
+  return `<span style="display:flex;gap:6px;align-items:center;flex:1">${guided}
+    <button type="button" class="btn btn-sm" style="padding:2px 8px;flex-shrink:0" title="快捷新增问题类型（全局生效，所有库共用）" onclick="addPtypeQuick('${id}')">+</button></span>`;
+}
+// addPtypeQuick 确认面板快捷新增问题类型：输入→追加→下拉选中新值
+async function addPtypeQuick(selId) {
+  const v = prompt('新增问题类型名称（全局生效，所有库共用）：');
+  if (!v || !v.trim()) return;
+  try {
+    const r = await apiPost('/api/meta/problem-types', { type: v.trim() });
+    PG.problemTypes = r.types;
+    const sel = document.getElementById(selId);
+    if (sel) {
+      const nv = v.trim();
+      sel.innerHTML = ptypeOptions(nv).map((o) => `<option value="${o === '不指定' ? '' : o}" ${o === nv ? 'selected' : ''}>${o}</option>`).join('');
+      sel.value = nv;
+    }
+  } catch (err) { alert(err.message); }
 }
 
 // aliasName：login/git author → 「平台名（原名）」；未映射原样返回
@@ -1843,13 +1864,13 @@ function issueConfirmPanel(x) {
     <div class="f-row"><label>判定</label>
       <select id="ic_dev_verdict">${['是问题', '非问题', '待确认'].map((o) => `<option ${o === (verdict || '待确认') ? 'selected' : ''}>${o}</option>`).join('')}</select></div>
     <div class="f-row"><label>问题类型</label>${ptypeSelectHTML('ic_dev_ptype', curType)}</div>
-    <div class="f-row"><label>问题类型分析</label><textarea id="ic_dev_ptype_analysis" placeholder="为什么属于该类型（可选）">${esc(x.dev_ptype_analysis || '')}</textarea></div>
-    <div class="f-row"><label>问题影响分析</label><textarea id="ic_dev_impact_analysis" placeholder="影响范围/表现（可选）">${esc(x.dev_impact_analysis || '')}</textarea></div>
+    <div class="f-row"><label>问题类型分析</label><textarea id="ic_dev_ptype_analysis" placeholder="为什么属于该类型">${esc(x.dev_ptype_analysis || '')}</textarea></div>
+    <div class="f-row"><label>问题影响分析</label><textarea id="ic_dev_impact_analysis" placeholder="影响范围/表现">${esc(x.dev_impact_analysis || '')}</textarea></div>
     <div class="f-row"><label>问题等级</label><select id="ic_dev_sev">${sevs}</select></div>
-    <div class="f-row"><label>根因分析</label><textarea id="ic_dev_cause" placeholder="问题根因（可选）">${esc(x.dev_root_cause || '')}</textarea></div>
-    <div class="f-row"><label>修复优先级分析</label><textarea id="ic_dev_priority_analysis" placeholder="修复紧急度/依赖（可选）">${esc(x.dev_priority_analysis || '')}</textarea></div>
-    <div class="f-row"><label>修复方案</label><textarea id="ic_dev_fix_plan" placeholder="拟采用的修复思路（可选）">${esc(x.dev_fix_plan || '')}</textarea></div>
-    <div class="f-row"><label>相关资料</label><textarea id="ic_dev_links" placeholder="链接/资料，每行一条（可选）">${esc(x.dev_ref_links || '')}</textarea></div>
+    <div class="f-row"><label>根因分析</label><textarea id="ic_dev_cause" placeholder="问题根因">${esc(x.dev_root_cause || '')}</textarea></div>
+    <div class="f-row"><label>修复优先级分析</label><textarea id="ic_dev_priority_analysis" placeholder="修复紧急度/依赖">${esc(x.dev_priority_analysis || '')}</textarea></div>
+    <div class="f-row"><label>修复方案</label><textarea id="ic_dev_fix_plan" placeholder="拟采用的修复思路">${esc(x.dev_fix_plan || '')}</textarea></div>
+    <div class="f-row"><label>相关资料</label><textarea id="ic_dev_links" placeholder="链接/资料，每行一条">${esc(x.dev_ref_links || '')}</textarea></div>
     <div class="f-row"><label>说明</label><textarea id="ic_dev_note">${esc(x.dev_note || '')}</textarea></div>
     <button class="btn btn-pri btn-sm" onclick="issueConfirmSave()">${done ? '修改确认' : '保存确认'}</button>
   </div></div>`;
@@ -2088,13 +2109,13 @@ function caseConfirmPanel(c, typ) {
       ${isDev ? `<div class="f-row"><label>确认类型</label>
         <select id="cc_dev_confirm_type">${['', '库问题', '用例问题', '非问题'].map((o) => `<option value="${o}" ${o === (c.dev_confirm_type || '') ? 'selected' : ''}>${o || '待确认'}</option>`).join('')}</select></div>
       <div class="f-row"><label>问题类型</label>${ptypeSelectHTML('cc_dev_ptype', curType)}</div>
-      <div class="f-row"><label>问题类型分析</label><textarea id="cc_dev_ptype_analysis" placeholder="为什么属于该类型（可选）">${esc(c.dev_ptype_analysis || '')}</textarea></div>
-      <div class="f-row"><label>问题影响分析</label><textarea id="cc_dev_impact_analysis" placeholder="影响范围/表现（可选）">${esc(c.dev_impact_analysis || '')}</textarea></div>
+      <div class="f-row"><label>问题类型分析</label><textarea id="cc_dev_ptype_analysis" placeholder="为什么属于该类型">${esc(c.dev_ptype_analysis || '')}</textarea></div>
+      <div class="f-row"><label>问题影响分析</label><textarea id="cc_dev_impact_analysis" placeholder="影响范围/表现">${esc(c.dev_impact_analysis || '')}</textarea></div>
       <div class="f-row"><label>问题等级</label><select id="cc_dev_sev">${sevOpts}</select></div>
-      <div class="f-row"><label>根因分析</label><textarea id="cc_dev_cause" placeholder="问题根因（可选）">${esc(c.dev_root_cause || '')}</textarea></div>
-      <div class="f-row"><label>修复优先级分析</label><textarea id="cc_dev_priority_analysis" placeholder="修复紧急度/依赖（可选）">${esc(c.dev_priority_analysis || '')}</textarea></div>
-      <div class="f-row"><label>修复方案</label><textarea id="cc_dev_fix_plan" placeholder="拟采用的修复思路（可选）">${esc(c.dev_fix_plan || '')}</textarea></div>
-      <div class="f-row"><label>相关资料</label><textarea id="cc_dev_links" placeholder="链接/资料，每行一条（可选）">${esc(c.dev_ref_links || '')}</textarea></div>` : ''}
+      <div class="f-row"><label>根因分析</label><textarea id="cc_dev_cause" placeholder="问题根因">${esc(c.dev_root_cause || '')}</textarea></div>
+      <div class="f-row"><label>修复优先级分析</label><textarea id="cc_dev_priority_analysis" placeholder="修复紧急度/依赖">${esc(c.dev_priority_analysis || '')}</textarea></div>
+      <div class="f-row"><label>修复方案</label><textarea id="cc_dev_fix_plan" placeholder="拟采用的修复思路">${esc(c.dev_fix_plan || '')}</textarea></div>
+      <div class="f-row"><label>相关资料</label><textarea id="cc_dev_links" placeholder="链接/资料，每行一条">${esc(c.dev_ref_links || '')}</textarea></div>` : ''}
       <div class="f-row"><label>${isDev ? '说明' : '备注'}</label><textarea id="cc_${role}_note">${esc(note || '')}</textarea></div>
       <button class="btn btn-pri btn-sm" onclick="caseConfirmSave('${typ}','${role}')">${done ? '修改结果' : '保存结果'}</button></div>`;
     }
@@ -2167,12 +2188,12 @@ async function openToIssue() {
           ${canDev() ? '' : '<div class="mono" style="font-size:12px;color:var(--sub)">测试角色转出默认「待确认」，流入候选等开发确认</div>'}</div>
         <div class="f-row"><label>问题类型</label>${ptypeSelectHTML('ti_ptype', curType)}</div>
         <div class="f-row"><label>问题等级</label><select id="ti_sev">${sevOpts}</select></div>
-        <div class="f-row"><label>根因分析</label><textarea id="ti_cause" rows="2" placeholder="问题根因（可选）">${esc(c.dev_root_cause || '')}</textarea></div>
-        <div class="f-row"><label>相关资料</label><textarea id="ti_links" rows="2" placeholder="链接/资料，每行一条（可选）">${esc(c.dev_ref_links || '')}</textarea></div>
-        <div class="f-row"><label>类型分析</label><textarea id="ti_ptype_analysis" rows="2" placeholder="为什么属于该类型（可选）">${esc(c.dev_ptype_analysis || '')}</textarea></div>
-        <div class="f-row"><label>影响分析</label><textarea id="ti_impact_analysis" rows="2" placeholder="影响范围/表现（可选）">${esc(c.dev_impact_analysis || '')}</textarea></div>
-        <div class="f-row"><label>优先级分析</label><textarea id="ti_priority_analysis" rows="2" placeholder="修复紧急度/依赖（可选）">${esc(c.dev_priority_analysis || '')}</textarea></div>
-        <div class="f-row"><label>修复方案</label><textarea id="ti_fix_plan" rows="2" placeholder="拟采用的修复思路（可选）">${esc(c.dev_fix_plan || '')}</textarea></div>
+        <div class="f-row"><label>根因分析</label><textarea id="ti_cause" rows="2" placeholder="问题根因">${esc(c.dev_root_cause || '')}</textarea></div>
+        <div class="f-row"><label>相关资料</label><textarea id="ti_links" rows="2" placeholder="链接/资料，每行一条">${esc(c.dev_ref_links || '')}</textarea></div>
+        <div class="f-row"><label>类型分析</label><textarea id="ti_ptype_analysis" rows="2" placeholder="为什么属于该类型">${esc(c.dev_ptype_analysis || '')}</textarea></div>
+        <div class="f-row"><label>影响分析</label><textarea id="ti_impact_analysis" rows="2" placeholder="影响范围/表现">${esc(c.dev_impact_analysis || '')}</textarea></div>
+        <div class="f-row"><label>优先级分析</label><textarea id="ti_priority_analysis" rows="2" placeholder="修复紧急度/依赖">${esc(c.dev_priority_analysis || '')}</textarea></div>
+        <div class="f-row"><label>修复方案</label><textarea id="ti_fix_plan" rows="2" placeholder="拟采用的修复思路">${esc(c.dev_fix_plan || '')}</textarea></div>
         <div class="f-row"><label>确认类型</label>
           <select id="ti_confirm_type" ${canDev() ? '' : 'disabled'}>${['库问题', '用例问题', '非问题'].map((o) => `<option ${o === (c.dev_confirm_type || '库问题') ? 'selected' : ''}>${o}</option>`).join('')}</select>
           <div class="mono" style="font-size:12px;color:var(--sub)">写回用例的开发确认类型（默认「库问题」）</div></div>
