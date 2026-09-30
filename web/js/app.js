@@ -13,6 +13,8 @@ async function api(path, opts = {}) {
   });
   if (r.status === 401 && me) { me = null; showLogin(); throw new Error('未登录'); }
   const data = await r.json().catch(() => ({}));
+  // 首登强制改密：任何业务接口被 403 must_change_pw 拦截时跳改密卡
+  if (r.status === 403 && data.code === 'must_change_pw' && me) { showChpw(); }
   if (!r.ok) throw new Error(data.error || r.statusText);
   return data;
 }
@@ -34,10 +36,15 @@ function fmtTime(sec) {
   const p = (n) => String(n).padStart(2, '0');
   return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
-const canDev = () => me && (me.role === 'admin' || me.role === 'dev');
-const canTest = () => me && (me.role === 'admin' || me.role === 'test');
+const canDev = () => me && (me.role === 'admin' || me.role === 'dev' || me.role === 'vendor_admin');
+const canTest = () => me && (me.role === 'admin' || me.role === 'test' || me.role === 'vendor_admin');
 const isAdmin = () => me && me.role === 'admin';
-function roleName(r) { return r === 'admin' ? '管理员' : r === 'dev' ? '开发' : r === 'test' ? '测试' : r; }
+const isViewer = () => me && me.role === 'viewer';
+const isVendorAdmin = () => me && me.role === 'vendor_admin';
+const isVendor = () => me && me.org === 'vendor';
+function roleName(r) {
+  return { admin: '管理员', dev: '开发', test: '测试', viewer: '只读', vendor_admin: '供应商管理员' }[r] || r;
+}
 
 // ---------- tag 渲染 ----------
 const tag = (cls, text) => `<span class="tag ${cls}">${esc(text)}</span>`;
@@ -233,12 +240,12 @@ async function submitAlias(id) {
   try {
     if (id) await apiPut(`/api/user-aliases/${id}`, body);
     else await apiPost('/api/user-aliases', body);
-    closeModal(); await loadAliases(); pageAdmin();
+    closeModal(); await loadAliases(); (PG._aliasRefresh || pageAccounts)(); // 各入口页自定刷新（账号管理 / 供应商管理员页）
   } catch (err) { alert(err.message); }
 }
 async function delAlias(id, name) {
   if (!confirm(`删除「${name}」的映射？（仅影响展示与统计口径，历史数据不动）`)) return;
-  try { await apiDel(`/api/user-aliases/${id}`); await loadAliases(); pageAdmin(); } catch (err) { alert(err.message); }
+  try { await apiDel(`/api/user-aliases/${id}`); await loadAliases(); (PG._aliasRefresh || pageAccounts)(); } catch (err) { alert(err.message); }
 }
 
 // ---------- 人员别名（GitCode login / git author → 平台用户名；todo/20260909.md） ----------
@@ -254,6 +261,11 @@ async function loadAliases() {
     if (a.gitcode_login) PG.aliasByLogin[a.gitcode_login.toLowerCase()] = a.platform_username;
     if (a.git_author) PG.aliasByGit[a.git_author.toLowerCase()] = a.platform_username;
   });
+}
+// aliasVendorName 映射行的归属供应商名（账号管理页账户映射表「归属」列；PG.admVendors 由该页加载）
+function aliasVendorName(vendorID) {
+  const v = (PG.admVendors || []).find((x) => x.id === vendorID);
+  return v ? v.name : '供应商';
 }
 // ptypeOptions 问题类型枚举（admin 可配，app_settings；未配置读默认）。cur 不在枚举内时并入（存量值不丢）
 function ptypeOptions(cur) {
@@ -288,8 +300,10 @@ async function addPtypeQuick(selId) {
 }
 
 // aliasName：login/git author → 「平台名（原名）」；未映射原样返回
+// 供应商视角不套映射（权限设计 §10 拍板：供应商全站只显示原始 git id/登录名）
 function aliasName(name) {
   if (!name) return '—';
+  if (isVendor()) return name;
   const k = name.toLowerCase();
   const hit = (PG.aliasByLogin && PG.aliasByLogin[k]) || (PG.aliasByGit && PG.aliasByGit[k]);
   return hit ? `${hit}（${name}）` : name;
@@ -315,6 +329,20 @@ function tagsHTML(tags) {
   const arr = (tags || '').split(',').map((t) => t.trim()).filter(Boolean);
   return arr.length ? arr.map((t) => `<span class="tag t-pri">${esc(t)}</span>`).join(' ') : '<span class="mono">—</span>';
 }
+// ---- 归属方（库的供应商归属；一等属性：所有按库展示的列表统一有「归属方」列 + 筛选） ----
+// vendorTag 归属方单元格：供应商=紫标公司名；未分配=灰标平台方
+function vendorTag(vendorName) { return vendorName ? tag('t-purple', vendorName) : tag('t-gray', '平台方'); }
+// vendorFilterHTML 归属方筛选下拉（值为供应商公司名；'_ours'=平台方；供应商角色不渲染——他们只有本方库）
+function vendorFilterHTML(id, libs, cur) {
+  if (isVendor()) return '';
+  const opts = [...new Set(libs.map((l) => l.vendor_name).filter(Boolean))];
+  return fItem('归属方', `<select id="${id}" style="width:auto"><option value="">全部</option><option value="_ours" ${cur === '_ours' ? 'selected' : ''}>平台方</option>${opts.map((v) => `<option value="${esc(v)}" ${cur === v ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>`);
+}
+// matchVendor 归属方筛选谓词（''=全部；'_ours'=平台方；其余按公司名精确匹配）
+function matchVendor(lib, v) {
+  if (!v) return true;
+  return v === '_ours' ? !lib.vendor_name : (lib.vendor_name || '') === v;
+}
 
 // confirmSub：确认格下方小字（确认人 · 时间）
 function confirmSub(by, at) {
@@ -339,16 +367,33 @@ function applyClientSort(rows, columns, st) {
   });
 }
 
-// ==================== 列表配置页 #/listconf ====================
+// ==================== 平台配置页 #/listconf ====================
 // LISTCOLS：各列表的列定义注册表（页面渲染时注册），配置页据此提供显隐勾选 + 顺序调整。
 const LISTCOLS = {}; // listKey → {label, columns}
-// pageListConf：列显隐/顺序配置（localStorage，仅当前浏览器生效）
+// pageListConf：全局配置（问题类型枚举，全站生效，仅 admin 可改）+ 列表列显隐/顺序（localStorage，仅当前浏览器生效）
 function pageListConf() {
-  setNav('listconf'); setCrumb('列表配置');
+  setNav('listconf'); setCrumb('平台配置');
+  const ro = !isAdmin(); // 问题类型枚举仅 admin 可编辑（PUT 为 adminOnly）；其余角色只读查看
   const lists = Object.entries(LISTCOLS);
   renderInto(`
     <div class="card">
-      <div class="card-h"><b>列表字段配置</b></div>
+      <div class="card-h"><b>问题类型枚举</b><span class="mono" style="font-weight:400">确认面板的「问题类型」下拉选项（全局配置，全站生效）</span><div class="spacer"></div>
+        ${ro ? '' : `<button class="btn btn-sm" onclick="addPtype()">+ 加类型</button>`}</div>
+      <div class="card-b">
+        <div id="ptypeList">${(PG.problemTypes || []).map((t, i) => `<div style="display:flex;gap:8px;align-items:center;padding:4px 0">
+          <span class="tag t-pri">${esc(t)}</span><div class="spacer"></div>
+          ${ro ? '' : `<button class="btn btn-sm" onclick="delPtype(${i})" ${(PG.problemTypes || []).length <= 1 ? 'disabled' : ''}>删除</button>`}</div>`).join('')}</div>
+        ${ro ? '' : `<div style="display:flex;gap:8px;margin-top:10px">
+          <button class="btn btn-pri btn-sm" onclick="savePtypes()">保存</button>
+          <span class="mono" style="align-self:center">删除不影响存量已填值的展示</span>
+        </div>`}
+        ${ro && canDev() ? `<div style="display:flex;gap:8px;margin-top:10px">
+          <input type="text" id="pt_append" placeholder="追加新类型（全局生效；只可追加，删除请联系管理员）" style="flex:1">
+          <button class="btn btn-pri btn-sm" onclick="appendPtype()">追加</button></div>` : ''}
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-h"><b>列表字段配置</b><span class="mono" style="font-weight:400">个人配置，仅当前浏览器生效</span></div>
       <div class="card-b">
         <div class="muted" style="margin-bottom:14px">勾选每个列表页要展示的列，用 ↑↓ 调整列顺序。配置仅保存在<b>当前浏览器</b>，不影响他人。</div>
         <div class="cfg-lists">${lists.map(([key, L]) => {
@@ -436,6 +481,27 @@ function closeModal() {
   document.getElementById('mask').classList.remove('show');
   document.body.style.overflow = ''; // 恢复背景滚动
 }
+// showTempPassword 临时密码展示弹窗：alert 的文本无法选中复制，改用弹窗 + 只读输入框（默认全选）+ 复制按钮
+function showTempPassword(title, pw) {
+  openModal(`
+    <div class="modal-h"><b>${esc(title)}</b><div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
+    <div class="modal-b">
+      <div class="f-row"><label>临时密码（仅此一次展示，请转达使用人）</label>
+        <input type="text" id="tp_pw" readonly value="${esc(pw)}" style="font-family:monospace;font-size:16px;letter-spacing:1px;text-align:center"></div>
+      <div class="hint">使用人首次登录会被要求修改密码。</div>
+    </div>
+    <div class="modal-f"><button class="btn" onclick="closeModal()">关闭</button>
+      <button class="btn btn-pri" id="tp_copy" onclick="copyTempPw()">复制密码</button></div>`);
+  const inp = document.getElementById('tp_pw');
+  inp.focus(); inp.select();
+}
+async function copyTempPw() {
+  const inp = document.getElementById('tp_pw');
+  try { await navigator.clipboard.writeText(inp.value); }
+  catch { inp.focus(); inp.select(); document.execCommand('copy'); } // 非安全上下文降级
+  const btn = document.getElementById('tp_copy');
+  if (btn) btn.textContent = '已复制 ✓';
+}
 // ESC 关闭弹窗
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && document.getElementById('mask').classList.contains('show')) closeModal();
@@ -513,9 +579,66 @@ const segVal = (id) => document.querySelector(`#${id} .opt.on`)?.textContent || 
 function errHint(msg) { return `<div class="hint red">${esc(msg)}</div>`; }
 
 // ---------- 登录 / 会话 ----------
-function showLogin() {
+// showLoginView 登录区卡片切换：login 登录 / apply 申请账号 / status 查询状态 / chpw 首登改密
+function showLoginView(name) {
   document.getElementById('loginBox').classList.remove('hidden');
   document.getElementById('main').classList.add('hidden');
+  const map = { login: 'loginCard', apply: 'applyCard', status: 'statusCard', chpw: 'chpwCard' };
+  Object.entries(map).forEach(([k, id]) => document.getElementById(id).classList.toggle('hidden', k !== name));
+}
+function showLogin() { showLoginView('login'); }
+// showChpw 首登/重置后强制改密（已登录但 must_change_pw）
+function showChpw() { showLoginView('chpw'); }
+// applySubmit 提交账号申请（免登录；成功展示查询码一次）
+async function applySubmit(e) {
+  e.preventDefault();
+  const err = document.getElementById('ap_err');
+  err.textContent = '';
+  const v = (x) => document.getElementById(x).value.trim();
+  try {
+    const r = await apiPost('/api/auth/apply', {
+      username: v('ap_user'), name: v('ap_name'), org_id: v('ap_org'),
+      role: document.getElementById('ap_role').value, reason: v('ap_reason'), password: document.getElementById('ap_pw').value,
+    });
+    const box = document.getElementById('ap_result');
+    box.classList.remove('hidden');
+    box.innerHTML = `<div class="hint" style="margin-top:10px">申请已提交，等待管理员审批。<br>查询码（仅此一次展示，请保存）：<b class="mono">${esc(r.query_code)}</b><br>可凭「用户名+查询码」在「查询申请状态」查看进度。</div>`;
+    document.getElementById('ap_pw').value = '';
+  } catch (e2) { err.textContent = e2.message; }
+  return false;
+}
+// applyStatusSubmit 凭 用户名+查询码 查申请状态（免登录）
+async function applyStatusSubmit(e) {
+  e.preventDefault();
+  const err = document.getElementById('qs_err');
+  err.textContent = '';
+  try {
+    const u = encodeURIComponent(document.getElementById('qs_user').value.trim());
+    const c = encodeURIComponent(document.getElementById('qs_code').value.trim());
+    const r = await api(`/api/auth/apply/status?username=${u}&code=${c}`);
+    const stMap = { pending: ['审批中', 't-warn'], approved: ['已通过（可直接登录）', 't-ok'], rejected: ['已驳回', 't-bad'] };
+    const [txt, cls] = stMap[r.status] || [r.status, 't-gray'];
+    const box = document.getElementById('qs_result');
+    box.classList.remove('hidden');
+    box.innerHTML = `<div style="margin-top:10px">状态：${tag(cls, txt)}${r.reject_reason ? `<div class="hint red" style="margin-top:6px">驳回原因：${esc(r.reject_reason)}</div>` : ''}</div>`;
+  } catch (e2) { document.getElementById('qs_result').classList.add('hidden'); err.textContent = e2.message; }
+  return false;
+}
+// changePwSubmit 首登/日常改密（登录态；成功后进入主界面）
+async function changePwSubmit(e) {
+  e.preventDefault();
+  const err = document.getElementById('cp_err');
+  err.textContent = '';
+  const nw = document.getElementById('cp_new').value;
+  if (nw !== document.getElementById('cp_new2').value) { err.textContent = '两次输入的新密码不一致'; return false; }
+  try {
+    await apiPost('/api/auth/change-password', { old_password: document.getElementById('cp_old').value, new_password: nw });
+    me.must_change_pw = false;
+    const p = loadAliases();
+    showMain();
+    await p;
+  } catch (e2) { err.textContent = e2.message; }
+  return false;
 }
 // toggleSide 侧栏收缩/展开（收缩后只留图标，label 由 CSS 隐藏；nav-item title 悬浮全文；状态存 localStorage）
 function toggleSide() {
@@ -539,9 +662,13 @@ function showMain() {
   document.getElementById('whoami').textContent = `${me.username}（${roleName(me.role)}）`;
   // 头像取姓氏一个字（中文名首字符即姓；ASCII 用户名取首字母大写）
   document.getElementById('avatar').textContent = [...me.username][0].toUpperCase();
-  document.getElementById('navAdmin').classList.toggle('hidden', !isAdmin());
-  document.getElementById('navAdminGroup').classList.toggle('hidden', !isAdmin());
-  document.getElementById('navAudit').classList.toggle('hidden', !isAdmin());
+  // admin/审计导航：admin 与我方 viewer（全局只读）可见；供应商不可见（权限设计 §9）
+  const canSeeAdmin = isAdmin() || isViewer();
+  document.getElementById('navAdmin').classList.toggle('hidden', !canSeeAdmin);
+  document.getElementById('navAccounts').classList.toggle('hidden', !canSeeAdmin);
+  document.getElementById('navAdminGroup').classList.toggle('hidden', !canSeeAdmin);
+  document.getElementById('navAudit').classList.toggle('hidden', !canSeeAdmin);
+  document.getElementById('navVacct').classList.toggle('hidden', !isVendorAdmin());
   refreshNavBadge();
   route();
 }
@@ -553,6 +680,8 @@ async function login(e) {
       username: document.getElementById('username').value,
       password: document.getElementById('password').value,
     });
+    // 首登强制改密：先进改密卡，改完再进主界面
+    if (me.must_change_pw) { showChpw(); return false; }
     // loadAliases 与首个页面的数据拉取并发（工作台渲染不依赖别名），省一轮串行往返
     const p = loadAliases();
     showMain();
@@ -610,13 +739,17 @@ function setNav(name) {
 function renderInto(html, seq) {
   // seq 代次检查：慢页面的旧响应不覆盖新页面（路由竞态防护）
   if (seq !== undefined && seq !== PG._seq) return;
-  document.getElementById('content').innerHTML = html;
-  // _keepScroll 为 null 表示本次渲染不动滚动位置（页内重渲：展开/筛选/排序）；
-  // route() 跳页时置 0 回顶、同页重载置当前位置
-  if (PG._keepScroll != null) {
-    window.scrollTo(0, PG._keepScroll);
-    PG._keepScroll = null;
-  }
+  const el = document.getElementById('content');
+  // 滚动策略：route() 跳页显式置 _keepScroll=0 回顶；其余（同页重载/页内重渲/保存后刷新）默认保持当前位置。
+  // 必须在替换内容前读取——「加载中…」短页会压塌文档高度，事后再读 scrollY 已是 0。
+  const y = PG._keepScroll != null ? PG._keepScroll : window.scrollY;
+  PG._keepScroll = null;
+  const isLoading = html === '<div class="empty">加载中…</div>';
+  // 原地重载的加载占位：撑住原内容高度，文档不塌、滚动不被浏览器挤回顶部（最终渲染时清除）
+  if (isLoading && el.offsetHeight > 0) el.style.minHeight = el.offsetHeight + 'px';
+  el.innerHTML = html;
+  if (!isLoading && el.style.minHeight) el.style.minHeight = '';
+  window.scrollTo(0, y);
 }
 // renderIntoS(seq, html) 代次守卫版
 function renderIntoS(seq, html) { renderInto(html, seq); }
@@ -655,11 +788,19 @@ function route() {
     case 'stats': return pageStats();
     case 'listconf': return pageListConf();
     case 'admin':
-      if (isAdmin()) return pageAdmin();
+      if (isAdmin() || isViewer()) return pageAdmin();
       renderInto(errHint('需要管理员权限'));
       return;
+    case 'accounts':
+      if (isAdmin() || isViewer()) return pageAccounts();
+      renderInto(errHint('需要管理员权限'));
+      return;
+    case 'vacct':
+      if (isVendorAdmin()) return pageVendorAcct();
+      renderInto(errHint('需要供应商管理员权限'));
+      return;
     case 'audit':
-      if (isAdmin()) return pageAudit();
+      if (isAdmin() || isViewer()) return pageAudit();
       renderInto(errHint('需要管理员权限'));
       return;
     default: return pageDash();
@@ -667,10 +808,11 @@ function route() {
 }
 
 // ==================== 1. 工作台 #/dash ====================
-PG.dashFilter = PG.dashFilter || { type: '', owner: '', todo: [], q: '', branch: '', pusher: '', sort: '', desc: false };
+PG.dashFilter = PG.dashFilter || { type: '', vendor: '', owner: '', todo: [], q: '', branch: '', pusher: '', sort: '', desc: false };
 // DASH_COLUMNS 工作台库列表列定义（客户端排序用 sortVal）
 const DASH_COLUMNS = [
   { key: 'name', label: '库', sortable: true, sortVal: (r) => r.l.name, render: (r) => `<b>${esc(r.l.name)}</b> ${r.l.project_type ? tag('t-pri', r.l.project_type.toUpperCase()) : ''}<div class="mono" style="font-size:11px">${esc(r.path)}</div>` },
+  { key: 'vendor', label: '归属方', sortable: true, sortVal: (r) => r.l.vendor_name || '', render: (r) => r.l.vendor_name ? tag('t-purple', r.l.vendor_name) : tag('t-gray', '平台方') },
   { key: 'tags', label: '标签', render: (r) => tagsHTML(r.l.tags) },
   { key: 'owners', label: '责任人', sortable: true, sortVal: (r) => r.l.dev_owner || '', render: (r) => ownerCell(r.l.dev_owner, r.l.test_owner) },
   { key: 'batches', label: '扫描批次', thStyle: 'min-width:180px', render: (r) => r.batchTags },
@@ -739,6 +881,44 @@ async function submitBatchDelLibs() {
     closeModal(); alert(`已删除 ${(PG._delIds || []).length} 个库`); pageDash();
   } catch (err) { alert(err.message); }
 }
+// openAssignVendor：勾选库批量分配/改派给供应商（admin，权限 G2；一库一家，历史数据跟着库走）
+async function openAssignVendor() {
+  const ids = dashCheckedLibs();
+  if (!ids.length) return alert('先勾选要分配的库');
+  const names = (PG.libs || []).filter((l) => ids.includes(l.id)).map((l) => l.name);
+  let vendors = [];
+  try { vendors = await api('/api/vendors'); } catch (err) { return alert(err.message); }
+  if (!vendors.length) return alert('还没有供应商公司，请先在 admin 页「账号管理」卡新建');
+  openModal(`
+    <div class="modal-h"><b>分配库给供应商</b><div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
+    <div class="modal-b">
+      <div class="f-row"><label>已选 ${ids.length} 个库</label>
+        <div class="mono" style="font-size:12px;max-height:120px;overflow:auto">${names.map(esc).join('<br>')}</div></div>
+      <div class="f-row"><label>供应商公司</label><select id="av_vendor">
+        ${vendors.map((v) => `<option value="${v.id}">${esc(v.name)}（组织 ID ${v.seq}）</option>`).join('')}</select></div>
+      <div class="hint">一库一家：分配后该供应商可见并可确认这些库的全部数据（含历史）；改派/收回即时生效。</div>
+    </div>
+    <div class="modal-f"><button class="btn" onclick="closeModal()">取消</button>
+      <button class="btn btn-pri" onclick="submitAssignVendor()">分配</button></div>`);
+  PG._avIds = ids;
+}
+async function submitAssignVendor() {
+  try {
+    const r = await apiPut('/api/libraries/assign-vendor', { library_ids: PG._avIds || [], vendor_id: document.getElementById('av_vendor').value });
+    closeModal(); alert(`已分配 ${r.assigned} 个库`); pageDash();
+  } catch (err) { alert(err.message); }
+}
+// revokeVendor：勾选库收回分配（vendor_id 置空=我方直管；供应商立即不可见，数据保留）
+async function revokeVendor() {
+  const ids = dashCheckedLibs();
+  if (!ids.length) return alert('先勾选要收回的库');
+  const names = (PG.libs || []).filter((l) => ids.includes(l.id)).filter((l) => l.vendor_name).map((l) => `${l.name}（${l.vendor_name}）`);
+  if (!confirm(`收回 ${ids.length} 个库的供应商分配？${names.length ? '\n当前归属：\n' + names.join('\n') : ''}\n收回后供应商立即不可见，数据保留。`)) return;
+  try {
+    const r = await apiPut('/api/libraries/assign-vendor', { library_ids: ids, vendor_id: '' });
+    alert(`已收回 ${r.assigned} 个库`); pageDash();
+  } catch (err) { alert(err.message); }
+}
 async function pageDash() {
   const _s = PG._seq;
   setNav('dash'); setCrumb('工作台');
@@ -763,6 +943,7 @@ async function pageDash() {
     const rows = libs
       .filter((l) => {
         if (df.type && l.project_type !== df.type) return false;
+        if (!matchVendor(l, df.vendor)) return false;
         if (df.owner) {
           const o = df.owner.toLowerCase();
           if (!((l.dev_owner || '').toLowerCase().includes(o) || (l.test_owner || '').toLowerCase().includes(o))) return false;
@@ -814,6 +995,7 @@ async function pageDash() {
       </div>
       <div class="filter-bar">
         ${fItem('库类型', `<select id="d_type" style="width:auto"><option value="">全部</option>${['rn', 'flutter', 'sdk'].map((t) => `<option value="${t}" ${df.type === t ? 'selected' : ''}>${t.toUpperCase()}</option>`).join('')}</select>`)}
+        ${vendorFilterHTML('d_vendor', libs, df.vendor)}
         ${fItem('负责人', `<input type="text" id="d_owner" placeholder="开发/测试" style="width:120px" value="${esc(df.owner || '')}">`)}
         ${fItem('标签', msHTML('d_tags', dashTagOpts, df.tags || []))}
         ${fItem('待办', msHTML('d_todo', ['有待确认问题', '有待确认修复组'], df.todo))}
@@ -828,16 +1010,18 @@ async function pageDash() {
           ${isAdmin() ? '<button class="btn btn-sm" onclick="openAddLib()">+ 注册库</button>' : ''}
         </div>
       </div>
-      ${isAdmin() ? `<div style="display:flex;gap:8px;margin-bottom:10px;align-items:center">
+      ${isAdmin() || isVendorAdmin() ? `<div style="display:flex;gap:8px;margin-bottom:10px;align-items:center">
         <button class="btn btn-sm" id="assignDevBtn">指派开发责任人</button>
         <button class="btn btn-sm" id="assignTestBtn">指派测试责任人</button>
-        <button class="btn btn-sm" id="batchDelLibs" style="color:var(--bad)">批量删除</button>
-        <span class="muted" style="font-size:12px">勾选行后批量操作；批量删除为软删级联，需二次确认</span>
+        ${isAdmin() ? `<button class="btn btn-sm" id="assignVendorBtn">分配给供应商…</button>
+        <button class="btn btn-sm" id="revokeVendorBtn">收回分配</button>
+        <button class="btn btn-sm" id="batchDelLibs" style="color:var(--bad)">批量删除</button>` : ''}
+        <span class="muted" style="font-size:12px">勾选行后批量操作${isAdmin() ? '；批量删除为软删级联，需二次确认' : '（仅本方库）'}</span>
       </div>` : ''}
       <div class="card">
         <div class="card-h"><b>库列表</b><span class="mono" style="font-weight:400">${sorted.length} / ${libs.length} 库</span></div>
         <div class="card-b" style="padding:0" id="dashTableBox">
-        ${tableHTML('dash', isAdmin() ? [DASH_CHK, ...DASH_COLUMNS] : DASH_COLUMNS, sorted, df)}
+        ${tableHTML('dash', ((isAdmin() || isVendorAdmin()) ? [DASH_CHK, ...DASH_COLUMNS] : DASH_COLUMNS).filter((c) => c.key !== 'vendor' || !isVendor()), sorted, df)}
         </div>
       </div>`);
     if (_s !== PG._seq) return;
@@ -845,6 +1029,7 @@ async function pageDash() {
     bindSort(document.getElementById('dashTableBox'), df, pageDash);
     const apply = () => {
       df.type = document.getElementById('d_type').value;
+      df.vendor = (document.getElementById('d_vendor') || {}).value || '';
       df.owner = document.getElementById('d_owner').value.trim();
       df.todo = msValue(null, 'd_todo'); df.tags = msValue(null, 'd_tags');
       df.branch = document.getElementById('d_branch').value.trim();
@@ -854,12 +1039,16 @@ async function pageDash() {
     };
     document.getElementById('dApply').onclick = apply;
     document.getElementById('dMine').onclick = () => { df.owner = me.username; pageDash(); };
-    if (isAdmin()) {
+    if (isAdmin() || isVendorAdmin()) {
       document.getElementById('assignDevBtn').onclick = () => openAssignOwner('dev');
       document.getElementById('assignTestBtn').onclick = () => openAssignOwner('test');
-      document.getElementById('batchDelLibs').onclick = batchDelLibs;
+      if (isAdmin()) {
+        document.getElementById('assignVendorBtn').onclick = openAssignVendor;
+        document.getElementById('revokeVendorBtn').onclick = revokeVendor;
+        document.getElementById('batchDelLibs').onclick = batchDelLibs;
+      }
     }
-    document.getElementById('dClear').onclick = () => { PG.dashFilter = { type: '', owner: '', todo: [], tags: [], q: '', branch: '', pusher: '', sort: df.sort, desc: df.desc }; pageDash(); };
+    document.getElementById('dClear').onclick = () => { PG.dashFilter = { type: '', vendor: '', owner: '', todo: [], tags: [], q: '', branch: '', pusher: '', sort: df.sort, desc: df.desc }; pageDash(); };
     // 导出：跟随当前已应用的筛选（dashFilter；后端同口径，注意「只看我的/待办」不在导出参数内）
     document.getElementById('dExport').onclick = () => {
       const p = new URLSearchParams();
@@ -905,6 +1094,16 @@ async function submitAddLib() {
 }
 
 // ---------- 问题类型枚举管理（admin；addPtype/delPtype 直接改 PG.problemTypes 经 savePtypes 立即保存） ----------
+// appendPtype 平台配置页的追加入口（非 admin 的开发角色；与确认面板「+」同走 POST 追加通道，只能加不能删）
+async function appendPtype() {
+  const v = document.getElementById('pt_append').value.trim();
+  if (!v) return alert('类型名不能为空');
+  try {
+    const r = await apiPost('/api/meta/problem-types', { type: v });
+    PG.problemTypes = r.types;
+    pageListConf();
+  } catch (err) { alert(err.message); }
+}
 function addPtype() {
   openModal(`
     <div class="modal-h"><b>新增问题类型</b><div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
@@ -928,7 +1127,7 @@ async function savePtypes(reload) {
   try {
     await apiPut('/api/admin/problem-types', { types: PG.problemTypes });
     await loadAliases(); // 顺带刷新 PG.problemTypes
-    if (reload) pageAdmin();
+    if (reload) pageListConf();
   } catch (err) { alert(err.message); }
 }
 
@@ -1170,10 +1369,11 @@ function ledgerTabHTML() {
     }).join('')}`;
 }
 // 开发确认单元格：已确认=彩色 tag；未确认=虚线按钮；有权限可点击进详情确认，无权限纯文本
+// 权限 G4：row.writable 后端按「角色×库归属」算好下发，无该字段的老行按现状角色门兜底
 function ccFindCell(x) {
   const val = x.dev_verdict;
   const pending = !val || val === '待确认';
-  if (!canDev()) return pending ? tag('t-gray', '待确认') : verdictTag(val);
+  if (!canDev() || x.writable === false) return pending ? tag('t-gray', '待确认') : verdictTag(val);
   if (pending) return `<button class="cc-btn" title="进入详情页确认" onclick="go('#/issue/${x.id}')">待确认</button>`;
   return `<span class="cc-val" title="进入详情页确认" onclick="go('#/issue/${x.id}')">${verdictTag(val)}</span>`;
 }
@@ -1195,14 +1395,14 @@ function timeCell(at) {
 function ccCaseCell(c, typ) {
   const val = c.test_result;
   const pending = !val || val === '待测试';
-  if (!canTest()) return pending ? tag('t-gray', '待测试') : resultTag(val);
+  if (!canTest() || c.writable === false) return pending ? tag('t-gray', '待测试') : resultTag(val);
   if (pending) return `<button class="cc-btn" title="进入详情页确认" onclick="go('#/case/${typ}/${c.id}')">待测试</button>`;
   return `<span class="cc-val" title="进入详情页确认" onclick="go('#/case/${typ}/${c.id}')">${resultTag(val)}</span>`;
 }
 // 开发确认列单元格（M11）：默认文案「待确认」（区别于测试执行「待测试」），第二行显示确认类型
 function ccDevCaseCell(c, typ) {
   const pending = !c.dev_result || c.dev_result === '待测试';
-  if (!canDev()) return pending ? tag('t-gray', '待确认') : resultTag(c.dev_result);
+  if (!canDev() || c.writable === false) return pending ? tag('t-gray', '待确认') : resultTag(c.dev_result);
   if (pending) return `<button class="cc-btn" title="进入详情页确认" onclick="go('#/case/${typ}/${c.id}')">待确认</button>`;
   return `<span class="cc-val" title="进入详情页确认" onclick="go('#/case/${typ}/${c.id}')">${resultTag(c.dev_result)}</span>`;
 }
@@ -1212,7 +1412,7 @@ function ccConfirmTypeCell(c) {
 }
 function ccSuiteCell(c, role) {
   const val = role === 'dev' ? c.dev_result : c.test_result;
-  const can = role === 'dev' ? canDev() : canTest();
+  const can = (role === 'dev' ? canDev() : canTest()) && c.writable !== false;
   const pending = !val || val === '待测试';
   if (!can) return pending ? tag('t-gray', '待测试') : resultTag(val);
   // 行内展开编辑器（页面内联，与详情页吸顶面板同字段）
@@ -1542,7 +1742,7 @@ async function pageIssue(id) {
         ${problemTypeTag(x.problem_type)}${x.dev_severity ? severityTag(x.dev_severity) : ''}${statusTag(x.derived_status)}
         ${x.needs_review ? `<span title="扫描产物已更新且此前已有确认，请重新复核（重新确认后标记消失）">${tag('t-warn', '需复核')}</span>` : ''}
         <div class="spacer"></div>
-        ${x.problem_type === 'case_found' ? `<button class="btn btn-sm" style="color:var(--bad)" onclick="deleteCaseFoundIssue('${x.id}','${jsStr(x.finding_key)}')">删除问题</button>` : ''}
+        ${x.problem_type === 'case_found' && x.writable !== false ? `<button class="btn btn-sm" style="color:var(--bad)" onclick="deleteCaseFoundIssue('${x.id}','${jsStr(x.finding_key)}')">删除问题</button>` : ''}
       </div>
       <div class="card"><div class="card-b">
         <b style="font-size:15px">${esc(x.title)}</b>
@@ -1833,7 +2033,7 @@ function issueCaseBodiesHTML(x) {
 
 // 右侧吸顶确认面板：白盒问题仅开发单侧确认（终版单一口径 dev_verdict），内联编辑（不用弹窗，方便对照左侧内容）
 function issueConfirmPanel(x) {
-  const can = canDev();
+  const can = canDev() && x.writable !== false; // G4：writable=false（别家库/只读视角）出只读视图
   const verdict = x.dev_verdict;
   const done = verdict && verdict !== '待确认';
   const by = x.dev_confirmed_by;
@@ -1872,7 +2072,7 @@ function issueConfirmPanel(x) {
     <div class="f-row"><label>修复方案</label><textarea id="ic_dev_fix_plan" placeholder="拟采用的修复思路">${esc(x.dev_fix_plan || '')}</textarea></div>
     <div class="f-row"><label>相关资料</label><textarea id="ic_dev_links" placeholder="链接/资料，每行一条">${esc(x.dev_ref_links || '')}</textarea></div>
     <div class="f-row"><label>说明</label><textarea id="ic_dev_note">${esc(x.dev_note || '')}</textarea></div>
-    <button class="btn btn-pri btn-sm" onclick="issueConfirmSave()">${done ? '修改确认' : '保存确认'}</button>
+    <button class="btn btn-pri btn-sm" onclick="issueConfirmSave()">${done ? '保存修改' : '保存确认'}</button>
   </div></div>`;
 }
 
@@ -1901,7 +2101,7 @@ function issueFixHTML(x) {
     <div class="card"><div class="card-h"><b>关联修复组</b><span class="link" onclick="go('#/fixgroup/${g.id}')">${esc(g.title)}</span>
       ${statusTag(g.status)}
       <div class="spacer"></div>
-      ${canDev() ? `<button class="btn btn-sm" onclick="unlinkIssueGroup('${g.id}','${x.id}')">解除关联</button>` : ''}</div><div class="card-b">
+      ${canDev() && x.writable !== false ? `<button class="btn btn-sm" onclick="unlinkIssueGroup('${g.id}','${x.id}')">解除关联</button>` : ''}</div><div class="card-b">
       ${(g.commits || []).map((c) => `
         <div class="commit">
           <div class="msg">${esc(c.message)}</div>
@@ -1930,7 +2130,7 @@ function issueFixHTML(x) {
   ].join('');
   return `
     ${groups || '<div class="card"><div class="empty">尚未关联修复组</div></div>'}
-    ${canDev() ? `<div style="margin-bottom:16px"><button class="btn btn-sm btn-pri" onclick="openLinkGroup('${x.id}','${jsStr(x.finding_key)}')">+ 关联修复组</button></div>` : ''}
+    ${canDev() && x.writable !== false ? `<div style="margin-bottom:16px"><button class="btn btn-sm btn-pri" onclick="openLinkGroup('${x.id}','${jsStr(x.finding_key)}')">+ 关联修复组</button></div>` : ''}
     <div class="card"><div class="card-h"><b>验证链</b></div><div class="card-b" style="padding:0">
     <table><tr><th>环节</th><th>条目</th><th>开发结果</th><th>测试结果</th></tr>${chain || emptyRow(4)}</table>
     </div></div>`;
@@ -2056,10 +2256,10 @@ async function pageCase(typ, id) {
       </div>
       <div class="card"><div class="card-h"><b>关联</b>
         <div class="spacer"></div>
-        ${typ === 'demo'
+        ${c.writable === false ? '' : (typ === 'demo'
           // M6：demo 天然关联问题（finding_id），转出/关联只是兜底场景，按钮弱化不加 btn-pri
           ? `<button class="btn btn-sm" onclick="openToIssue()">转问题 / 关联问题</button>`
-          : (failed ? `<button class="btn btn-sm btn-pri" onclick="openToIssue()">转问题 / 关联问题</button>` : `<button class="btn btn-sm" onclick="openToIssue()">转问题 / 关联问题</button>`)}
+          : (failed ? `<button class="btn btn-sm btn-pri" onclick="openToIssue()">转问题 / 关联问题</button>` : `<button class="btn btn-sm" onclick="openToIssue()">转问题 / 关联问题</button>`))}
       </div><div class="card-b">
         ${typ === 'demo' ? `<div class="hint" style="margin-bottom:8px">Demo 复现的问题通常已由开发在白盒问题侧确认；仅当暴露出关联问题之外的新缺陷时才转出。</div>` : ''}
         ${(c.linked_issues || []).length ? `<div class="kv">
@@ -2068,7 +2268,7 @@ async function pageCase(typ, id) {
             <span class="link mono" onclick="go('#/issue/${l.finding_id}')">${esc(l.finding_key)}</span>
             ${l.role === 'source' ? tag('t-pri', '转出') : tag('t-gray', '关联')}
             <span class="mono" style="font-size:12px;color:var(--sub)"> ${esc(l.created_by || '')} · ${fmtTime(l.created_at)}</span>
-            <button class="btn btn-sm" style="margin-left:8px" onclick="unlinkCaseIssue('${l.finding_id}','${jsStr(l.finding_key)}')">解除</button></div>`).join('')}
+            ${c.writable === false ? '' : `<button class="btn btn-sm" style="margin-left:8px" onclick="unlinkCaseIssue('${l.finding_id}','${jsStr(l.finding_key)}')">解除</button>`}</div>`).join('')}
         </div>` : '<div class="empty" style="padding:8px 0">尚未关联问题</div>'}
       </div></div>`);
   } catch (err) { pageError(err); }
@@ -2077,7 +2277,7 @@ async function pageCase(typ, id) {
 function caseConfirmPanel(c, typ) {
   const sec = (role, title) => {
     const isDev = role === 'dev';
-    const can = isDev ? canDev() : canTest();
+    const can = (isDev ? canDev() : canTest()) && c.writable !== false; // G4 行级可写
     const result = isDev ? c.dev_result : c.test_result;
     const done = result && result !== '待测试';
     const by = isDev ? c.dev_by : c.test_by;
@@ -2117,7 +2317,7 @@ function caseConfirmPanel(c, typ) {
       <div class="f-row"><label>修复方案</label><textarea id="cc_dev_fix_plan" placeholder="拟采用的修复思路">${esc(c.dev_fix_plan || '')}</textarea></div>
       <div class="f-row"><label>相关资料</label><textarea id="cc_dev_links" placeholder="链接/资料，每行一条">${esc(c.dev_ref_links || '')}</textarea></div>` : ''}
       <div class="f-row"><label>${isDev ? '说明' : '备注'}</label><textarea id="cc_${role}_note">${esc(note || '')}</textarea></div>
-      <button class="btn btn-pri btn-sm" onclick="caseConfirmSave('${typ}','${role}')">${done ? '修改结果' : '保存结果'}</button></div>`;
+      <button class="btn btn-pri btn-sm" onclick="caseConfirmSave('${typ}','${role}')">${done ? '保存修改' : '保存结果'}</button></div>`;
     }
     return `<details open style="border:1px solid var(--line);border-radius:8px;padding:8px 12px;margin-bottom:10px">${head}${body}</details>`;
   };
@@ -2300,12 +2500,13 @@ async function deleteCaseFoundIssue(id, key) {
 }
 
 // ==================== 6. 修复组列表 #/fixgroups ====================
-PG.fgFilter = PG.fgFilter || { library_id: '', lib_type: '', tags: [], status: [], ai: [], source: [], q: '', author: '', batch: '', sort: 'created_at', desc: true };
+PG.fgFilter = PG.fgFilter || { library_id: '', lib_type: '', vendor: '', tags: [], status: [], ai: [], source: [], q: '', author: '', batch: '', sort: 'created_at', desc: true };
 const FG_AI_OPTS = [['done', '已预审'], ['pending', '预审中'], ['failed', '预审失败'], ['none', '未预审']];
 // FG_COLUMNS 修复组列定义
 const FG_COLUMNS = [
   { key: 'title', label: '修复组', sortable: true, sortVal: (g) => g.title, cls: 'desc-cell', title: (g) => g.title, render: (g) => `<div class="clamp2"><span class="link" onclick="go('#/fixgroup/${g.id}')"><b>${esc(g.title)}</b></span></div><div class="mono" style="font-size:11px">${esc(g.id.slice(0, 8))}</div>` },
   { key: 'library', label: '库', sortable: true, sortVal: (g) => g.library_name, render: (g) => esc(g.library_name) },
+  { key: 'vendor', label: '归属方', sortable: true, sortVal: (g) => g._vendor || '', render: (g) => vendorTag(g._vendor) },
   { key: 'source', label: '来源', sortable: true, sortVal: (g) => g.source || 'commit', render: (g) => g.source === 'pr'
     ? (safeUrl(g.pr_url) ? `<a href="${esc(g.pr_url)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">${tag('t-purple', 'PR #' + g.pr_number)}</a>` : tag('t-purple', 'PR'))
     : tag('t-gray', '扫描') },
@@ -2334,12 +2535,14 @@ async function pageFixGroups() {
     if (!Array.isArray(ff.source)) ff.source = [];
     if (!Array.isArray(ff.tags)) ff.tags = [];
     const libById = {}; libs.forEach((l) => { libById[l.id] = l; });
+    groups.forEach((g) => { g._vendor = (libById[g.library_id] || {}).vendor_name || ''; }); // 归属方列数据
     // 「库」选择器随库类型收敛；已选库不在类型内时清掉（否则选项与数据筛选自相矛盾）
     if (ff.library_id && ff.lib_type && lt[ff.library_id] !== ff.lib_type) ff.library_id = '';
     // 标签选项同样随库类型收敛 + 已选标签剪枝
     const fgTagOpts = libTagOptions(typeLibs(libs, lt, ff.lib_type));
     if (Array.isArray(ff.tags)) ff.tags = ff.tags.filter((t) => fgTagOpts.includes(t));
     const list = groups.filter((g) =>
+      matchVendor(libById[g.library_id] || {}, ff.vendor) &&
       libHasTag(libById[g.library_id] || {}, ff.tags) &&
       (!ff.status.length || ff.status.includes(g.status)) &&
       (!ff.source.length || ff.source.includes(g.source || 'commit')) &&
@@ -2353,11 +2556,12 @@ async function pageFixGroups() {
     renderIntoS(_s, `
       <div class="hint" style="display:flex;align-items:center">修复组两个来源：<b>PR 驱动</b>（目标仓白名单 PR 自动建组，同标题跨分支自动并组，merged 自动修复完成）；<b>扫描聚合</b>（存量，私仓 commit 同作者 + 72h 窗口 + 标题/文件相似）。组级一次确认，组内继承关联。
         <div class="spacer"></div>
-        ${canDev() && groups.some((g) => g.ai_precheck_status === 'failed' || !g.ai_precheck_status) ? '<button class="btn btn-sm" onclick="retryAllPrecheck()">重试全部失败/未预审</button>' : ''}
+        ${isAdmin() && groups.some((g) => g.ai_precheck_status === 'failed' || !g.ai_precheck_status) ? '<button class="btn btn-sm" onclick="retryAllPrecheck()">重试全部失败/未预审</button>' : ''}
         ${isAdmin() ? '<button class="btn btn-sm" onclick="regroupPRs()">重排 PR 组</button>' : ''}</div>
       <div class="filter-bar">
         ${fItem('库', `<input type="hidden" id="fg_lib">${pickHTML('fgLib', typeLibs(libs, lt, ff.lib_type).map((l) => ({ id: l.id, name: l.name })), ff.library_id, '全部', (id) => { document.getElementById('fg_lib').value = id; })}`)}
         ${fItem('库类型', `<select id="fg_type" style="width:auto">${libTypeOpts(ff.lib_type || '')}</select>`)}
+        ${vendorFilterHTML('fg_vendor', libs, ff.vendor)}
         ${fItem('标签', msHTML('fg_tags', fgTagOpts, ff.tags))}
         ${fItem('修复状态', msHTML('fg_status', ['待确认', '修复中', '修复完成'], ff.status))}
         ${fItem('AI 预审', msHTML('fg_ai', FG_AI_OPTS, ff.ai))}
@@ -2382,6 +2586,7 @@ async function pageFixGroups() {
     const apply = () => {
       ff.library_id = document.getElementById('fg_lib').value;
       ff.lib_type = document.getElementById('fg_type').value;
+      ff.vendor = (document.getElementById('fg_vendor') || {}).value || '';
       ff.tags = msValue(null, 'fg_tags');
       ff.status = msValue(null, 'fg_status'); ff.ai = msValue(null, 'fg_ai'); ff.source = msValue(null, 'fg_source');
       ff.author = document.getElementById('fg_author').value.trim();
@@ -2391,7 +2596,7 @@ async function pageFixGroups() {
     };
     document.getElementById('fgApply').onclick = apply;
     document.getElementById('fgClear').onclick = () => {
-      PG.fgFilter = { library_id: '', lib_type: '', tags: [], status: [], ai: [], source: [], q: '', author: '', batch: '', sort: ff.sort, desc: ff.desc };
+      PG.fgFilter = { library_id: '', lib_type: '', vendor: '', tags: [], status: [], ai: [], source: [], q: '', author: '', batch: '', sort: ff.sort, desc: ff.desc };
       pageFixGroups();
     };
     bindEnter(['fg_author', 'fg_batch', 'fg_q'], apply);
@@ -2446,7 +2651,7 @@ async function pageFixGroup(id) {
     } catch { PG.fgAiUnmatched = []; }
     setCrumb(`修复组 · ${esc(g.title)}`);
     const isPRGroup = g.source === 'pr';
-    const editable = canDev() && ((g.commits || []).length > 0 || isPRGroup);
+    const editable = canDev() && g.writable !== false && ((g.commits || []).length > 0 || isPRGroup); // G4 行级可写
     const commitCards = (g.commits || []).map((c) => {
       const ov = PG.fgOverrides[c.id] || [];
       return `
@@ -2467,8 +2672,8 @@ async function pageFixGroup(id) {
         ${isPRGroup ? tag('t-purple', 'PR 驱动') : tag('t-gray', '扫描聚合')}${statusTag(g.status)}${aiPrecheckTag(g.ai_precheck_status)}
         ${isPRGroup && safeUrl(g.pr_url) ? `<a class="btn btn-sm" href="${esc(g.pr_url)}" target="_blank" rel="noopener noreferrer">PR #${g.pr_number} ↗</a>` : ''}
         <div class="spacer"></div>
-        ${g.status === '修复完成' && canDev() ? `<button class="btn btn-sm" onclick="reopenGroup('${g.id}')">重开</button>` : ''}
-        ${canDev() ? `<button class="btn btn-sm" onclick="delFixGroup('${g.id}')">删组</button>` : ''}
+        ${g.status === '修复完成' && canDev() && g.writable !== false ? `<button class="btn btn-sm" onclick="reopenGroup('${g.id}')">重开</button>` : ''}
+        ${canDev() && g.writable !== false ? `<button class="btn btn-sm" onclick="delFixGroup('${g.id}')">删组</button>` : ''}
       </div>
       ${g.ai_precheck_status === 'failed' ? `<div class="hint" style="display:flex;align-items:center">⚠ AI 预审失败：后端登录态可能过期，已降级为手动全选确认。
         <div class="spacer"></div>${editable ? `<button class="btn btn-sm" onclick="retryPrecheck('${g.id}')">重试预审</button>` : ''}</div>` : ''}
@@ -2695,12 +2900,13 @@ async function reopenGroup(id) {
 
 // ==================== 7.2 问题总表 #/allfindings（跨库检索，姊妹工程 viewTotal 对应物） ====================
 // 筛选为应用制：控件改动只写暂存区，点「筛选」（或输入框回车）统一生效；枚举类为多选下拉。
-PG.afFilter = PG.afFilter || { library_id: '', lib_type: '', tags: [], derived: [], severity: [], verdict: [], owner: '', q: '', confirmed_by: '', confirmed: 'yes', from: '', to: '', page: 1, page_size: 50, sort: 'updated_at', desc: true };
+PG.afFilter = PG.afFilter || { library_id: '', lib_type: '', vendor: '', tags: [], derived: [], severity: [], verdict: [], owner: '', q: '', confirmed_by: '', confirmed: 'yes', from: '', to: '', page: 1, page_size: 50, sort: 'updated_at', desc: true };
 // AF_COLUMNS 列定义（key 与后端排序白名单 findingSorts 对应才标 sortable）
 const AF_COLUMNS = [
   { key: 'finding_key', label: '编号', sortable: true, cls: 'mono', thStyle: 'white-space:nowrap;min-width:150px', render: (x) => `<span class="link mono" onclick="go('#/issue/${x.id}')"><b>${esc(x.finding_key)}</b></span>` },
   { key: 'title', label: '标题', sortable: true, cls: 'desc-cell', title: (x) => x.title, render: (x) => `<div class="clamp2"><b>${esc(x.title)}</b></div>${x.needs_review ? tag('t-warn', '需复核') : ''}` },
   { key: 'library', label: '库 / 分支', sortable: true, render: (x) => `<span style="font-size:12px;font-weight:600">${esc(x.library_name || '')}</span><div style="font-size:11px">${x.framework_version ? `<span class="tag t-gray" style="font-size:10px">${esc(x.framework_version)}</span> ` : ''}<span class="mono btag" style="color:var(--sub)" title="${esc(x.branch_name || '')}">${esc(x.branch_name || '')}</span></div>` },
+  { key: 'vendor', label: '归属方', render: (x) => vendorTag((PG._afVendor || {})[x.library_id]) },
   { key: 'problem_type', label: '扫描类型', render: (x) => problemTypeTag(x.problem_type) },
   { key: 'severity', label: '等级', sortable: true, render: (x) => x.dev_severity ? severityTag(x.dev_severity) : '' },
   { key: 'owners', label: '负责人', render: (x) => ownerCell(x.dev_owner, x.test_owner) },
@@ -2721,6 +2927,7 @@ function afQS(f) {
   };
   const p = new URLSearchParams();
   p.set('library_id', f.library_id); p.set('lib_type', f.lib_type || ''); p.set('tags', (f.tags || []).join(','));
+  p.set('vendor', f.vendor || ''); // 归属方：'' / '_ours' / 供应商 ID
   p.set('derived_status', (f.derived || []).join(',')); p.set('severity', (f.severity || []).join(','));
   p.set('verdict', (f.verdict || []).join(','));
   p.set('owner', f.owner || ''); p.set('q', f.q || ''); p.set('confirmed_by', f.confirmed_by || '');
@@ -2740,6 +2947,7 @@ async function pageAllFindings() {
       api(`/api/findings?${afQS(f)}`), api('/api/libraries'), api('/api/meta/filters'),
     ]);
     const lt = libTypeMap(libs);
+    PG._afVendor = {}; libs.forEach((l) => { PG._afVendor[l.id] = l.vendor_name || ''; }); // 归属方列数据
     // 「库」选择器随库类型收敛；已选库不在类型内时清掉
     if (f.library_id && f.lib_type && lt[f.library_id] !== f.lib_type) f.library_id = '';
     // 标签选项同样随库类型收敛 + 已选标签剪枝
@@ -2750,6 +2958,7 @@ async function pageAllFindings() {
         ${fItem('口径', `<select id="af_confirmed" style="width:auto">${[['yes', '确认问题'], ['candidate', '候选'], ['', '全部']].map(([v, t]) => `<option value="${v}" ${(f.confirmed || '') === v ? 'selected' : ''}>${t}</option>`).join('')}</select>`)}
         ${fItem('库', `<input type="hidden" id="af_lib">${pickHTML('afLib', typeLibs(libs, lt, f.lib_type).map((l) => ({ id: l.id, name: l.name })), f.library_id, '全部', (id) => { document.getElementById('af_lib').value = id; })}`)}
         ${fItem('库类型', `<select id="af_type" style="width:auto">${libTypeOpts(f.lib_type || '')}</select>`)}
+        ${!isVendor() ? fItem('归属方', `<select id="af_vendor" style="width:auto"><option value="">全部</option><option value="_ours" ${f.vendor === '_ours' ? 'selected' : ''}>平台方</option>${[...new Map(libs.filter((l) => l.vendor_id).map((l) => [l.vendor_id, l.vendor_name]))].map(([id, nm]) => `<option value="${id}" ${f.vendor === id ? 'selected' : ''}>${esc(nm)}</option>`).join('')}</select>`) : ''}
         ${fItem('标签', msHTML('af_tags', afTagOpts, f.tags || []))}
         ${fItem('综合状态', msHTML('af_derived', meta.derived_statuses || [], f.derived))}
         ${fItem('等级', msHTML('af_sev', meta.severities || [], f.severity))}
@@ -2779,6 +2988,7 @@ async function pageAllFindings() {
       f.confirmed = document.getElementById('af_confirmed').value;
       f.library_id = document.getElementById('af_lib').value;
       f.lib_type = document.getElementById('af_type').value;
+      f.vendor = (document.getElementById('af_vendor') || {}).value || '';
       f.tags = msValue(null, 'af_tags');
       f.derived = msValue(null, 'af_derived'); f.severity = msValue(null, 'af_sev'); f.verdict = msValue(null, 'af_verdict');
       f.owner = document.getElementById('af_owner').value.trim();
@@ -2789,7 +2999,7 @@ async function pageAllFindings() {
     };
     document.getElementById('afApply').onclick = apply;
     document.getElementById('afClear').onclick = () => {
-      PG.afFilter = { library_id: '', lib_type: '', tags: [], derived: [], severity: [], verdict: [], owner: '', q: '', confirmed_by: '', confirmed: 'yes', from: '', to: '', page: 1, page_size: f.page_size, sort: 'updated_at', desc: true };
+      PG.afFilter = { library_id: '', lib_type: '', vendor: '', tags: [], derived: [], severity: [], verdict: [], owner: '', q: '', confirmed_by: '', confirmed: 'yes', from: '', to: '', page: 1, page_size: f.page_size, sort: 'updated_at', desc: true };
       pageAllFindings();
     };
     document.getElementById('afExport').onclick = () => { location.href = '/api/export/whitebox.xlsx?' + afQS(f); };
@@ -2835,12 +3045,15 @@ async function pageTestSuites() {
   setNav('testsuites'); setCrumb('验证测试集');
   renderIntoS(_s, '<div class="empty">加载中…</div>');
   try {
-    const [batches, counts] = await Promise.all([
+    const [batches, counts, tsLibs] = await Promise.all([
       allBatches(),
       api('/api/test-suites/counts').catch(() => ({})), // 各批次测试集条数（批量接口，一次请求）
+      api('/api/libraries'), // 归属方筛选用（库 id → 归属）
     ]);
+    const tsLibById = {}; tsLibs.forEach((l) => { tsLibById[l.id] = l; });
     PG.tsType = PG.tsType ?? '';
-    const viewBatches = batches.filter((b) => !PG.tsType || b.library_type === PG.tsType);
+    PG.tsVendor = PG.tsVendor ?? '';
+    const viewBatches = batches.filter((b) => (!PG.tsType || b.library_type === PG.tsType) && matchVendor(tsLibById[b.library_id] || {}, PG.tsVendor));
     if (!PG.tsBatch || !viewBatches.some((b) => b.id === PG.tsBatch)) {
       const withData = viewBatches.find((b) => counts[b.id] > 0);
       PG.tsBatch = withData ? withData.id : (viewBatches[0] && viewBatches[0].id);
@@ -2880,6 +3093,7 @@ async function pageTestSuites() {
           ? pickHTML('tsBatch', viewBatches.map((b) => ({ id: b.id, name: `${b.library_name} · ${b.branch_name}（${counts[b.id] || 0} 条）` })), PG.tsBatch, '', (id) => { PG.tsBatch = id; pageTestSuites(); })
           : '<span class="mono">暂无批次</span>')}
         ${fItem('库类型', `<select id="ts_type" style="width:auto">${libTypeOpts(PG.tsType)}</select>`)}
+        ${vendorFilterHTML('ts_vendor', tsLibs, PG.tsVendor)}
         ${fItem('验证结果', msHTML('ts_result', ['通过', '不通过', '待测试'], tf.result))}
         ${fItem('关键字', `<input type="text" id="tsSearch" placeholder="用例/标题" style="width:170px" value="${esc(tf.q || '')}">`)}
         <div class="f-actions">
@@ -2894,31 +3108,33 @@ async function pageTestSuites() {
     document.querySelectorAll('#content .card-b').forEach((b2) => bindSort(b2, tf, pageTestSuites));
     const apply = () => {
       PG.tsType = document.getElementById('ts_type').value;
+      PG.tsVendor = (document.getElementById('ts_vendor') || {}).value || '';
       tf.result = msValue(null, 'ts_result');
       tf.q = document.getElementById('tsSearch').value.trim();
       pageTestSuites();
     };
     document.getElementById('tsApply').onclick = apply;
-    document.getElementById('tsClear').onclick = () => { PG.tsType = ''; PG.tsFilter = { result: [], q: '', sort: tf.sort, desc: tf.desc }; pageTestSuites(); };
+    document.getElementById('tsClear').onclick = () => { PG.tsType = ''; PG.tsVendor = ''; PG.tsFilter = { result: [], q: '', sort: tf.sort, desc: tf.desc }; pageTestSuites(); };
     bindEnter(['tsSearch'], apply);
     document.getElementById('ts_type').onchange = apply;
   } catch (err) { pageError(err); }
 }
 
 // ==================== 9. 目标库 PR #/prs ====================
-PG.prFilter = PG.prFilter || { library_id: '', lib_type: '', tags: [], status: [], result: [], branch: '', q: '', sort: 'submitted_at', desc: true };
+PG.prFilter = PG.prFilter || { library_id: '', lib_type: '', vendor: '', tags: [], status: [], result: [], branch: '', q: '', sort: 'submitted_at', desc: true };
 // PR_COLUMNS 目标库 PR 列定义
 const PR_COLUMNS = [
   { key: 'title', label: 'PR', sortable: true, sortVal: (p) => p.pr_title || p.pr_url, cls: 'desc-cell', title: (p) => p.pr_title || p.pr_url, render: (p) => `<div class="clamp2"><b>${esc(p.pr_title || p.pr_url)}</b></div><div class="mono" style="font-size:11px">${safeUrl(p.pr_url) ? `<a href="${esc(p.pr_url)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">${esc(p.pr_url.replace(/^https?:\/\//, ''))}</a>` : esc(p.pr_url)}</div>` },
   { key: 'author', label: '作者', sortable: true, sortVal: (p) => p.pr_author || '', render: (p) => esc(aliasName(p.pr_author)) },
   { key: 'library', label: '库 / 目标分支', sortable: true, sortVal: (p) => p.library_name, render: (p) => `${esc(p.library_name)}<div class="mono" style="font-size:11px">${esc(p.target_branch || '')}</div>` },
+  { key: 'vendor', label: '归属方', sortable: true, sortVal: (p) => p._vendor || '', render: (p) => vendorTag(p._vendor) },
   { key: 'group', label: '关联修复组', render: (p) => p.fix_group_id
     ? `<span class="link" onclick="event.stopPropagation();go('#/fixgroup/${p.fix_group_id}')">${esc(p.fix_group_title || p.fix_group_id.slice(0, 8))}</span>` : '<span class="mono">—</span>' },
   { key: 'status', label: '状态', sortable: true, sortVal: (p) => p.status, render: (p) => prStatusTag(p.status) },
   { key: 'upstream', label: '原库测试', render: (p) => upstreamResultTag(p.upstream_test_result) + (p.upstream_test_note ? `<div style="font-size:12px;color:var(--sub)" title="${esc(p.upstream_test_note)}">${esc(p.upstream_test_note.slice(0, 30))}</div>` : '') + confirmSub(p.updated_by, p.upstream_test_at) },
   { key: 'submitted_at', label: '录入', sortable: true, sortVal: (p) => p.submitted_at, cls: 'mono muted', render: (p) => fmtTime(p.submitted_at) + (p.submitted_by ? `<div style="font-size:11px">${esc(p.submitted_by)}</div>` : '') },
-  { key: '_act', label: '', always: true, render: (p) => `<button class="btn btn-sm" onclick="event.stopPropagation();openPRUpdate('${p.id}')">更新</button>
-    ${canDev() ? `<button class="btn btn-sm" onclick="event.stopPropagation();delPR('${p.id}')">删</button>` : ''}` },
+  { key: '_act', label: '', always: true, render: (p) => `${p.writable !== false ? `<button class="btn btn-sm" onclick="event.stopPropagation();openPRUpdate('${p.id}')">更新</button>` : ''}
+    ${canDev() && p.writable !== false ? `<button class="btn btn-sm" onclick="event.stopPropagation();delPR('${p.id}')">删</button>` : ''}` },
 ];
 LISTCOLS.prs = { label: '目标库 PR', columns: PR_COLUMNS.filter((c) => c.key !== '_act') };
 async function pagePRs() {
@@ -2932,12 +3148,14 @@ async function pagePRs() {
     if (!Array.isArray(pf.tags)) pf.tags = [];
     const lt = libTypeMap(libs);
     const libById = {}; libs.forEach((l) => { libById[l.id] = l; });
+    prs.forEach((p) => { p._vendor = (libById[p.library_id] || {}).vendor_name || ''; }); // 归属方列数据
     // 「库」选择器随库类型收敛；已选库不在类型内时清掉
     if (pf.library_id && pf.lib_type && lt[pf.library_id] !== pf.lib_type) pf.library_id = '';
     // 标签选项同样随库类型收敛 + 已选标签剪枝
     const prTagOpts = libTagOptions(typeLibs(libs, lt, pf.lib_type));
     if (Array.isArray(pf.tags)) pf.tags = pf.tags.filter((t) => prTagOpts.includes(t));
     const filtered = prs.filter((p) =>
+      matchVendor(libById[p.library_id] || {}, pf.vendor) &&
       libHasTag(libById[p.library_id] || {}, pf.tags) &&
       (!pf.library_id || p.library_id === pf.library_id) &&
       (!pf.lib_type || lt[p.library_id] === pf.lib_type) &&
@@ -2950,6 +3168,7 @@ async function pagePRs() {
       <div class="filter-bar">
         ${fItem('库', `<input type="hidden" id="pr_lib_f">${pickHTML('prLib', typeLibs(libs, lt, pf.lib_type).map((l) => ({ id: l.id, name: l.name })), pf.library_id, '全部', (id) => { document.getElementById('pr_lib_f').value = id; })}`)}
         ${fItem('库类型', `<select id="pr_type" style="width:auto">${libTypeOpts(pf.lib_type || '')}</select>`)}
+        ${vendorFilterHTML('pr_vendor', libs, pf.vendor)}
         ${fItem('标签', msHTML('pr_tags', prTagOpts, pf.tags))}
         ${fItem('状态', msHTML('pr_status', ['评审中', '已合入', '已关闭'], pf.status))}
         ${fItem('原库测试', msHTML('pr_result', ['待定', '通过', '不通过', '无结果'], pf.result))}
@@ -2974,6 +3193,7 @@ async function pagePRs() {
     const apply = () => {
       pf.library_id = document.getElementById('pr_lib_f').value;
       pf.lib_type = document.getElementById('pr_type').value;
+      pf.vendor = (document.getElementById('pr_vendor') || {}).value || '';
       pf.tags = msValue(null, 'pr_tags');
       pf.status = msValue(null, 'pr_status'); pf.result = msValue(null, 'pr_result');
       pf.branch = document.getElementById('pr_branch').value.trim();
@@ -2982,7 +3202,7 @@ async function pagePRs() {
     };
     document.getElementById('prApply').onclick = apply;
     document.getElementById('prClear').onclick = () => {
-      PG.prFilter = { library_id: '', lib_type: '', tags: [], status: [], result: [], branch: '', q: '', sort: pf.sort, desc: pf.desc };
+      PG.prFilter = { library_id: '', lib_type: '', vendor: '', tags: [], status: [], result: [], branch: '', q: '', sort: pf.sort, desc: pf.desc };
       pagePRs();
     };
     bindEnter(['pr_branch', 'pr_q'], apply);
@@ -3024,11 +3244,13 @@ async function submitAddPR() {
   } catch (err) { alert(err.message); }
 }
 // 更新 PR：状态（dev/admin）+ 原库测试结果与说明（三角色）+ 关联修复组（dev/admin，可补挂/改挂）
+// G4 行级可写：writable=false 的行进不来（列表不给出更新按钮）；dev 字段再叠加 canDev
 async function openPRUpdate(id) {
   const p = PG.prs.find((x) => x.id === id);
-  if (!p) return;
+  if (!p || p.writable === false) return;
+  const canDevFields = canDev() && p.writable !== false;
   let groupItems = null;
-  if (canDev()) {
+  if (canDevFields) {
     try {
       const groups = await api(`/api/fix-groups?library_id=${p.library_id}`);
       groupItems = groups.map((g) => ({ id: g.id, name: `${g.title}（${g.status}）` }));
@@ -3037,7 +3259,7 @@ async function openPRUpdate(id) {
   openModal(`
     <div class="modal-h"><b>更新 PR — ${esc(p.pr_title || p.pr_url)}</b><div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
     <div class="modal-b">
-      ${canDev() ? `<div class="f-row"><label>状态（dev/admin）</label>
+      ${canDevFields ? `<div class="f-row"><label>状态（dev/admin）</label>
         <select id="pu_status">${['评审中', '已合入', '已关闭'].map((s) => `<option ${s === p.status ? 'selected' : ''}>${s}</option>`).join('')}</select></div>
       <div class="f-row"><label>关联修复组（可补挂/改挂）</label>
         <input type="hidden" id="pu_group" value="${esc(p.fix_group_id || '')}">
@@ -3061,7 +3283,7 @@ async function submitPRUpdate(id) {
     upstream_test_result: document.getElementById('pu_result').value,
     upstream_test_note: document.getElementById('pu_note').value,
   };
-  if (canDev()) {
+  if (canDev() && document.getElementById('pu_status')) {
     body.status = document.getElementById('pu_status').value;
     body.fix_group_id = document.getElementById('pu_group').value;
   }
@@ -3076,7 +3298,7 @@ async function submitPRUpdate(id) {
 // 成员产出卡（按人聚合归因列）
 async function loadMemberStats() {
   try {
-    const d = await api('/api/stats/members');
+    const d = await api('/api/stats/members?vendor=' + encodeURIComponent(PG.statsVendor || ''));
     const el = document.getElementById('memberStats');
     if (!el) return;
     const rows = Object.values(d)
@@ -3107,8 +3329,17 @@ async function pageStats() {
   setNav('stats'); setCrumb('数据统计');
   renderIntoS(_s, '<div class="empty">加载中…</div>');
   try {
-    const f = await api('/api/stats/funnel');
+    PG.statsVendor = PG.statsVendor ?? '';
+    const [f, stLibs] = await Promise.all([
+      api('/api/stats/funnel?vendor=' + encodeURIComponent(PG.statsVendor)),
+      api('/api/libraries'), // 归属方筛选选项
+    ]);
     loadMemberStats();
+    // 漏斗合计口径文案：供应商=本方库；平台方按归属方筛选状态
+    const scopeText = isVendor() ? '本方库合计'
+      : PG.statsVendor === '_ours' ? '平台方直管库合计'
+      : PG.statsVendor ? `归属方=${esc((stLibs.find((l) => l.vendor_id === PG.statsVendor) || {}).vendor_name || '')} 合计` : '全部库合计';
+    const stVendorItem = !isVendor() ? fItem('归属方', `<select id="st_vendor" style="width:auto"><option value="">全部</option><option value="_ours" ${PG.statsVendor === '_ours' ? 'selected' : ''}>平台方</option>${[...new Map(stLibs.filter((l) => l.vendor_id).map((l) => [l.vendor_id, l.vendor_name]))].map(([id, nm]) => `<option value="${id}" ${PG.statsVendor === id ? 'selected' : ''}>${esc(nm)}</option>`).join('')}</select>`) : '';
     const w = f.whitebox, bb = f.blackbox, gb = f.graybox;
     const green = 'linear-gradient(90deg,var(--ok),#4ade80)';
     const purple = 'linear-gradient(90deg,var(--purple),#a78bfa)';
@@ -3122,10 +3353,11 @@ async function pageStats() {
     renderIntoS(_s, `
       <div class="hint blue" style="display:flex;align-items:center">过程漏斗：扫描 → 确认 → 修复 → 验证 → 合入，白盒问题 / 白盒用例 / 黑盒用例 / 灰盒用例 四线分列，纵览各阶段流转与流失。
         <div class="spacer"></div>
-        <a class="btn btn-sm" href="/api/export/whitebox.xlsx">导出白盒全量</a>
-        <a class="btn btn-sm" href="/api/export/blackbox.xlsx" style="margin-left:8px">导出黑盒全量</a></div>
+        ${stVendorItem}
+        <a class="btn btn-sm" href="/api/export/whitebox.xlsx?vendor=${encodeURIComponent(PG.statsVendor)}">导出白盒${PG.statsVendor ? '' : '全量'}</a>
+        <a class="btn btn-sm" href="/api/export/blackbox.xlsx?vendor=${encodeURIComponent(PG.statsVendor)}" style="margin-left:8px">导出黑盒${PG.statsVendor ? '' : '全量'}</a></div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;align-items:start">
-        <div class="card"><div class="card-h"><b>白盒问题漏斗</b><span class="mono">全部库合计</span></div><div class="card-b">
+        <div class="card"><div class="card-h"><b>白盒问题漏斗</b><span class="mono">${scopeText}</span></div><div class="card-b">
           ${funRow('扫描发现', w.total, w.total)}
           ${funRow('确认有效', w.dev_valid, w.total)}
           ${funRow('挂修复组', w.linked, w.total)}
@@ -3167,6 +3399,9 @@ async function pageStats() {
         ${matrixRows || emptyRow(9)}
       </table>
       </div></div>`);
+    if (_s !== PG._seq) return;
+    const stv = document.getElementById('st_vendor');
+    if (stv) stv.onchange = () => { PG.statsVendor = stv.value; pageStats(); };
   } catch (err) { pageError(err); }
 }
 
@@ -3182,24 +3417,47 @@ PG.admExpand = PG.admExpand || {};
 const ADM_COLUMNS = [
   { key: '_exp', label: '', always: true, thStyle: 'width:28px', render: (l) => `<span style="cursor:pointer;color:var(--sub)">${PG.admExpand[l.id] ? '▾' : '▸'}</span>` },
   { key: 'name', label: '库', sortable: true, sortVal: (l) => l.name, render: (l) => `<b>${esc(l.name)}</b> ${l.auto_registered ? tag('t-warn', '自动发现·待确认') : ''}<div class="mono" style="font-size:11px">${esc((l.private_repo_url || '').replace(/^https?:\/\//, ''))}</div>` },
+  { key: 'vendor', label: '归属方', sortable: true, sortVal: (l) => l.vendor_name || '', render: (l) => l.vendor_name ? tag('t-purple', l.vendor_name) : tag('t-gray', '平台方') },
   { key: 'type', label: '类型', sortable: true, sortVal: (l) => l.project_type || '', render: (l) => l.project_type ? tag('t-pri', l.project_type.toUpperCase()) : '—' },
   { key: 'tags', label: '标签', render: (l) => tagsHTML(l.tags) },
   { key: 'owners', label: '负责人', sortable: true, sortVal: (l) => l.dev_owner || '', render: (l) => ownerCell(l.dev_owner, l.test_owner) },
   { key: 'batches', label: '批次（同步）', sortable: true, sortVal: (l) => l._bs.length, render: (l) => l._bs.length
-    ? `<span class="mono">${l._bs.length} 批</span> ${syncStatusTag(l._sync)}${l._failed ? ' ' + tag('t-bad', l._failed + ' 失败') : ''}` : '<span class="mono">无批次</span>' },
+    ? `<span class="mono">${l._bs.length} 批</span> ${l._failed ? tag('t-bad', `失败 ${l._failed}/${l._bs.length}`) : syncStatusTag(l._sync)}` : '<span class="mono">无批次</span>' },
   { key: 'last_sync', label: '上次同步', sortable: true, sortVal: (l) => l._lastSync || 0, cls: 'mono muted', render: (l) => fmtTime(l._lastSync) },
-  { key: '_act', label: '', always: true, render: (l) => `
+  { key: '_act', label: '', always: true, render: (l) => isViewer() ? '' : `
+    <button class="btn btn-sm" onclick="event.stopPropagation();openAddBatch('${l.id}')">+ 批次</button>
     <button class="btn btn-sm" onclick="event.stopPropagation();openEditLib('${l.id}')">编辑</button>
     <button class="btn btn-sm" onclick="event.stopPropagation();delLib('${l.id}','${jsStr(l.name)}')">删除</button>` },
 ];
 LISTCOLS.admin_libs = { label: 'admin · 库管理（含批次同步）', columns: ADM_COLUMNS.filter((c) => !c.always) };
+// ADM_BATCH_COLUMNS 批次管理平铺表（批次视角；库管理卡的补充视图）
+const ADM_BATCH_COLUMNS = [
+  { key: 'library', label: '库', sortable: true, sortVal: (b) => (b._lib || {}).name || '', render: (b) => esc((b._lib || {}).name || '—') },
+  { key: 'vendor', label: '归属方', sortable: true, sortVal: (b) => (b._lib || {}).vendor_name || '', render: (b) => vendorTag((b._lib || {}).vendor_name) },
+  { key: 'branch', label: '分支', sortable: true, sortVal: (b) => b.branch_name, cls: 'mono', render: (b) => `<span class="link btag" title="${esc(b.branch_name)}" onclick="go('#/batch/${b.id}')">${esc(b.branch_name)}</span>${b.auto_registered ? ' ' + tag('t-warn', '待确认') : ''}` },
+  { key: 'ver', label: '版本 · 日期', render: (b) => `<span class="mono" style="font-size:11px">${esc(b.framework_version || '—')} · ${esc(b.batch_date || '—')}</span>` },
+  { key: 'product_path', label: '产物路径', cls: 'mono', render: (b) => esc(b.product_path || '—') },
+  { key: 'pushed_by', label: '推送人', sortable: true, sortVal: (b) => b.pushed_by || '', render: (b) => b.pushed_by ? esc(aliasName(b.pushed_by)) : '<span class="mono">—</span>' },
+  { key: 'last_synced_at', label: '上次同步', sortable: true, sortVal: (b) => b.last_synced_at || 0, cls: 'mono muted', render: (b) => fmtTime(b.last_synced_at) },
+  { key: 'sync_status', label: '状态', sortable: true, sortVal: (b) => b.sync_status || '', render: (b) => syncStatusTag(b.sync_status) },
+  { key: 'sync_error', label: '错误', cls: 'mono', title: (b) => b.sync_error || '', render: (b) => `<span style="font-size:11px">${esc((b.sync_error || '—').slice(0, 40))}</span>` },
+  { key: '_act', label: '', always: true, render: (b) => isViewer() ? '' : `
+    <button class="btn btn-sm" onclick="openEditBatch('${b.id}')">编辑</button>
+    <button class="btn btn-sm" onclick="delBatch('${b.id}','${jsStr(b.branch_name)}')">删除</button>
+    ${b.sync_status === 'failed' ? `<button class="btn btn-sm" onclick="resetBaseline('${b.id}')">重置基线</button>` : ''}` },
+];
+LISTCOLS.admin_batches = { label: 'admin · 批次管理', columns: ADM_BATCH_COLUMNS.filter((c) => !c.always) };
 // pageAdmin 取数缓存（PG.admSt/admLibs/admGroups）后渲染；展开/筛选/排序只走 renderAdmin() 纯重渲染，不重拉数据不跳滚动。
+// 本页只管业务数据（库/批次/同步）；账号/审批/名册在 #/accounts，问题类型枚举在 #/listconf（平台配置）。
+// viewer 可看整页但只读（权限 G4）：写按钮全部隐藏（renderAdmin 内 ro 门）。
 async function pageAdmin() {
   const _s = PG._seq;
   setNav('admin'); setCrumb('库与批次 · 同步');
   renderIntoS(_s, '<div class="empty">加载中…</div>');
   try {
-    const [st, batches, groups, libs] = await Promise.all([api('/api/sync/status'), allBatches(), api('/api/fix-groups'), api('/api/libraries')]);
+    const [st, batches, groups, libs] = await Promise.all([
+      api('/api/sync/status'), allBatches(), api('/api/fix-groups'), api('/api/libraries'),
+    ]);
     PG.admSt = st; PG.admGroups = groups; PG.admLibs = libs; PG.admBatches = batches;
     renderAdmin(_s);
   } catch (err) { pageError(err); }
@@ -3208,9 +3466,22 @@ async function pageAdmin() {
 function renderAdmin(_s) {
   _s = _s || PG._seq;
   PG._keepScroll = window.scrollY; // 页内重渲保持滚动位置
+  const ro = isViewer(); // viewer 整页只读（权限 G4）：全部写按钮隐藏
   try {
     const st = PG.admSt, libs = PG.admLibs, groups = PG.admGroups, batches = PG.admBatches;
     const precheckFailed = groups.filter((g) => g.ai_precheck_status === 'failed');
+    // 卡片折叠状态（库管理/批次管理两卡互折叠，免长滚动）
+    PG.admCards = PG.admCards || { libs: true, batches: true };
+    const cardToggle = (key) => `<span style="cursor:pointer;color:var(--sub);margin-right:6px;user-select:none"
+      onclick="PG.admCards.${key}=!PG.admCards.${key};renderAdmin()">${PG.admCards[key] ? '▾' : '▸'}</span>`;
+    // 批次平铺视图数据：挂库信息 + 筛选
+    const abf = PG.admBatchFilter || (PG.admBatchFilter = { vendor: '', status: '', q: '', sort: '', desc: false });
+    const libById = {}; libs.forEach((l) => { libById[l.id] = l; });
+    batches.forEach((b) => { b._lib = libById[b.library_id] || {}; });
+    const viewBatches = batches.filter((b) =>
+      matchVendor(b._lib, abf.vendor) &&
+      (!abf.status || b.sync_status === abf.status) &&
+      (!abf.q || ((b._lib.name || '') + ' ' + (b.branch_name || '') + ' ' + (b.pushed_by || '')).toLowerCase().includes(abf.q.toLowerCase())));
     // 自动发现待确认计数（库 + 批次）
     // 库维度聚合批次同步信息
     const bsByLib = {};
@@ -3224,9 +3495,10 @@ function renderAdmin(_s) {
     });
     const pendingAuto = libs.filter((l) => l.auto_registered).length + libs.reduce((n, l) => n + l._bs.filter((b) => b.auto_registered).length, 0);
     // 筛选（类型 + 同步状态 + 关键字）
-    const alf = PG.admLibFilter || (PG.admLibFilter = { type: '', status: '', q: '', sort: '', desc: false });
+    const alf = PG.admLibFilter || (PG.admLibFilter = { type: '', vendor: '', status: '', q: '', sort: '', desc: false });
     const viewLibs = libs.filter((l) =>
       (!alf.type || l.project_type === alf.type) &&
+      (!alf.vendor || (alf.vendor === '_ours' ? !l.vendor_name : (l.vendor_name || '') === alf.vendor)) &&
       (!alf.status || l._bs.some((b) => b.sync_status === alf.status)) &&
       (!alf.q || (l.name + ' ' + (l.private_repo_url || '') + ' ' + (l.dev_owner || '') + ' ' + (l.test_owner || '') +
         ' ' + l._bs.map((b) => b.branch_name).join(' ')).toLowerCase().includes(alf.q.toLowerCase())));
@@ -3245,10 +3517,10 @@ function renderAdmin(_s) {
       <td class="mono">${fmtTime(b.last_synced_at)}</td>
       <td>${syncStatusTag(b.sync_status)}</td>
       <td class="mono" style="font-size:11px;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(b.sync_error || '')}">${esc(b.sync_error || '—')}</td>
-      <td style="white-space:nowrap">
+      <td style="white-space:nowrap">${ro ? '' : `
         <button class="btn btn-sm" onclick="openEditBatch('${b.id}')">编辑</button>
         <button class="btn btn-sm" onclick="delBatch('${b.id}','${jsStr(b.branch_name)}')">删除</button>
-        ${b.sync_status === 'failed' ? `<button class="btn btn-sm" onclick="resetBaseline('${b.id}')">重置基线</button>` : ''}</td>
+        ${b.sync_status === 'failed' ? `<button class="btn btn-sm" onclick="resetBaseline('${b.id}')">重置基线</button>` : ''}`}</td>
     </tr>`;
     const rows = applyClientSort(viewLibs, ADM_COLUMNS, alf).map((l) => {
       let h = `<tr style="cursor:pointer" onclick="PG.admExpand['${l.id}']=!PG.admExpand['${l.id}'];renderAdmin()">${cols.map((c) =>
@@ -3257,77 +3529,334 @@ function renderAdmin(_s) {
         const bRows = l._bs.filter((b) => !alf.status || b.sync_status === alf.status);
         h += `<tr><td colspan="${cols.length}" style="padding:0"><table style="width:100%">
           <tr style="background:var(--gray-bg)"><th colspan="2">分支</th><th>版本 · 日期 · 产物路径</th><th>推送人</th><th>上次同步</th><th>状态</th><th>错误</th><th></th></tr>
-          ${bRows.map(batchRow).join('') || '<tr><td class="empty" colspan="8">无批次（可点下方登记）</td></tr>'}</table></td></tr>`;
+          ${bRows.map(batchRow).join('') || '<tr><td class="empty" colspan="8">无批次（点行尾「+ 批次」登记）</td></tr>'}</table></td></tr>`;
       }
       return h;
     }).join('');
     renderIntoS(_s, `
       ${pendingAuto ? `<div class="hint">有 <b>${pendingAuto}</b> 条自动发现注册的库/批次待人工确认（行内黄色标记；编辑保存即确认，确认前数据照常同步解析）。</div>` : ''}
       ${st.last_error ? errHint('上次同步错误：' + st.last_error) : ''}
-      ${precheckFailed.length ? `<div class="hint" style="display:flex;align-items:center">⚠ AI 预审 ${precheckFailed.length} 组失败（${precheckFailed.map((g) => esc(g.title)).join('、')}）：可批量重试或逐组在详情页重试。
+      ${precheckFailed.length && !ro ? `<div class="hint" style="display:flex;align-items:center">⚠ AI 预审 ${precheckFailed.length} 组失败（${precheckFailed.map((g) => esc(g.title)).join('、')}）：可批量重试或逐组在详情页重试。
         <div class="spacer"></div><button class="btn btn-sm btn-pri" onclick="retryAllPrecheck()">重试全部失败预审</button></div>` : ''}
       <div class="card">
-        <div class="card-h"><b>库管理</b>
+        <div class="card-h">${cardToggle('libs')}<b>库管理</b>
           <span class="mono" style="font-weight:400">${st.running ? '同步中…' : '空闲'} · 间隔 ${esc(st.interval || '')} · 上次 ${fmtTime(st.last_run_at)} · ${viewLibs.length} / ${libs.length} 库</span>
           <div class="spacer"></div>
-          <button class="btn btn-sm" onclick="openAddLib()">+ 注册库</button>
-          <button class="btn btn-sm btn-pri" onclick="runSync()">立即同步</button>
+          ${ro ? '' : `<button class="btn btn-sm" onclick="openAddLib()">+ 注册库</button>
+          <button class="btn btn-sm btn-pri" onclick="runSync()">立即同步</button>`}
         </div>
-        <div class="card-b" style="padding:0">
+        ${PG.admCards.libs ? `<div class="card-b" style="padding:0">
           <div style="padding:10px 12px 0">
             <div class="filter-bar">
               ${fItem('类型', `<select style="width:auto" onchange="PG.admLibFilter.type=this.value;renderAdmin()">${libTypeOpts(alf.type)}</select>`)}
+              ${fItem('归属方', `<select style="width:auto" onchange="PG.admLibFilter.vendor=this.value;renderAdmin()">
+                <option value="">全部</option><option value="_ours" ${alf.vendor === '_ours' ? 'selected' : ''}>平台方</option>${[...new Set(libs.map((l) => l.vendor_name).filter(Boolean))].map((v) => `<option value="${esc(v)}" ${alf.vendor === v ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>`)}
               ${fItem('同步状态', `<select style="width:auto" onchange="PG.admLibFilter.status=this.value;renderAdmin()">
                 <option value="">全部</option>${[['ok', '正常'], ['syncing', '同步中'], ['failed', '失败'], ['pending', '待同步']].map(([v, t]) => `<option value="${v}" ${v === alf.status ? 'selected' : ''}>${t}</option>`).join('')}</select>`)}
               ${fItem('关键字', `<input type="text" placeholder="库名/地址/负责人/分支" style="width:180px" value="${esc(alf.q)}" id="admLibQ">`)}
-              <div class="f-actions"><button class="btn btn-sm" onclick="PG.admLibFilter={type:'',status:'',q:'',sort:'',desc:false};renderAdmin()">清空</button></div>
+              <div class="f-actions"><button class="btn btn-sm" onclick="PG.admLibFilter={type:'',vendor:'',status:'',q:'',sort:'',desc:false};renderAdmin()">清空</button></div>
             </div>
           </div>
           <div id="admLibBox"><table><tr>${thRow}</tr>${rows || `<tr><td colspan="${cols.length}" class="empty">暂无数据</td></tr>`}</table></div>
-        </div>
+        </div>` : ''}
       </div>
       <div class="card">
-        <div class="card-h"><b>登记扫描批次</b></div>
-        <div class="card-b">
-          <div class="f-row"><label>所属库 <span id="nb_type"></span></label>
-            <input type="hidden" id="nb_lib">
-            ${pickHTML('nbLib', libs.map((l) => ({ id: l.id, name: l.name })), '', '', (id) => {
-              document.getElementById('nb_lib').value = id;
-              const l = libs.find((x) => x.id === id);
-              const t = l ? (l.project_type || 'rn') : 'rn';
-              document.getElementById('nb_type').innerHTML = l && l.project_type ? tag('t-pri', l.project_type.toUpperCase()) : '';
-              document.getElementById('nb_ver_box').innerHTML = fwVerInput('nb_ver', t, '');
-            })}</div>
-          <div class="f-row"><label>私仓分支名</label><input type="text" id="nb_branch" placeholder="如 br_rnoh0.72_0829 / master_0908"></div>
-          <div class="f-row"><label>基础分支（可选，原仓合入目标）</label><input type="text" id="nb_base" placeholder="如 br_rnoh0.72 / master"></div>
-          <div class="f-row"><label>产物路径（可选，多包仓包目录）</label><input type="text" id="nb_pp" placeholder="如 packages/share_plus，空=仓根自动探测"></div>
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
-            <div class="f-row"><label>框架版本（这次扫描针对的框架版本）</label><span id="nb_ver_box">${fwVerInput('nb_ver', 'rn', '')}</span></div>
-            <div class="f-row"><label>批次日期（人工标注）</label><input type="text" id="nb_date" placeholder="0829"></div>
+        <div class="card-h">${cardToggle('batches')}<b>批次管理</b>
+          <span class="mono" style="font-weight:400">批次视角平铺 · ${viewBatches.length} / ${batches.length} 批次</span></div>
+        ${PG.admCards.batches ? `<div class="card-b" style="padding:0">
+          <div style="padding:10px 12px 0">
+            <div class="filter-bar">
+              ${fItem('归属方', `<select id="ab_vendor" style="width:auto" onchange="PG.admBatchFilter.vendor=this.value;renderAdmin()">
+                <option value="">全部</option><option value="_ours" ${abf.vendor === '_ours' ? 'selected' : ''}>平台方</option>${[...new Set(libs.map((l) => l.vendor_name).filter(Boolean))].map((v) => `<option value="${esc(v)}" ${abf.vendor === v ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>`)}
+              ${fItem('同步状态', `<select id="ab_status" style="width:auto" onchange="PG.admBatchFilter.status=this.value;renderAdmin()">
+                <option value="">全部</option>${[['ok', '正常'], ['syncing', '同步中'], ['failed', '失败'], ['pending', '待同步']].map(([v, t]) => `<option value="${v}" ${abf.status === v ? 'selected' : ''}>${t}</option>`).join('')}</select>`)}
+              ${fItem('关键字', `<input type="text" placeholder="库名/分支/推送人" style="width:170px" value="${esc(abf.q)}" id="admBatchQ">`)}
+              <div class="f-actions"><button class="btn btn-sm" onclick="PG.admBatchFilter={vendor:'',status:'',q:'',sort:'',desc:false};renderAdmin()">清空</button></div>
+            </div>
           </div>
-          <button class="btn btn-pri" onclick="submitAddBatch()">登记并首次同步</button>
+          <div id="admBatchBox">${tableHTML('admin_batches', ADM_BATCH_COLUMNS, applyClientSort(viewBatches, ADM_BATCH_COLUMNS, abf), abf)}</div>
+        </div>` : ''}
+      </div>`);
+    if (_s !== PG._seq) return;
+    // 卡片折叠时对应区域不渲染，绑定需判空
+    const lb = document.getElementById('admLibBox');
+    if (lb) {
+      bindSort(lb, alf, renderAdmin);
+      bindEnter(['admLibQ'], () => { PG.admLibFilter.q = document.getElementById('admLibQ').value; renderAdmin(); });
+    }
+    const bb = document.getElementById('admBatchBox');
+    if (bb) {
+      bindSort(bb, abf, renderAdmin);
+      bindEnter(['admBatchQ'], () => { PG.admBatchFilter.q = document.getElementById('admBatchQ').value; renderAdmin(); });
+    }
+  } catch (err) { pageError(err); }
+}
+
+// ==================== 账号管理 #/accounts（admin 全权 / viewer 只读） ====================
+// 供应商公司 + 账号 CRUD + 平台方申请审批 + 账户映射（人员名册）。供应商管理员的本方版本在 #/vacct。
+async function pageAccounts() {
+  const _s = PG._seq;
+  PG._aliasRefresh = pageAccounts; // 账户映射保存后的刷新回调
+  setNav('accounts'); setCrumb('账号管理');
+  renderIntoS(_s, '<div class="empty">加载中…</div>');
+  try {
+    // 本页仅 admin/viewer 可进（路由守卫），三接口已对 viewer 放开只读
+    const [users, vendors, reqs] = await Promise.all([
+      api('/api/admin/users'), api('/api/admin/vendors'), api('/api/admin/account-requests'),
+    ]);
+    PG.admUsers = users; PG.admVendors = vendors; PG.admReqs = reqs;
+    renderAccounts(_s);
+  } catch (err) { pageError(err); }
+}
+function renderAccounts(_s) {
+  _s = _s || PG._seq;
+  const ro = !isAdmin(); // viewer 只读
+  const admUsers = PG.admUsers || [], admVendors = PG.admVendors || [], admReqs = PG.admReqs || [];
+  const pendingReqs = admReqs.filter((x) => x.status === 'pending');
+  // 角色下拉候选按归属区分（vendor_admin 仅供应商；admin/viewer 仅平台方）
+  const roleOptsHTML = (org, cur) => (org === 'vendor' ? ['vendor_admin', 'dev', 'test'] : ['admin', 'viewer', 'dev', 'test'])
+    .map((r) => `<option value="${r}" ${r === cur ? 'selected' : ''}>${roleName(r)}</option>`).join('');
+  // 账号按归属分组：平台方 + 各供应商公司；组头显示组织 ID 与账号数，点击展开成员（默认收起）
+  PG.acctExpand = PG.acctExpand || {};
+  const groups = [{ key: 'ours', name: '平台方', seq: '0', users: admUsers.filter((u) => u.org !== 'vendor') }];
+  admVendors.forEach((v) => groups.push({ key: v.id, name: v.name, seq: v.seq, users: admUsers.filter((u) => u.vendor_id === v.id) }));
+  const known = new Set(admVendors.map((v) => v.id));
+  const orphan = admUsers.filter((u) => u.org === 'vendor' && !known.has(u.vendor_id));
+  if (orphan.length) groups.push({ key: '_orphan', name: (orphan[0].vendor_name || '供应商') + '（公司已删除）', seq: '—', users: orphan });
+  const userRow = (u) => `<tr>
+      <td style="padding-left:26px"><b>${esc(u.username)}</b>${u.username === me.username ? ' ' + tag('t-gray', '我') : ''}</td>
+      <td>${u.username === me.username || ro ? esc(roleName(u.role))
+        : `<select onchange="admSetRole('${u.id}',this.value)">${roleOptsHTML(u.org, u.role)}</select>`}</td>
+      <td>${u.disabled_at ? tag('t-bad', '已停用') : u.must_change_pw ? tag('t-warn', '待改密') : tag('t-ok', '正常')}</td>
+      <td class="mono">${esc(u.created_by || '—')}</td>
+      <td class="mono">${fmtTime(u.created_at)}</td>
+      <td style="white-space:nowrap">${ro ? '' : `
+        <button class="btn btn-sm" onclick="admResetPw('${u.id}','${jsStr(u.username)}')">重置密码</button>
+        ${u.username !== me.username ? (u.disabled_at
+          ? `<button class="btn btn-sm" onclick="admSetDisabled('${u.id}',false)">启用</button>`
+          : `<button class="btn btn-sm" onclick="admSetDisabled('${u.id}',true)">停用</button>`) : ''}`}</td>
+    </tr>`;
+  const groupHTML = (g) => {
+    const open = !!PG.acctExpand[g.key];
+    return `<div style="border-bottom:1px solid var(--line)">
+      <div style="display:flex;align-items:center;gap:8px;padding:10px 12px;cursor:pointer;user-select:none" onclick="PG.acctExpand['${g.key}']=!PG.acctExpand['${g.key}'];renderAccounts()">
+        <span class="mono" style="width:14px">${open ? '▾' : '▸'}</span>
+        ${g.key === 'ours' ? tag('t-pri', '平台方') : tag('t-purple', esc(g.name))}
+        <span class="mono" style="font-size:12px">组织 ID ${esc(String(g.seq))}</span>
+        <div class="spacer"></div>
+        <span class="mono" style="font-size:12px">${g.users.length} 个账户</span>
+      </div>
+      ${open ? `<table>
+        <tr><th>用户名</th><th>角色</th><th>状态</th><th>创建人</th><th>创建时间</th><th></th></tr>
+        ${g.users.map(userRow).join('') || '<tr><td colspan="6" class="empty">暂无账户</td></tr>'}
+      </table>` : ''}
+    </div>`;
+  };
+  renderIntoS(_s, `
+    <div class="card">
+      <div class="card-h"><b>账号管理</b><span class="mono" style="font-weight:400">按归属分组，点击组头展开；新建账号首登强制改密；停用即时断连</span><div class="spacer"></div>
+        ${ro ? '' : `<button class="btn btn-sm" onclick="openCreateVendor()">+ 供应商公司</button>
+        <button class="btn btn-sm" onclick="openCreateUser()">+ 新建账号</button>`}</div>
+      <div class="card-b" style="padding:0">
+        ${groups.map(groupHTML).join('')}
+        <div style="padding:8px 12px;font-size:12px;color:var(--sub)">
+          组织 ID（申请页填）：平台方 <b class="mono">0</b>${admVendors.map((v) => ` · ${esc(v.name)} <b class="mono">${v.seq}</b>`).join('')}
         </div>
       </div>
-      <div class="card">
-        <div class="card-h"><b>问题类型枚举</b><span class="mono" style="font-weight:400">确认面板的「问题类型」下拉选项（全站生效）</span><div class="spacer"></div>
-          <button class="btn btn-sm" onclick="addPtype()">+ 加类型</button></div>
-        <div class="card-b">
-          <div id="ptypeList">${(PG.problemTypes || []).map((t, i) => `<div style="display:flex;gap:8px;align-items:center;padding:4px 0">
-            <span class="tag t-pri">${esc(t)}</span><div class="spacer"></div>
-            <button class="btn btn-sm" onclick="delPtype(${i})" ${(PG.problemTypes || []).length <= 1 ? 'disabled' : ''}>删除</button></div>`).join('')}</div>
-          <div style="display:flex;gap:8px;margin-top:10px">
-            <button class="btn btn-pri btn-sm" onclick="savePtypes()">保存</button>
-            <span class="mono" style="align-self:center">删除不影响存量已填值的展示</span>
-          </div>
-        </div>
+    </div>
+    <div class="card">
+      <div class="card-h"><b>账号审批</b><span class="mono" style="font-weight:400">平台方账号申请（组织 ID 0）</span>
+        ${pendingReqs.length ? tag('t-warn', `${pendingReqs.length} 待审批`) : ''}</div>
+      <div class="card-b" style="padding:0">
+      <table>
+        <tr><th>用户名</th><th>姓名</th><th>角色</th><th>理由</th><th>申请时间</th><th>状态</th><th></th></tr>
+        ${admReqs.map((q) => `<tr>
+          <td><b>${esc(q.username)}</b></td>
+          <td>${esc(q.name || '—')}</td>
+          <td>${esc(roleName(q.role))}</td>
+          <td class="desc-cell" title="${esc(q.reason || '')}">${esc(q.reason || '—')}</td>
+          <td class="mono">${fmtTime(q.created_at)}</td>
+          <td>${q.status === 'pending' ? tag('t-warn', '待审批') : q.status === 'approved' ? tag('t-ok', '已通过') : tag('t-bad', '已驳回')}${q.reject_reason ? ` <span class="mono" title="${esc(q.reject_reason)}">ⓘ</span>` : ''}</td>
+          <td style="white-space:nowrap">${q.status === 'pending'
+            ? (ro ? '<span class="mono">—</span>' : `<button class="btn btn-sm btn-pri" onclick="admApprove('${q.id}')">通过</button>
+               <button class="btn btn-sm" onclick="admReject('${q.id}')">驳回</button>`)
+            : `<span class="mono">${esc(q.reviewer || '—')}</span>`}</td>
+        </tr>`).join('') || emptyRow(7)}
+      </table>
       </div>
+    </div>
+    <div class="card">
+      <div class="card-h"><b>账户映射</b><span class="mono" style="font-weight:400">GitCode login / git author → 平台用户名（作者列与统计按此显示）</span><div class="spacer"></div>
+        ${ro ? '' : `<button class="btn btn-sm" onclick="openEditAlias('')">+ 新增映射</button>`}</div>
+      <div class="card-b" style="padding:0">
+      <table>
+        <tr><th>平台用户名</th><th>归属</th><th>GitCode 登录名</th><th>git author</th><th>备注</th><th></th></tr>
+        ${(PG.aliases || []).map((a) => `<tr>
+          <td><b>${esc(a.platform_username)}</b></td>
+          <td>${a.org === 'vendor' ? tag('t-purple', esc(aliasVendorName(a.vendor_id))) : tag('t-pri', '平台方')}</td>
+          <td class="mono">${esc(a.gitcode_login || '—')}</td>
+          <td class="mono">${esc(a.git_author || '—')}</td>
+          <td class="mono">${esc(a.note || '—')}</td>
+          <td style="white-space:nowrap">${ro ? '' : `
+            <button class="btn btn-sm" onclick="openEditAlias('${a.id}')">编辑</button>
+            <button class="btn btn-sm" onclick="delAlias('${a.id}','${jsStr(a.platform_username)}')">删除</button>`}</td>
+        </tr>`).join('') || emptyRow(6)}
+      </table>
+      <div style="padding:8px 12px;font-size:12px;color:var(--sub)">映射只影响展示与统计口径；PR 白名单仍在 config（sync.pr_author_whitelist），不在此配置。</div>
+      </div>
+    </div>`);
+}
+// ---------- 账号管理动作（#/accounts 账号/审批卡 + 供应商管理员页共用） ----------
+// admSetRole 改角色（admin；后端做阵营×角色联动校验）
+async function admSetRole(id, role) {
+  try { await apiPut(`/api/admin/users/${id}`, { role }); pageAccounts(); }
+  catch (err) { alert(err.message); pageAccounts(); }
+}
+async function admSetDisabled(id, disabled) {
+  if (disabled && !confirm('停用该账号？其已登录会话将立即失效。')) return;
+  try { await apiPut(`/api/admin/users/${id}`, { disabled }); pageAccounts(); }
+  catch (err) { alert(err.message); }
+}
+// admResetPw 重置密码：返回临时密码仅此一次展示，用户首登强制改密
+async function admResetPw(id, username) {
+  if (!confirm(`重置「${username}」的密码？将生成临时密码并要求首登改密。`)) return;
+  try {
+    const r = await apiPut(`/api/admin/users/${id}`, { reset_password: true });
+    showTempPassword(`已重置「${username}」的密码`, r.temp_password);
+    pageAccounts();
+  } catch (err) { alert(err.message); }
+}
+// openCreateUser 新建账号弹窗（admin 可建全部角色；密码留空=生成临时密码）
+function openCreateUser() {
+  const vendors = PG.admVendors || [];
+  openModal(`
+    <div class="modal-h"><b>新建账号</b><div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
+    <div class="modal-b">
+      <div class="f-row"><label>用户名</label><input type="text" id="cu_user"></div>
+      <div class="f-row"><label>归属</label><select id="cu_org" onchange="cuOrgChange()">
+        <option value="ours">平台方</option><option value="vendor">供应商</option></select></div>
+      <div class="f-row hidden" id="cu_vendor_row"><label>供应商公司</label><select id="cu_vendor">
+        ${vendors.map((v) => `<option value="${v.id}">${esc(v.name)}（组织 ID ${v.seq}）</option>`).join('')}</select></div>
+      <div class="f-row"><label>角色</label><select id="cu_role"></select></div>
+      <div class="f-row"><label>密码（留空=生成临时密码）</label><input type="text" id="cu_pw" placeholder="至少 8 位；首登强制改密"></div>
+    </div>
+    <div class="modal-f"><button class="btn" onclick="closeModal()">取消</button>
+      <button class="btn btn-pri" onclick="submitCreateUser()">创建</button></div>`);
+  cuOrgChange();
+}
+function cuOrgChange() {
+  const org = document.getElementById('cu_org').value;
+  document.getElementById('cu_vendor_row').classList.toggle('hidden', org !== 'vendor');
+  const roles = org === 'vendor' ? ['vendor_admin', 'dev', 'test'] : ['admin', 'viewer', 'dev', 'test'];
+  document.getElementById('cu_role').innerHTML = roles.map((r) => `<option value="${r}">${roleName(r)}</option>`).join('');
+}
+async function submitCreateUser() {
+  const v = (x) => document.getElementById(x).value.trim();
+  try {
+    const r = await apiPost('/api/admin/users', {
+      username: v('cu_user'), org: document.getElementById('cu_org').value,
+      vendor_id: document.getElementById('cu_org').value === 'vendor' ? document.getElementById('cu_vendor').value : '',
+      role: document.getElementById('cu_role').value, password: v('cu_pw'),
+    });
+    closeModal();
+    if (r.temp_password) showTempPassword(`账号「${v('cu_user')}」已创建`, r.temp_password);
+    pageAccounts();
+  } catch (err) { alert(err.message); }
+}
+function openCreateVendor() {
+  openModal(`
+    <div class="modal-h"><b>新建供应商公司</b><div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
+    <div class="modal-b">
+      <div class="f-row"><label>公司名称</label><input type="text" id="cv_name"></div>
+      <div class="hint">创建后自动分配数字组织 ID（申请页用）。</div>
+    </div>
+    <div class="modal-f"><button class="btn" onclick="closeModal()">取消</button>
+      <button class="btn btn-pri" onclick="submitCreateVendor()">创建</button></div>`);
+}
+async function submitCreateVendor() {
+  try {
+    const v = await apiPost('/api/admin/vendors', { name: document.getElementById('cv_name').value.trim() });
+    closeModal();
+    alert(`已创建「${v.name}」，组织 ID：${v.seq}`);
+    pageAccounts();
+  } catch (err) { alert(err.message); }
+}
+// 审批（admin=我方申请；scope='vendor' 时走 /api/vendor 端点=供应商管理员审本方申请）
+async function admApprove(id, scope) {
+  if (!confirm('通过该申请？将以申请人自填密码直接创建账号。')) return;
+  try { await apiPost(`/api/${scope === 'vendor' ? 'vendor' : 'admin'}/account-requests/${id}/approve`); route(); }
+  catch (err) { alert(err.message); }
+}
+async function admReject(id, scope) {
+  const reason = prompt('驳回原因（申请人可见）：');
+  if (!reason) return;
+  try { await apiPost(`/api/${scope === 'vendor' ? 'vendor' : 'admin'}/account-requests/${id}/reject`, { reason }); route(); }
+  catch (err) { alert(err.message); }
+}
+
+// ==================== 供应商管理员：本方账号 #/vacct ====================
+async function pageVendorAcct() {
+  const _s = PG._seq;
+  PG._aliasRefresh = pageVendorAcct; // 账户映射保存后的刷新回调
+  setNav('vacct'); setCrumb('账号管理（本方）');
+  renderIntoS(_s, '<div class="empty">加载中…</div>');
+  try {
+    const [users, reqs, libs] = await Promise.all([
+      api('/api/vendor/users'), api('/api/vendor/account-requests'), api('/api/libraries').catch(() => []),
+    ]);
+    PG.vaUsers = users; PG.vaReqs = reqs; PG.vaLibs = libs;
+    const pending = reqs.filter((x) => x.status === 'pending').length;
+    // 本方人员名册（user_aliases 归属=本方供应商的行；/api/user-aliases 对我方∪本方下发，这里只显示本方）
+    const ownAliases = (PG.aliases || []).filter((a) => a.org === 'vendor' && a.vendor_id === me.vendor_id);
+    renderIntoS(_s, `
       <div class="card">
-        <div class="card-h"><b>账户映射</b><span class="mono" style="font-weight:400">GitCode login / git author → 平台用户名（作者列与统计按此显示）</span><div class="spacer"></div>
-          <button class="btn btn-sm" onclick="openEditAlias('')">+ 新增映射</button></div>
+        <div class="card-h"><b>账号审批（本方）</b>${pending ? tag('t-warn', `${pending} 待审批`) : ''}</div>
         <div class="card-b" style="padding:0">
         <table>
-          <tr><th>平台用户名</th><th>GitCode 登录名</th><th>git author</th><th>备注</th><th></th></tr>
-          ${(PG.aliases || []).map((a) => `<tr>
+          <tr><th>用户名</th><th>姓名</th><th>角色</th><th>理由</th><th>申请时间</th><th>状态</th><th></th></tr>
+          ${reqs.map((q) => `<tr>
+            <td><b>${esc(q.username)}</b></td>
+            <td>${esc(q.name || '—')}</td>
+            <td>${esc(roleName(q.role))}</td>
+            <td class="desc-cell" title="${esc(q.reason || '')}">${esc(q.reason || '—')}</td>
+            <td class="mono">${fmtTime(q.created_at)}</td>
+            <td>${q.status === 'pending' ? tag('t-warn', '待审批') : q.status === 'approved' ? tag('t-ok', '已通过') : tag('t-bad', '已驳回')}${q.reject_reason ? ` <span class="mono" title="${esc(q.reject_reason)}">ⓘ</span>` : ''}</td>
+            <td style="white-space:nowrap">${q.status === 'pending'
+              ? `<button class="btn btn-sm btn-pri" onclick="admApprove('${q.id}','vendor')">通过</button>
+                 <button class="btn btn-sm" onclick="admReject('${q.id}','vendor')">驳回</button>`
+              : `<span class="mono">${esc(q.reviewer || '—')}</span>`}</td>
+          </tr>`).join('') || emptyRow(7)}
+        </table>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-h"><b>本方账号（dev/test）</b><span class="mono" style="font-weight:400">新建首登强制改密；停用即时断连</span><div class="spacer"></div>
+          <button class="btn btn-sm" onclick="openVaCreateUser()">+ 新建账号</button></div>
+        <div class="card-b" style="padding:0">
+        <table>
+          <tr><th>用户名</th><th>角色</th><th>状态</th><th>创建人</th><th>创建时间</th><th></th></tr>
+          ${users.map((u) => `<tr>
+            <td><b>${esc(u.username)}</b></td>
+            <td>${esc(roleName(u.role))}</td>
+            <td>${u.disabled_at ? tag('t-bad', '已停用') : u.must_change_pw ? tag('t-warn', '待改密') : tag('t-ok', '正常')}</td>
+            <td class="mono">${esc(u.created_by || '—')}</td>
+            <td class="mono">${fmtTime(u.created_at)}</td>
+            <td style="white-space:nowrap">
+              <button class="btn btn-sm" onclick="vaResetPw('${u.id}','${jsStr(u.username)}')">重置密码</button>
+              ${u.disabled_at
+                ? `<button class="btn btn-sm" onclick="vaSetDisabled('${u.id}',false)">启用</button>`
+                : `<button class="btn btn-sm" onclick="vaSetDisabled('${u.id}',true)">停用</button>`}</td>
+          </tr>`).join('') || emptyRow(6)}
+        </table>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-h"><b>本方人员名册</b><span class="mono" style="font-weight:400">GitCode login / git author ↔ 姓名；修复 commit 与 PR 白名单按此归属匹配</span><div class="spacer"></div>
+          <button class="btn btn-sm" onclick="openEditAlias('')">+ 新增人员</button></div>
+        <div class="card-b" style="padding:0">
+        <table>
+          <tr><th>姓名</th><th>GitCode 登录名</th><th>git author</th><th>备注</th><th></th></tr>
+          ${ownAliases.map((a) => `<tr>
             <td><b>${esc(a.platform_username)}</b></td>
             <td class="mono">${esc(a.gitcode_login || '—')}</td>
             <td class="mono">${esc(a.git_author || '—')}</td>
@@ -3337,14 +3866,79 @@ function renderAdmin(_s) {
               <button class="btn btn-sm" onclick="delAlias('${a.id}','${jsStr(a.platform_username)}')">删除</button></td>
           </tr>`).join('') || emptyRow(5)}
         </table>
-        <div style="padding:8px 12px;font-size:12px;color:var(--sub)">映射只影响展示与统计口径；PR 白名单仍在 config（sync.pr_author_whitelist），不在此配置。</div>
+        <div style="padding:8px 12px;font-size:12px;color:var(--sub)">名册是「收不收」的过滤器与归因名册：本方库上非名册人员的修复 commit / PR 不会被平台收取。</div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-h"><b>责任人指派（本方库）</b><span class="mono" style="font-weight:400">勾选库后统一填写，保存即生效</span></div>
+        <div class="card-b">
+          ${libs.length ? `
+          <div style="display:flex;gap:12px;margin-bottom:10px;flex-wrap:wrap">
+            <div class="f"><label>开发负责人</label><input type="text" id="va_dev" style="width:160px"></div>
+            <div class="f"><label>测试负责人</label><input type="text" id="va_test" style="width:160px"></div>
+            <div class="f-actions" style="align-self:flex-end"><button class="btn btn-pri btn-sm" onclick="vaAssignOwners()">保存指派</button></div>
+          </div>
+          <table>
+            <tr><th style="width:30px"></th><th>库</th><th>当前开发</th><th>当前测试</th></tr>
+            ${libs.map((l) => `<tr>
+              <td><input type="checkbox" class="va-libchk" value="${l.id}"></td>
+              <td><b>${esc(l.name)}</b></td>
+              <td class="mono">${esc(l.dev_owner || '—')}</td>
+              <td class="mono">${esc(l.test_owner || '—')}</td></tr>`).join('')}
+          </table>` : '<div class="empty">暂无分配到本方的库</div>'}
         </div>
       </div>`);
-    if (_s !== PG._seq) return;
-    bindSort(document.getElementById('admLibBox'), alf, renderAdmin);
-    bindEnter(['admLibQ'], () => { PG.admLibFilter.q = document.getElementById('admLibQ').value; renderAdmin(); });
   } catch (err) { pageError(err); }
 }
+// vaAssignOwners 供应商管理员指派本方库责任人（assign-owners 已降权：后端逐库校验归属）
+async function vaAssignOwners() {
+  const ids = [...document.querySelectorAll('.va-libchk:checked')].map((c) => c.value);
+  if (!ids.length) return alert('先勾选要指派的库');
+  const dev = document.getElementById('va_dev').value.trim();
+  const test = document.getElementById('va_test').value.trim();
+  if (!dev && !test) return alert('至少填一个负责人');
+  try {
+    const r = await apiPost('/api/libraries/assign-owners', { library_ids: ids, dev_owner: dev, test_owner: test });
+    alert(`已委派 ${r.assigned} 个库`); pageVendorAcct();
+  } catch (err) { alert(err.message); }
+}
+function openVaCreateUser() {
+  openModal(`
+    <div class="modal-h"><b>新建本方账号</b><div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
+    <div class="modal-b">
+      <div class="f-row"><label>用户名</label><input type="text" id="vu_user"></div>
+      <div class="f-row"><label>角色</label><select id="vu_role">
+        <option value="dev">开发</option><option value="test">测试</option></select></div>
+      <div class="f-row"><label>密码（留空=生成临时密码）</label><input type="text" id="vu_pw" placeholder="至少 8 位；首登强制改密"></div>
+    </div>
+    <div class="modal-f"><button class="btn" onclick="closeModal()">取消</button>
+      <button class="btn btn-pri" onclick="submitVaCreateUser()">创建</button></div>`);
+}
+async function submitVaCreateUser() {
+  const v = (x) => document.getElementById(x).value.trim();
+  try {
+    const r = await apiPost('/api/vendor/users', {
+      username: v('vu_user'), role: document.getElementById('vu_role').value, password: v('vu_pw'),
+    });
+    closeModal();
+    if (r.temp_password) showTempPassword(`账号「${v('vu_user')}」已创建`, r.temp_password);
+    pageVendorAcct();
+  } catch (err) { alert(err.message); }
+}
+async function vaSetDisabled(id, disabled) {
+  if (disabled && !confirm('停用该账号？其已登录会话将立即失效。')) return;
+  try { await apiPut(`/api/vendor/users/${id}`, { disabled }); pageVendorAcct(); }
+  catch (err) { alert(err.message); }
+}
+async function vaResetPw(id, username) {
+  if (!confirm(`重置「${username}」的密码？将生成临时密码并要求首登改密。`)) return;
+  try {
+    const r = await apiPut(`/api/vendor/users/${id}`, { reset_password: true });
+    showTempPassword(`已重置「${username}」的密码`, r.temp_password);
+    pageVendorAcct();
+  } catch (err) { alert(err.message); }
+}
+
 // 库编辑弹窗（复用注册表单字段，预填）
 async function openEditLib(id) {
   const l = await api(`/api/libraries/${id}`);
@@ -3439,12 +4033,16 @@ const AUDIT_ACTION_CN = {
   regroup_prs: '重排 PR 组', assign_owners: '指派负责人', sync_run: '手动同步', reaggregate: '重聚合', reset_baseline: '重置基线',
   to_issue: '用例转/关联问题', attach: '挂入族', detach: '摘出族', ai_merge: 'AI 归族',
   create_alias: '新增账户映射', update_alias: '更新账户映射', delete_alias: '删除账户映射', set_problem_types: '配置问题类型',
+  apply: '申请账号', approve: '审批通过', reject: '审批驳回', reset_password: '重置密码',
+  disable: '停用账号', enable: '启用账号', change_password: '修改密码',
+  assign_vendor: '分配供应商', authz_deny: '越权拦截',
 };
 const AUDIT_ENTITY_CN = {
   library: '库', scan_batch: '批次', whitebox_finding: '白盒问题',
   case_demo: '白盒用例', case_blackbox: '黑盒用例', case_graybox: '灰盒用例',
   fix_group: '修复组', fix_commit: 'commit', issue_family: '问题族', upstream_pr: '目标库 PR',
   test_suite_case: '测试集用例', user_alias: '账户映射', app_settings: '平台设置', audit_log: '审计日志',
+  user: '账号', account_request: '账号申请', vendor: '供应商公司',
 };
 // detail 常见键中文化 + 值截断，输出「键=值 · 键=值」摘要
 const AUDIT_KEY_CN = {
@@ -3491,12 +4089,12 @@ async function pageAudit() {
     renderIntoS(_s, `
       <div class="card">
         <div class="card-h"><b>审计日志（最近 200 条）</b><div class="spacer"></div>
-          <button class="btn btn-sm" style="color:var(--bad)" onclick="purgeAuditPrompt()">清理旧日志…</button></div>
+          ${isViewer() ? '' : `<button class="btn btn-sm" style="color:var(--bad)" onclick="purgeAuditPrompt()">清理旧日志…</button>`}</div>
         <div class="card-b" style="padding:0" id="auditBox">${tableHTML('audit_log', AUDIT_COLUMNS, logs || [], PG.auditQ)}</div>
       </div>
       <div class="card">
         <div class="card-h"><b>备份</b><div class="spacer"></div>
-          <button class="btn btn-sm" onclick="runBackupNow()">立即备份</button></div>
+          ${isViewer() ? '' : `<button class="btn btn-sm" onclick="runBackupNow()">立即备份</button>`}</div>
         <div class="card-b" style="padding:0"><table>
           <tr><th>文件</th><th>大小</th><th>时间</th><th></th></tr>
           ${(bks || []).slice(0, 10).map((k) => `<tr><td class="mono">${esc(k.name)}</td><td class="mono">${k.size ? (k.size / 1048576).toFixed(1) + ' MB' : '—'}</td>
@@ -3581,12 +4179,28 @@ async function runSync() {
     alert(err.message); // 409 = 同步正在进行中
   }
 }
-async function submitAddBatch() {
+// openAddBatch 库行内「+ 批次」弹框登记（库固定为该行；字段同原登记卡）
+function openAddBatch(libID) {
+  const l = (PG.admLibs || []).find((x) => x.id === libID);
+  if (!l) return;
+  const t = l.project_type || 'rn';
+  openModal(`
+    <div class="modal-h"><b>登记扫描批次</b><div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
+    <div class="modal-b">
+      <div class="f-row"><label>所属库</label><span><b>${esc(l.name)}</b> ${l.project_type ? tag('t-pri', l.project_type.toUpperCase()) : ''}</span></div>
+      <div class="f-row"><label>私仓分支名</label><input type="text" id="nb_branch" placeholder="如 br_rnoh0.72_0829 / master_0908"></div>
+      <div class="f-row"><label>基础分支（可选，原仓合入目标）</label><input type="text" id="nb_base" placeholder="如 br_rnoh0.72 / master"></div>
+      <div class="f-row"><label>产物路径（可选，多包仓包目录）</label><input type="text" id="nb_pp" placeholder="如 packages/share_plus，空=仓根自动探测"></div>
+      <div class="f-row"><label>框架版本（这次扫描针对的框架版本）</label><span style="flex:1">${fwVerInput('nb_ver', t, '')}</span></div>
+      <div class="f-row"><label>批次日期（人工标注）</label><input type="text" id="nb_date" placeholder="0829"></div>
+    </div>
+    <div class="modal-f"><button class="btn" onclick="closeModal()">取消</button>
+      <button class="btn btn-pri" onclick="submitAddBatch('${libID}')">登记并首次同步</button></div>`);
+}
+async function submitAddBatch(libID) {
   const v = (id) => document.getElementById(id).value.trim();
-  const libId = document.getElementById('nb_lib').value;
-  if (!libId) return alert('请选择库');
   try {
-    const b = await apiPost(`/api/libraries/${libId}/batches`, {
+    const b = await apiPost(`/api/libraries/${libID}/batches`, {
       branch_name: v('nb_branch'), framework_version: document.getElementById('nb_ver').value, batch_date: v('nb_date'),
       base_branch: v('nb_base'), product_path: v('nb_pp'),
     });
@@ -3599,6 +4213,7 @@ initSide(); // 恢复侧栏收缩状态
 (async () => {
   try {
     me = await api('/api/auth/me');
+    if (me.must_change_pw) { showChpw(); return; } // 首登强制改密
     const p = loadAliases(); // 与首屏数据拉取并发
     showMain();
     await p;

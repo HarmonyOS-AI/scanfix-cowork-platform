@@ -120,7 +120,7 @@ func Discover(ctx context.Context, st *store.Store, gm *Manager, token, org, exc
 	if err != nil {
 		return 0, 0, err
 	}
-	libs, err := st.ListLibraries(ctx)
+	libs, err := st.ListLibraries(ctx, store.LibScope{})
 	if err != nil {
 		return 0, 0, err
 	}

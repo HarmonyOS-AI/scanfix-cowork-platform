@@ -17,8 +17,8 @@ type MetaFilters struct {
 	FrameworkVersions []string `json:"framework_versions"` // 数据内实际存在
 }
 
-// MetaFilters 返回筛选器候选（枚举照 schema CHECK / 设计 6.2）。
-func (s *Store) MetaFilters(ctx context.Context) (*MetaFilters, error) {
+// MetaFilters 返回筛选器候选（枚举照 schema CHECK / 设计 6.2；版本候选按可见库集合过滤，权限 G4）。
+func (s *Store) MetaFilters(ctx context.Context, sc LibScope) (*MetaFilters, error) {
 	m := &MetaFilters{
 		ProblemTypes:     []string{"crash", "malfunction", "case_found"},
 		Severities:       []string{"L0", "L1", "L2"},
@@ -34,9 +34,11 @@ func (s *Store) MetaFilters(ctx context.Context) (*MetaFilters, error) {
 		return nil, err
 	}
 	m.DevProblemTypes = pt
+	fwArgs := []any{}
+	fwCond := sc.SQL("library_id", &fwArgs)
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT DISTINCT framework_version FROM scan_batches
-		WHERE deleted_at IS NULL AND framework_version IS NOT NULL AND framework_version<>'' ORDER BY framework_version`)
+		WHERE deleted_at IS NULL AND framework_version IS NOT NULL AND framework_version<>''`+fwCond+` ORDER BY framework_version`, fwArgs...)
 	if err != nil {
 		return nil, err
 	}

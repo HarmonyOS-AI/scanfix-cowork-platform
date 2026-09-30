@@ -8,17 +8,26 @@ import (
 	"scanfix/internal/store"
 )
 
-// listPRs GET /api/upstream-prs?library_id=
+// listPRs GET /api/upstream-prs?library_id=（可见集 ∩ 请求参数；行级 writable 下发）
 func (s *Server) listPRs(w http.ResponseWriter, r *http.Request) {
-	out, err := s.st.ListPRs(r.Context(), r.URL.Query().Get("library_id"))
+	id := auth.FromContext(r.Context())
+	sc, err := s.visibleScope(r.Context(), id)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	out, err := s.st.ListPRs(r.Context(), r.URL.Query().Get("library_id"), sc)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	for i := range out {
+		out[i].Writable = markWritable(id, out[i].VendorID)
+	}
 	writeJSON(w, 200, out)
 }
 
-// createPR POST /api/upstream-prs（dev/admin）。
+// createPR POST /api/upstream-prs（dev/admin + G3 库写门：body library_id 显式校验）。
 func (s *Server) createPR(w http.ResponseWriter, r *http.Request) {
 	id := auth.FromContext(r.Context())
 	if !id.CanConfirmAsDev() {
@@ -30,6 +39,21 @@ func (s *Server) createPR(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "请求体格式错误")
 		return
 	}
+	// body 携带型库写门：目标库必须可写
+	if in.LibraryID != nil && *in.LibraryID != "" {
+		vendorID, found, err := s.st.LibraryVendorID(r.Context(), *in.LibraryID)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		if !found || !id.CanWriteLibrary(vendorID) {
+			if found && id.IsVendor() {
+				s.denyAudit(r, id, "write", *in.LibraryID, "upstream_pr", "")
+			}
+			writeErr(w, 403, "无权操作该库的数据")
+			return
+		}
+	}
 	p, err := s.st.CreatePR(r.Context(), in, id.Username)
 	if err != nil {
 		writeErr(w, 400, err.Error())
@@ -39,9 +63,16 @@ func (s *Server) createPR(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 201, p)
 }
 
-// updatePR PUT /api/upstream-prs/{id}：状态/标题等字段 dev/admin；原库测试结果三角色均可。
+// updatePR PUT /api/upstream-prs/{id}：状态/标题等字段 dev/admin；原库测试结果三角色均可（G3 库写门：viewer 拒绝）。
 func (s *Server) updatePR(w http.ResponseWriter, r *http.Request) {
 	id := auth.FromContext(r.Context())
+	if id.IsViewer() {
+		writeErr(w, 403, "只读角色不能执行写操作")
+		return
+	}
+	if !s.libWriteGate(w, r, skPR) {
+		return
+	}
 	var in store.PRInput
 	if err := decode(r, &in); err != nil {
 		writeErr(w, 400, "请求体格式错误")
@@ -66,11 +97,14 @@ func (s *Server) updatePR(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, p)
 }
 
-// deletePR DELETE /api/upstream-prs/{id}（dev/admin；人工录入错误的 PR 删除）。
+// deletePR DELETE /api/upstream-prs/{id}（dev/admin + G3 库写门；人工录入错误的 PR 删除）。
 func (s *Server) deletePR(w http.ResponseWriter, r *http.Request) {
 	id := auth.FromContext(r.Context())
 	if !id.CanConfirmAsDev() {
 		writeErr(w, 403, "需要开发角色")
+		return
+	}
+	if !s.libWriteGate(w, r, skPR) {
 		return
 	}
 	ok, err := s.st.DeletePR(r.Context(), r.PathValue("id"))

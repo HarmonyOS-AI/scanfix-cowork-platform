@@ -11,11 +11,22 @@ import (
 
 // listCases 批次内用例列表：GET /api/batches/{id}/cases?tab=demo|blackbox|graybox
 func (s *Server) listCases(w http.ResponseWriter, r *http.Request) {
+	id := auth.FromContext(r.Context())
 	typ := r.URL.Query().Get("tab")
 	out, err := s.st.ListCases(r.Context(), r.PathValue("id"), typ)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
+	}
+	// 同批次所有行同库：解析一次归属算 writable（G4 行级下发）
+	if len(out) > 0 {
+		if libID, err := s.st.BatchLibraryID(r.Context(), r.PathValue("id")); err == nil && libID != "" {
+			if vendorID, _, err := s.st.LibraryVendorID(r.Context(), libID); err == nil {
+				for i := range out {
+					out[i].Writable = markWritable(id, vendorID)
+				}
+			}
+		}
 	}
 	writeJSON(w, 200, out)
 }
@@ -65,6 +76,11 @@ func (s *Server) getCase(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "用例不存在")
 		return
 	}
+	if libID, err := s.st.BatchLibraryID(r.Context(), c.BatchID); err == nil && libID != "" {
+		if vendorID, _, err := s.st.LibraryVendorID(r.Context(), libID); err == nil {
+			c.Writable = markWritable(auth.FromContext(r.Context()), vendorID)
+		}
+	}
 	writeJSON(w, 200, c)
 }
 
@@ -78,6 +94,9 @@ func (s *Server) caseConfirm(role string) http.HandlerFunc {
 		}
 		if role == "test" && !id.CanConfirmAsTest() {
 			writeErr(w, 403, "需要测试角色")
+			return
+		}
+		if !s.libWriteGate(w, r, skCase) {
 			return
 		}
 		var in struct {
@@ -113,17 +132,30 @@ func (s *Server) caseConfirm(role string) http.HandlerFunc {
 	}
 }
 
-// caseToIssue 用例转问题/关联问题：POST /api/cases/{type}/{id}/to-issue（三角色均可）。
+// caseToIssue 用例转问题/关联问题：POST /api/cases/{type}/{id}/to-issue（三角色均可，viewer 拒绝；G3 库写门）。
 // body 带 finding_id=关联既有问题（写 role=related link）；不带=转出 case_found 新问题（P-NNN 编号 + role=source link）。
 // M9：转出路径可带问题字段当场编辑（title/description/verdict/类型/等级/根因/资料/4 分析字段/confirm_type）。
 // 权限口径：verdict 与 dev_* 问题字段仅 CanConfirmAsDev 生效——非 dev 操作判定强制「待确认」、dev 字段不预填
 //（与确认接口的 CanConfirmAsDev/CanConfirmAsTest 分权风格一致，详见 store.CaseToIssue 注释）。
 func (s *Server) caseToIssue(w http.ResponseWriter, r *http.Request) {
 	id := auth.FromContext(r.Context())
+	if id.IsViewer() {
+		writeErr(w, 403, "只读角色不能执行写操作")
+		return
+	}
+	if !s.libWriteGate(w, r, skCase) {
+		return
+	}
 	var in store.CaseToIssueInput
 	if err := decode(r, &in); err != nil {
 		writeErr(w, 400, "请求体格式错误")
 		return
+	}
+	// 关联既有问题：目标问题必须与用例同库（多对象同库规则；store 已校验同批次，此处显式挡跨库）
+	if in.FindingID != "" {
+		if !s.sameLibraryOrDeny(w, r, id, skCase, skFinding, in.FindingID) {
+			return
+		}
 	}
 	fid, err := s.st.CaseToIssue(r.Context(), r.PathValue("type"), r.PathValue("id"), in, id.CanConfirmAsDev(), id.Username)
 	if err == sql.ErrNoRows {
@@ -138,10 +170,21 @@ func (s *Server) caseToIssue(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]string{"finding_id": fid})
 }
 
-// unlinkCaseIssue 解除用例与问题的关联：DELETE /api/cases/{type}/{id}/links/{findingId}（三角色均可）。
+// unlinkCaseIssue 解除用例与问题的关联：DELETE /api/cases/{type}/{id}/links/{findingId}（三角色均可，viewer 拒绝）。
 // 响应 {remaining, case_found}：remaining=该问题剩余关联数；为零且 case_found 时前端提示可删除该问题。
 func (s *Server) unlinkCaseIssue(w http.ResponseWriter, r *http.Request) {
 	id := auth.FromContext(r.Context())
+	if id.IsViewer() {
+		writeErr(w, 403, "只读角色不能执行写操作")
+		return
+	}
+	if !s.libWriteGate(w, r, skCase) {
+		return
+	}
+	// 多对象同库规则：case + finding 必须同库
+	if !s.sameLibraryOrDeny(w, r, id, skCase, skFinding, r.PathValue("findingId")) {
+		return
+	}
 	remaining, caseFound, err := s.st.UnlinkCaseIssue(r.Context(), r.PathValue("type"), r.PathValue("id"), r.PathValue("findingId"))
 	if err != nil {
 		writeErr(w, 400, err.Error())
@@ -152,9 +195,16 @@ func (s *Server) unlinkCaseIssue(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"remaining": remaining, "case_found": caseFound})
 }
 
-// deleteFinding 删除转出问题：DELETE /api/findings/{id}（三角色均可；仅 case_found 可删，须已解除全部用例关联）。
+// deleteFinding 删除转出问题：DELETE /api/findings/{id}（三角色均可，viewer 拒绝；仅 case_found 可删，须已解除全部用例关联）。
 func (s *Server) deleteFinding(w http.ResponseWriter, r *http.Request) {
 	id := auth.FromContext(r.Context())
+	if id.IsViewer() {
+		writeErr(w, 403, "只读角色不能执行写操作")
+		return
+	}
+	if !s.libWriteGate(w, r, skFinding) {
+		return
+	}
 	ok, err := s.st.DeleteCaseFoundIssue(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeErr(w, 400, err.Error())

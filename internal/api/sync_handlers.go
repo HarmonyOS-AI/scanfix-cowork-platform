@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"scanfix/internal/auth"
+	"scanfix/internal/store"
 )
 
 // ---------- 同步 ----------
@@ -23,12 +24,17 @@ func (s *Server) syncRun(w http.ResponseWriter, r *http.Request) {
 }
 
 // syncStatus 同步器状态（running/last_run_at/last_error）+ 各批次同步状态由批次接口提供。
+// 供应商收口（权限 G4）：只给 enabled/running，不给 last_error/interval 等平台运维详情。
 func (s *Server) syncStatus(w http.ResponseWriter, r *http.Request) {
 	if s.sync == nil {
 		writeJSON(w, 200, map[string]any{"enabled": false})
 		return
 	}
 	st := s.sync.Status()
+	if auth.FromContext(r.Context()).IsVendor() {
+		writeJSON(w, 200, map[string]any{"enabled": true, "running": st.Running})
+		return
+	}
 	writeJSON(w, 200, map[string]any{
 		"enabled":     true,
 		"running":     st.Running,
@@ -45,7 +51,7 @@ func (s *Server) reaggregate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 503, "聚合器未启用")
 		return
 	}
-	libs, err := s.st.ListLibraries(r.Context())
+	libs, err := s.st.ListLibraries(r.Context(), store.LibScope{})
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return

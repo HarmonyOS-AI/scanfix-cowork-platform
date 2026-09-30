@@ -56,35 +56,60 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/auth/login", s.login)
 	mux.HandleFunc("POST /api/auth/logout", s.auth(s.logout, false))
 	mux.HandleFunc("GET /api/auth/me", s.auth(s.me, false))
+	mux.HandleFunc("POST /api/auth/change-password", s.auth(s.changePassword, false))
+	// 账号自助申请（免登录，IP 限流）
+	mux.HandleFunc("POST /api/auth/apply", s.applyAccount)
+	mux.HandleFunc("GET /api/auth/apply/status", s.applyStatus)
+
+	// 账号体系（权限 G1）：admin 全量账号/供应商/我方申请审批
+	mux.HandleFunc("GET /api/admin/users", s.adminOrViewer(s.adminListUsers))       // viewer 只读（拍板：不改数据即可看）
+	mux.HandleFunc("POST /api/admin/users", s.auth(s.adminCreateUser, true))
+	mux.HandleFunc("PUT /api/admin/users/{id}", s.auth(s.adminUpdateUser, true))
+	mux.HandleFunc("GET /api/admin/vendors", s.adminOrViewer(s.adminListVendors))   // viewer 只读
+	mux.HandleFunc("POST /api/admin/vendors", s.auth(s.adminCreateVendor, true))
+	mux.HandleFunc("PUT /api/admin/vendors/{id}", s.auth(s.adminUpdateVendor, true))
+	mux.HandleFunc("DELETE /api/admin/vendors/{id}", s.auth(s.adminDeleteVendor, true))
+	mux.HandleFunc("GET /api/admin/account-requests", s.adminOrViewer(s.adminListRequests)) // viewer 只读
+	mux.HandleFunc("POST /api/admin/account-requests/{id}/approve", s.auth(s.adminApproveRequest, true))
+	mux.HandleFunc("POST /api/admin/account-requests/{id}/reject", s.auth(s.adminRejectRequest, true))
+	// 供应商管理员：本方 dev/test 账号 + 本方申请审批（handler 内校验 vendor_admin）
+	mux.HandleFunc("GET /api/vendor/users", s.auth(s.vendorListUsers, false))
+	mux.HandleFunc("POST /api/vendor/users", s.auth(s.vendorCreateUser, false))
+	mux.HandleFunc("PUT /api/vendor/users/{id}", s.auth(s.vendorUpdateUser, false))
+	mux.HandleFunc("GET /api/vendor/account-requests", s.auth(s.vendorListRequests, false))
+	mux.HandleFunc("POST /api/vendor/account-requests/{id}/approve", s.auth(s.vendorApproveRequest, false))
+	mux.HandleFunc("POST /api/vendor/account-requests/{id}/reject", s.auth(s.vendorRejectRequest, false))
 
 	// 库
 	mux.HandleFunc("GET /api/libraries", s.auth(s.listLibraries, false))
 	mux.HandleFunc("POST /api/libraries", s.auth(s.createLibrary, true))
-	mux.HandleFunc("POST /api/libraries/assign-owners", s.auth(s.assignOwners, true))
-	mux.HandleFunc("GET /api/libraries/{id}", s.auth(s.getLibrary, false))
+	mux.HandleFunc("POST /api/libraries/assign-owners", s.auth(s.assignOwners, false)) // G3 降权：handler 内 admin 全库 / vendor_admin 本方
+	mux.HandleFunc("PUT /api/libraries/assign-vendor", s.auth(s.assignVendor, true))   // G2 批量分配/收回/改派
+	mux.HandleFunc("GET /api/vendors", s.auth(s.listVendorsPublic, false))             // 供应商下拉（登录即可）
+	mux.HandleFunc("GET /api/libraries/{id}", s.auth(s.scopeRead(skLibrary, s.getLibrary), false))
 	mux.HandleFunc("PUT /api/libraries/{id}", s.auth(s.updateLibrary, true))
 	mux.HandleFunc("DELETE /api/libraries/{id}", s.auth(s.deleteLibrary, true))
-	mux.HandleFunc("GET /api/libraries/{id}/batches", s.auth(s.listBatches, false))
+	mux.HandleFunc("GET /api/libraries/{id}/batches", s.auth(s.scopeRead(skLibrary, s.listBatches), false))
 	mux.HandleFunc("GET /api/batches", s.auth(s.listAllBatches, false))
 
 	// 扫描批次
 	mux.HandleFunc("POST /api/libraries/{id}/batches", s.auth(s.createBatch, true))
-	mux.HandleFunc("GET /api/batches/{id}", s.auth(s.getBatch, false))
+	mux.HandleFunc("GET /api/batches/{id}", s.auth(s.scopeRead(skBatch, s.getBatch), false))
 	mux.HandleFunc("PUT /api/batches/{id}", s.auth(s.updateBatch, true))
 	mux.HandleFunc("DELETE /api/batches/{id}", s.auth(s.deleteBatch, true))
 
 	// 白盒问题（终版单一口径：仅开发单侧确认，dev_verdict；测试列只存历史数据）
-	mux.HandleFunc("GET /api/batches/{id}/findings", s.auth(s.listFindings, false))
+	mux.HandleFunc("GET /api/batches/{id}/findings", s.auth(s.scopeRead(skBatch, s.listFindings), false))
 	mux.HandleFunc("GET /api/findings", s.auth(s.listAllFindings, false))
 	mux.HandleFunc("PUT /api/findings/{id}/dev-confirm", s.auth(s.devConfirm, false))
-	mux.HandleFunc("GET /api/issues/{id}", s.auth(s.getIssue, false))
+	mux.HandleFunc("GET /api/issues/{id}", s.auth(s.scopeRead(skFinding, s.getIssue), false))
 
 	// 用例三表（demo/blackbox/graybox）
-	mux.HandleFunc("GET /api/batches/{id}/cases", s.auth(s.listCases, false))
-	mux.HandleFunc("GET /api/batches/{id}/review-ledger", s.auth(s.listReviewLedger, false))
-	mux.HandleFunc("GET /api/batches/{id}/reports", s.auth(s.listReports, false))
-	mux.HandleFunc("GET /api/batches/{id}/reports/{kind}", s.auth(s.getReport, false))
-	mux.HandleFunc("GET /api/cases/{type}/{id}", s.auth(s.getCase, false))
+	mux.HandleFunc("GET /api/batches/{id}/cases", s.auth(s.scopeRead(skBatch, s.listCases), false))
+	mux.HandleFunc("GET /api/batches/{id}/review-ledger", s.auth(s.scopeRead(skBatch, s.listReviewLedger), false))
+	mux.HandleFunc("GET /api/batches/{id}/reports", s.auth(s.scopeRead(skBatch, s.listReports), false))
+	mux.HandleFunc("GET /api/batches/{id}/reports/{kind}", s.auth(s.scopeRead(skBatch, s.getReport), false))
+	mux.HandleFunc("GET /api/cases/{type}/{id}", s.auth(s.scopeRead(skCase, s.getCase), false))
 	mux.HandleFunc("PUT /api/cases/{type}/{id}/dev-confirm", s.auth(s.caseConfirm("dev"), false))
 	mux.HandleFunc("PUT /api/cases/{type}/{id}/test-confirm", s.auth(s.caseConfirm("test"), false))
 	mux.HandleFunc("POST /api/cases/{type}/{id}/to-issue", s.auth(s.caseToIssue, false))
@@ -93,7 +118,7 @@ func (s *Server) Handler() http.Handler {
 
 	// 修复组
 	mux.HandleFunc("GET /api/fix-groups", s.auth(s.listFixGroups, false))
-	mux.HandleFunc("GET /api/fix-groups/{id}", s.auth(s.getFixGroup, false))
+	mux.HandleFunc("GET /api/fix-groups/{id}", s.auth(s.scopeRead(skGroup, s.getFixGroup), false))
 	mux.HandleFunc("PUT /api/fix-groups/{id}", s.auth(s.confirmFixGroup, false))
 	mux.HandleFunc("PUT /api/fix-groups/{id}/commits", s.auth(s.moveCommit, false))
 	mux.HandleFunc("DELETE /api/fix-groups/{id}", s.auth(s.deleteFixGroup, false))
@@ -101,11 +126,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/fix-groups/{id}/links", s.auth(s.addGroupLink, false))
 	mux.HandleFunc("DELETE /api/fix-groups/{id}/links", s.auth(s.removeGroupLink, false))
 	mux.HandleFunc("POST /api/fix-groups/{id}/precheck", s.auth(s.retryPrecheck, false))
-	mux.HandleFunc("GET /api/fix-groups/{id}/pr-commits", s.auth(s.groupPRCommits, false))
-	mux.HandleFunc("GET /api/libraries/{id}/link-candidates", s.auth(s.linkCandidates, false))
+	mux.HandleFunc("GET /api/fix-groups/{id}/pr-commits", s.auth(s.scopeRead(skGroup, s.groupPRCommits), false)) // 归属校验先于缓存
+	mux.HandleFunc("GET /api/libraries/{id}/link-candidates", s.auth(s.scopeRead(skLibrary, s.linkCandidates), false))
 
 	// 验证测试集
-	mux.HandleFunc("GET /api/batches/{id}/test-suites", s.auth(s.listTestSuites, false))
+	mux.HandleFunc("GET /api/batches/{id}/test-suites", s.auth(s.scopeRead(skBatch, s.listTestSuites), false))
 	mux.HandleFunc("PUT /api/test-suite-cases/{id}/verify", s.auth(s.verifySuiteCase, false))
 	mux.HandleFunc("PUT /api/test-suite-cases/{id}/dev-verify", s.auth(s.devVerifySuiteCase, false))
 	mux.HandleFunc("GET /api/test-suites/template", s.auth(s.suiteTemplate, false))
@@ -121,7 +146,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/stats", s.auth(s.stats, false))
 	mux.HandleFunc("GET /api/stats/funnel", s.auth(s.statsFunnel, false))
 	mux.HandleFunc("GET /api/stats/members", s.auth(s.statsMembers, false))
-	mux.HandleFunc("GET /api/libraries/{id}/progress", s.auth(s.libraryProgress, false))
+	mux.HandleFunc("GET /api/libraries/{id}/progress", s.auth(s.scopeRead(skLibrary, s.libraryProgress), false))
 	mux.HandleFunc("GET /api/libraries-progress", s.auth(s.allLibraryProgress, false))
 	mux.HandleFunc("GET /api/meta/filters", s.auth(s.metaFilters, false))
 	mux.HandleFunc("GET /api/meta/problem-types", s.auth(s.getProblemTypes, false))
@@ -142,17 +167,18 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/admin/precheck-retry-failed", s.auth(s.precheckRetryFailed, true))
 	mux.HandleFunc("GET /api/sync/status", s.auth(s.syncStatus, false))
 
-	// 人员别名映射（admin 写，登录可读）
+	// 人员别名映射（G4 归属口径：admin 全表写；vendor_admin 本方人员 CRUD；登录可读按归属过滤）
 	mux.HandleFunc("GET /api/user-aliases", s.auth(s.listUserAliases, false))
-	mux.HandleFunc("POST /api/user-aliases", s.auth(s.createUserAlias, true))
-	mux.HandleFunc("PUT /api/user-aliases/{id}", s.auth(s.updateUserAlias, true))
-	mux.HandleFunc("DELETE /api/user-aliases/{id}", s.auth(s.deleteUserAlias, true))
+	mux.HandleFunc("POST /api/user-aliases", s.auth(s.createUserAlias, false))
+	mux.HandleFunc("PUT /api/user-aliases/{id}", s.auth(s.updateUserAlias, false))
+	mux.HandleFunc("DELETE /api/user-aliases/{id}", s.auth(s.deleteUserAlias, false))
 
-	// 管理(admin)
-	mux.HandleFunc("GET /api/admin/backups", s.auth(s.listBackups, true))
+	// 管理(admin；G4：审计/备份的读端点对 viewer 放开只读)
+	mux.HandleFunc("GET /api/admin/backups", s.adminOrViewer(s.listBackups))
 	mux.HandleFunc("POST /api/admin/backups", s.auth(s.runBackup, true))
+	// 备份文件含全量数据（含密码哈希），下载仅限 admin；viewer 只看列表
 	mux.HandleFunc("GET /api/admin/backups/{name}", s.auth(s.downloadBackup, true))
-	mux.HandleFunc("GET /api/admin/audit-log", s.auth(s.auditLog, true))
+	mux.HandleFunc("GET /api/admin/audit-log", s.adminOrViewer(s.auditLog))
 	mux.HandleFunc("DELETE /api/admin/audit-log", s.auth(s.purgeAuditLog, true))
 
 	// 静态前端（SPA 回退到 index.html）
@@ -162,6 +188,7 @@ func (s *Server) Handler() http.Handler {
 }
 
 // auth 包装：要求登录；adminOnly 时要求 admin。
+// 首登强制改密（权限 G1 §5）：must_change_pw 账号只放行 me/logout/change-password，其余 403。
 func (s *Server) auth(next http.HandlerFunc, adminOnly bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, ok := s.am.Resolve(r)
@@ -173,11 +200,32 @@ func (s *Server) auth(next http.HandlerFunc, adminOnly bool) http.HandlerFunc {
 			writeErr(w, 403, "需要管理员权限")
 			return
 		}
+		if id.MustChangePw {
+			switch r.URL.Path {
+			case "/api/auth/me", "/api/auth/logout", "/api/auth/change-password":
+				// 放行
+			default:
+				writeJSON(w, 403, map[string]string{"error": "首次登录需先修改密码", "code": "must_change_pw"})
+				return
+			}
+		}
 		if ri := reqInfoFrom(r.Context()); ri != nil {
 			ri.user, ri.role = id.Username, id.Role
 		}
 		next(w, r.WithContext(auth.WithIdentity(r.Context(), id)))
 	}
+}
+
+// adminOrViewer 平台级读端点（权限 G4：审计/备份列表对我方 viewer 放开只读；写端点维持 adminOnly）。
+func (s *Server) adminOrViewer(next http.HandlerFunc) http.HandlerFunc {
+	return s.auth(func(w http.ResponseWriter, r *http.Request) {
+		id := auth.FromContext(r.Context())
+		if !id.IsAdmin() && !id.IsViewer() {
+			writeErr(w, 403, "需要管理员权限")
+			return
+		}
+		next(w, r)
+	}, false)
 }
 
 // spa 服务内嵌前端：命中文件则返回，否则回退 index.html。
@@ -246,13 +294,13 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "请求体格式错误")
 		return
 	}
-	tok, role, ok := s.am.Login(in.Username, in.Password)
+	tok, u, ok := s.am.Login(r.Context(), in.Username, in.Password)
 	if !ok {
 		writeErr(w, 401, "用户名或密码错误")
 		return
 	}
 	if ri := reqInfoFrom(r.Context()); ri != nil {
-		ri.user, ri.role = in.Username, role
+		ri.user, ri.role = in.Username, u.Role
 	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     auth.CookieName,
@@ -264,7 +312,19 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		Secure: r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https",
 		MaxAge: int(s.am.SessionTTL().Seconds()),
 	})
-	writeJSON(w, 200, map[string]any{"username": in.Username, "role": role})
+	writeJSON(w, 200, identityJSON(u.Username, u.Role, u.Org, u.VendorID, u.MustChangePw, false))
+}
+
+// identityJSON 登录/me 统一响应体（权限 G1 §5：带 org/vendor_id/must_change_pw）。
+func identityJSON(username, role, org, vendorID string, mustChangePw, isToken bool) map[string]any {
+	return map[string]any{
+		"username":       username,
+		"role":           role,
+		"org":            org,
+		"vendor_id":      vendorID,
+		"must_change_pw": mustChangePw,
+		"is_token":       isToken,
+	}
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
@@ -277,11 +337,7 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 	id := auth.FromContext(r.Context())
-	writeJSON(w, 200, map[string]any{
-		"username": id.Username,
-		"role":     id.Role,
-		"is_token": id.IsToken,
-	})
+	writeJSON(w, 200, identityJSON(id.Username, id.Role, id.Org, id.VendorID, id.MustChangePw, id.IsToken))
 }
 
 // ---------- 公共 helper ----------

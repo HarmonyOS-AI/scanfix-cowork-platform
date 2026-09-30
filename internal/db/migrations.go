@@ -487,6 +487,101 @@ var migrations = []migration{
 			return err
 		},
 	},
+	{
+		// 权限体系 G1 账号体系（docs/permissions-design.md §4）：
+		// vendors（供应商公司，seq=数字组织 ID）/ users（DB 登录账号，bcrypt）/ account_requests（账号申请审批）；
+		// user_aliases 加 org/vendor_id 归属列（存量行默认 org='ours'）；audit_log 加 library_id（写时反规范化预留）。
+		// 幂等：表/索引/触发器 IF NOT EXISTS；ALTER 列容错 duplicate column（新库 schema 已含）。
+		ID: "0026_permission_accounts",
+		Up: func(ctx context.Context, d *sql.DB) error {
+			stmts := []string{
+				`CREATE TABLE IF NOT EXISTS vendors (
+				  id         TEXT PRIMARY KEY,
+				  name       TEXT NOT NULL,
+				  seq        INTEGER NOT NULL,
+				  created_by TEXT,
+				  created_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+				  updated_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+				  deleted_at INTEGER
+				)`,
+				`CREATE UNIQUE INDEX IF NOT EXISTS uq_vendors_name ON vendors(name) WHERE deleted_at IS NULL`,
+				`CREATE UNIQUE INDEX IF NOT EXISTS uq_vendors_seq ON vendors(seq)`,
+				`CREATE TRIGGER IF NOT EXISTS trg_vendors_updated AFTER UPDATE ON vendors
+				  FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
+				  BEGIN UPDATE vendors SET updated_at = strftime('%s','now') WHERE id = NEW.id; END`,
+				`CREATE TABLE IF NOT EXISTS users (
+				  id             TEXT PRIMARY KEY,
+				  username       TEXT NOT NULL,
+				  password_hash  TEXT NOT NULL,
+				  org            TEXT NOT NULL CHECK (org IN ('ours','vendor')),
+				  vendor_id      TEXT REFERENCES vendors(id),
+				  role           TEXT NOT NULL CHECK (role IN ('admin','viewer','dev','test','vendor_admin')),
+				  must_change_pw INTEGER NOT NULL DEFAULT 0,
+				  created_by     TEXT,
+				  created_at     INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+				  updated_at     INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+				  disabled_at    INTEGER,
+				  deleted_at     INTEGER,
+				  CHECK ((role IN ('admin','viewer') AND org='ours') OR (role='vendor_admin' AND org='vendor') OR (role IN ('dev','test'))),
+				  CHECK ((org='vendor' AND vendor_id IS NOT NULL) OR (org='ours' AND vendor_id IS NULL))
+				)`,
+				`CREATE UNIQUE INDEX IF NOT EXISTS uq_users_username ON users(username) WHERE deleted_at IS NULL`,
+				`CREATE INDEX IF NOT EXISTS ix_users_vendor ON users(vendor_id) WHERE deleted_at IS NULL`,
+				`CREATE TRIGGER IF NOT EXISTS trg_users_updated AFTER UPDATE ON users
+				  FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
+				  BEGIN UPDATE users SET updated_at = strftime('%s','now') WHERE id = NEW.id; END`,
+				`CREATE TABLE IF NOT EXISTS account_requests (
+				  id            TEXT PRIMARY KEY,
+				  username      TEXT NOT NULL,
+				  name          TEXT,
+				  org           TEXT NOT NULL CHECK (org IN ('ours','vendor')),
+				  vendor_id     TEXT REFERENCES vendors(id),
+				  role          TEXT NOT NULL CHECK (role IN ('dev','test')),
+				  reason        TEXT,
+				  password_hash TEXT NOT NULL,
+				  query_code    TEXT NOT NULL,
+				  status        TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected')),
+				  reviewer      TEXT,
+				  reviewed_at   INTEGER,
+				  reject_reason TEXT,
+				  created_at    INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+				)`,
+				`CREATE UNIQUE INDEX IF NOT EXISTS uq_acct_req_pending ON account_requests(username) WHERE status='pending'`,
+				`CREATE INDEX IF NOT EXISTS ix_acct_req_vendor ON account_requests(vendor_id, status)`,
+			}
+			for _, q := range stmts {
+				if _, err := d.ExecContext(ctx, q); err != nil {
+					return err
+				}
+			}
+			// user_aliases 归属列：org NOT NULL DEFAULT 'ours'（存量行自动落 'ours'，无需回填）
+			for _, q := range []string{
+				`ALTER TABLE user_aliases ADD COLUMN org TEXT NOT NULL DEFAULT 'ours' CHECK (org IN ('ours','vendor'))`,
+				`ALTER TABLE user_aliases ADD COLUMN vendor_id TEXT REFERENCES vendors(id)`,
+				`ALTER TABLE audit_log ADD COLUMN library_id TEXT`,
+			} {
+				if _, err := d.ExecContext(ctx, q); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+					return err
+				}
+			}
+			return nil
+		},
+	},
+	{
+		// 权限体系 G2 库归属（docs/permissions-design.md §7）：libraries 加 vendor_id
+		//（NULL=未分配我方直管；一库一家，可批量分配/收回/改派，历史数据跟着库走）。
+		// 幂等：ALTER 容错 duplicate column（新库 schema 已含）；索引 IF NOT EXISTS。
+		ID: "0027_library_vendor",
+		Up: func(ctx context.Context, d *sql.DB) error {
+			if _, err := d.ExecContext(ctx, `ALTER TABLE libraries ADD COLUMN vendor_id TEXT REFERENCES vendors(id)`); err != nil {
+				if !strings.Contains(err.Error(), "duplicate column") {
+					return err
+				}
+			}
+			_, err := d.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS ix_libraries_vendor ON libraries(vendor_id) WHERE deleted_at IS NULL`)
+			return err
+		},
+	},
 }
 
 // runMigrations 按 schema_migrations 台账幂等重放未应用的迁移；迁移前对当前库做 VACUUM INTO 快照。

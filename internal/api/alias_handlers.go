@@ -1,4 +1,5 @@
-// 人员别名映射 API（admin 写，登录即可读；方案见 todo/20260909.md）。
+// 人员别名映射 API（权限设计 §10 归属口径：登录可读按归属过滤——我方读全表、供应商读「我方 ∪ 本方」；
+// admin 全表写；vendor_admin 本方人员 CRUD）。
 package api
 
 import (
@@ -8,9 +9,14 @@ import (
 	"scanfix/internal/store"
 )
 
-// listUserAliases GET /api/user-aliases（登录即可；前端展示名解析用）。
+// listUserAliases GET /api/user-aliases（登录即可；前端展示名解析用；按归属过滤）。
 func (s *Server) listUserAliases(w http.ResponseWriter, r *http.Request) {
-	out, err := s.st.ListUserAliases(r.Context())
+	id := auth.FromContext(r.Context())
+	scopeVendor := ""
+	if id.IsVendor() {
+		scopeVendor = id.VendorID // 供应商：我方人员 ∪ 本方人员（别家不可见）
+	}
+	out, err := s.st.ListUserAliasesScoped(r.Context(), scopeVendor)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -18,30 +24,69 @@ func (s *Server) listUserAliases(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, out)
 }
 
-// createUserAlias POST /api/user-aliases（admin）。
+// aliasWriteScope 别名写权限：admin 全表（返回 ""）；vendor_admin 仅本方人员（返回自己 VendorID）；其余 nil=拒绝。
+func aliasWriteScope(id *auth.Identity) *string {
+	if id.IsAdmin() {
+		s := ""
+		return &s
+	}
+	if id.IsVendorAdmin() {
+		return &id.VendorID
+	}
+	return nil
+}
+
+// createUserAlias POST /api/user-aliases（admin 建任意归属；vendor_admin 强制本方人员）。
 func (s *Server) createUserAlias(w http.ResponseWriter, r *http.Request) {
+	id := auth.FromContext(r.Context())
+	scope := aliasWriteScope(id)
+	if scope == nil {
+		writeErr(w, 403, "需要管理员或供应商管理员权限")
+		return
+	}
 	var in store.UserAlias
 	if err := decode(r, &in); err != nil {
 		writeErr(w, 400, "请求体格式错误")
 		return
 	}
-	id, err := s.st.CreateUserAlias(r.Context(), in)
+	if *scope != "" {
+		in.Org, in.VendorID = "vendor", *scope // vendor_admin 强制本方
+	}
+	aid, err := s.st.CreateUserAlias(r.Context(), in)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	s.st.Audit(r.Context(), auth.FromContext(r.Context()).Username, "create_alias", "user_alias", id, in)
-	writeJSON(w, 200, map[string]string{"id": id})
+	s.st.Audit(r.Context(), id.Username, "create_alias", "user_alias", aid, in)
+	writeJSON(w, 200, map[string]string{"id": aid})
 }
 
-// updateUserAlias PUT /api/user-aliases/{id}（admin；空串=清空该列）。
+// updateUserAlias PUT /api/user-aliases/{id}（admin 任意行；vendor_admin 仅本方行；空串=清空该列）。
 func (s *Server) updateUserAlias(w http.ResponseWriter, r *http.Request) {
+	id := auth.FromContext(r.Context())
+	scope := aliasWriteScope(id)
+	if scope == nil {
+		writeErr(w, 403, "需要管理员或供应商管理员权限")
+		return
+	}
 	var in store.UserAlias
 	if err := decode(r, &in); err != nil {
 		writeErr(w, 400, "请求体格式错误")
 		return
 	}
 	in.ID = r.PathValue("id")
+	if *scope != "" {
+		cur, err := s.st.GetUserAlias(r.Context(), in.ID)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		if cur == nil || cur.VendorID != *scope {
+			writeErr(w, 404, "映射不存在")
+			return
+		}
+		in.Org, in.VendorID = "vendor", *scope // 不可改归属
+	}
 	ok, err := s.st.UpdateUserAlias(r.Context(), in)
 	if err != nil {
 		writeErr(w, 400, err.Error())
@@ -51,12 +96,29 @@ func (s *Server) updateUserAlias(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "映射不存在")
 		return
 	}
-	s.st.Audit(r.Context(), auth.FromContext(r.Context()).Username, "update_alias", "user_alias", in.ID, in)
+	s.st.Audit(r.Context(), id.Username, "update_alias", "user_alias", in.ID, in)
 	writeJSON(w, 200, map[string]string{"status": "ok"})
 }
 
-// deleteUserAlias DELETE /api/user-aliases/{id}（admin，软删）。
+// deleteUserAlias DELETE /api/user-aliases/{id}（admin 任意行；vendor_admin 仅本方行；软删）。
 func (s *Server) deleteUserAlias(w http.ResponseWriter, r *http.Request) {
+	id := auth.FromContext(r.Context())
+	scope := aliasWriteScope(id)
+	if scope == nil {
+		writeErr(w, 403, "需要管理员或供应商管理员权限")
+		return
+	}
+	if *scope != "" {
+		cur, err := s.st.GetUserAlias(r.Context(), r.PathValue("id"))
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		if cur == nil || cur.VendorID != *scope {
+			writeErr(w, 404, "映射不存在")
+			return
+		}
+	}
 	ok, err := s.st.DeleteUserAlias(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -66,7 +128,7 @@ func (s *Server) deleteUserAlias(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "映射不存在")
 		return
 	}
-	s.st.Audit(r.Context(), auth.FromContext(r.Context()).Username, "delete_alias", "user_alias", r.PathValue("id"), nil)
+	s.st.Audit(r.Context(), id.Username, "delete_alias", "user_alias", r.PathValue("id"), nil)
 	writeJSON(w, 200, map[string]string{"status": "ok"})
 }
 

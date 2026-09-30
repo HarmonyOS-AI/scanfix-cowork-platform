@@ -27,6 +27,8 @@ type UpstreamPR struct {
 	UpstreamTestNote   string `json:"upstream_test_note"`
 	UpstreamTestAt     int64  `json:"upstream_test_at"`
 	CreatedAt          int64  `json:"created_at"`
+	VendorID           string `json:"-"`        // 归属库供应商（writable 计算用，不下发）
+	Writable           bool   `json:"writable"` // 当前身份对本行可写（权限 G4 下发；api 层按 CanWriteLibrary 填）
 }
 
 // PRInput PR 录入/更新输入（指针=可选更新）。
@@ -51,23 +53,25 @@ func validUpstreamResult(s string) bool {
 const prCols = `p.id,p.library_id,COALESCE(lib.name,''),COALESCE(p.fix_group_id,''),COALESCE(g.title,''),
 	p.pr_url,COALESCE(p.pr_author,''),COALESCE(p.pr_title,''),COALESCE(p.target_branch,''),COALESCE(p.status,'评审中'),
 	COALESCE(p.submitted_by,''),COALESCE(p.submitted_at,0),COALESCE(p.updated_by,''),
-	COALESCE(p.upstream_test_result,''),COALESCE(p.upstream_test_note,''),COALESCE(p.upstream_test_at,0),p.created_at`
+	COALESCE(p.upstream_test_result,''),COALESCE(p.upstream_test_note,''),COALESCE(p.upstream_test_at,0),p.created_at,
+	COALESCE(lib.vendor_id,'')`
 
 func scanPR(sc interface{ Scan(...any) error }) (*UpstreamPR, error) {
 	var p UpstreamPR
 	if err := sc.Scan(&p.ID, &p.LibraryID, &p.LibraryName, &p.FixGroupID, &p.FixGroupTitle,
 		&p.PRURL, &p.PRAuthor, &p.PRTitle, &p.TargetBranch, &p.Status,
 		&p.SubmittedBy, &p.SubmittedAt, &p.UpdatedBy,
-		&p.UpstreamTestResult, &p.UpstreamTestNote, &p.UpstreamTestAt, &p.CreatedAt); err != nil {
+		&p.UpstreamTestResult, &p.UpstreamTestNote, &p.UpstreamTestAt, &p.CreatedAt, &p.VendorID); err != nil {
 		return nil, err
 	}
 	return &p, nil
 }
 
-// ListPRs 原库 PR 列表（可按库过滤）。
-func (s *Store) ListPRs(ctx context.Context, libraryID string) ([]UpstreamPR, error) {
+// ListPRs 原库 PR 列表（可按库过滤；sc 可见库集合过滤，权限 G4）。
+func (s *Store) ListPRs(ctx context.Context, libraryID string, sc LibScope) ([]UpstreamPR, error) {
 	cond := `p.deleted_at IS NULL`
 	args := []any{}
+	cond += sc.SQL("p.library_id", &args)
 	if libraryID != "" {
 		cond += ` AND p.library_id=?`
 		args = append(args, libraryID)
@@ -278,10 +282,12 @@ func (s *Store) UpsertPRAuto(ctx context.Context, libraryID, prURL, title, autho
 	return 0, 1, nil
 }
 
-// CleanupAutoPRsNotInWhitelist 软删「自动创建且作者不在白名单」的 PR（人工录入行不动）。
-func (s *Store) CleanupAutoPRsNotInWhitelist(ctx context.Context, wl map[string]bool) (int64, error) {
+// CleanupAutoPRsNotInWhitelist 软删「自动创建且作者不在该库有效白名单」的 PR（人工录入行不动）。
+// wlByLib：库 id → 有效作者白名单（权限 G4 §10：全局名册 ∪ 归属供应商名册，按库取并集）；
+// 某库有效白名单为空 = 不过滤（与全局「空=不过滤」语义一致），该库的 PR 一律不清理。
+func (s *Store) CleanupAutoPRsNotInWhitelist(ctx context.Context, wlByLib map[string]map[string]bool) (int64, error) {
 	rows, err := s.DB.QueryContext(ctx, `
-		SELECT id, COALESCE(pr_author,'') FROM upstream_prs
+		SELECT id, COALESCE(pr_author,''), library_id FROM upstream_prs
 		WHERE submitted_by='auto' AND deleted_at IS NULL`)
 	if err != nil {
 		return 0, err
@@ -289,11 +295,15 @@ func (s *Store) CleanupAutoPRsNotInWhitelist(ctx context.Context, wl map[string]
 	defer rows.Close()
 	ids := []string{}
 	for rows.Next() {
-		var id, author string
-		if err := rows.Scan(&id, &author); err != nil {
+		var id, author, libID string
+		if err := rows.Scan(&id, &author, &libID); err != nil {
 			return 0, err
 		}
-		if !wl[strings.ToLower(author)] {
+		libWl := wlByLib[libID]
+		if len(libWl) == 0 {
+			continue // 该库不过滤
+		}
+		if !libWl[strings.ToLower(author)] {
 			ids = append(ids, id)
 		}
 	}

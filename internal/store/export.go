@@ -12,21 +12,31 @@ import (
 	"time"
 )
 
-// ExportFilter 导出范围：BatchID 限定单批次，LibraryID 限定库，均空=全部。
+// ExportFilter 导出范围：BatchID 限定单批次，LibraryID 限定库，均空=全部；Scope 可见库集合（权限 G4）。
 type ExportFilter struct {
 	BatchID   string
 	LibraryID string
+	Vendor    string // 归属方：''=全部 / '_ours'=平台方 / 供应商 ID
+	Scope     LibScope
 }
 
-// scopeSQL 批次/库过滤子句（经 scan_batches b + libraries l join）。
+// scopeSQL 批次/库过滤子句（经 scan_batches b + libraries l join；口径=可见集 ∩ 请求参数）。
 func (f ExportFilter) scopeSQL() (string, []any) {
+	args := []any{}
+	cond := f.Scope.SQL("l.id", &args)
+	if f.Vendor == "_ours" {
+		cond += ` AND l.vendor_id IS NULL`
+	} else if f.Vendor != "" {
+		cond += ` AND l.vendor_id=?`
+		args = append(args, f.Vendor)
+	}
 	if f.BatchID != "" {
-		return " AND f.batch_id=?", []any{f.BatchID}
+		return cond + " AND f.batch_id=?", append(args, f.BatchID)
 	}
 	if f.LibraryID != "" {
-		return " AND l.id=?", []any{f.LibraryID}
+		return cond + " AND l.id=?", append(args, f.LibraryID)
 	}
-	return "", nil
+	return cond, args
 }
 
 // mapProblemType 问题类型映射：crash→崩溃、malfunction→功能异常、case_found→用例发现。
@@ -165,9 +175,9 @@ func (s *Store) ExportBlackboxRows(ctx context.Context, filter ExportFilter) ([]
 //（等级/测试步骤/预期结果；批次全量导出「黑盒用例」sheet 用）。
 func (s *Store) exportBlackboxRows(ctx context.Context, filter ExportFilter, withInfo bool) ([][]string, error) {
 	scope, args := filter.scopeSQL()
-	// scope 子句里别名用 f，这里主表是 c，替换一下（保持 scopeSQL 单一实现）
+	// scope 子句里批次列别名用 f，这里主表是 c，替换一下（保持 scopeSQL 单一实现）
 	if filter.BatchID != "" {
-		scope = " AND c.batch_id=?"
+		scope = strings.Replace(scope, "f.batch_id", "c.batch_id", 1)
 	}
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT c.case_key, l.name, l.private_repo_url,
@@ -477,17 +487,17 @@ func (f LibExportFilter) matchLib(l Library) bool {
 	return true
 }
 
-// ExportLibraryRows 工作台库列表导出行（列对齐工作台 DASH_COLUMNS；筛选同口径）。
-func (s *Store) ExportLibraryRows(ctx context.Context, filter LibExportFilter) ([][]string, error) {
-	libs, err := s.ListLibraries(ctx)
+// ExportLibraryRows 工作台库列表导出行（列对齐工作台 DASH_COLUMNS；筛选同口径；sc 可见库集合过滤，权限 G4）。
+func (s *Store) ExportLibraryRows(ctx context.Context, filter LibExportFilter, sc LibScope) ([][]string, error) {
+	libs, err := s.ListLibraries(ctx, sc)
 	if err != nil {
 		return nil, err
 	}
-	prog, err := s.AllLibraryProgress(ctx)
+	prog, err := s.AllLibraryProgress(ctx, sc)
 	if err != nil {
 		return nil, err
 	}
-	batches, err := s.ListAllBatches(ctx)
+	batches, err := s.ListAllBatches(ctx, sc)
 	if err != nil {
 		return nil, err
 	}

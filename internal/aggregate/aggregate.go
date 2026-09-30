@@ -40,7 +40,7 @@ type candidate struct {
 
 // candidates 取同库未完成组（待确认/修复中；「修复完成」已关闭不参与）。
 func (a *Aggregator) candidates(ctx context.Context, libraryID string) ([]candidate, error) {
-	groups, err := a.st.ListFixGroups(ctx, libraryID, "")
+	groups, err := a.st.ListFixGroups(ctx, libraryID, "", store.LibScope{})
 	if err != nil {
 		return nil, err
 	}
@@ -116,7 +116,7 @@ func (a *Aggregator) AssignOrCreate(ctx context.Context, libraryID, batchID stri
 // Reaggregate 重聚库内「待确认且无关联」的朴素组（同步器早期一 commit 一组的产物）：
 // 解散后按聚合规则重聚。已确认/有关联/修复中/修复完成的组不动。返回 (解散组数, 新组数, 移动 commit 数)。
 func (a *Aggregator) Reaggregate(ctx context.Context, libraryID string) (int, int, int, error) {
-	groups, err := a.st.ListFixGroups(ctx, libraryID, "待确认")
+	groups, err := a.st.ListFixGroups(ctx, libraryID, "待确认", store.LibScope{})
 	if err != nil {
 		return 0, 0, 0, err
 	}

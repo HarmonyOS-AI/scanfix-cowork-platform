@@ -77,6 +77,7 @@ type Case struct {
 	TestNote          string `json:"test_note"`
 	TestBy            string `json:"test_by"`
 	TestAt            int64  `json:"test_at"`
+	Writable          bool   `json:"writable"` // 当前身份对本行可写（权限 G4 下发；api 层按 CanWriteLibrary 填）
 }
 
 // caseCols 统一基础列（t=用例表；关联问题走 case_issue_links 单独查，不进主查询）。

@@ -1,5 +1,6 @@
-// Package config 负责从 config.json 读取账号/Token/服务参数与同步、AI 预审配置（明文）并校验。
-// 设计：认证凭证全部来自配置文件，应用只读不改；无 users 表。
+// Package config 负责从 config.json 读取账号种子/运维 Token/服务参数与同步、AI 预审配置（明文）并校验。
+// 设计：users 段仅在 DB users 表为空时作启动种子（播种后即失效，权限设计 §4 种子规则）；
+// tokens 段是我方运维 token（role 必须 admin，不走用户体系）。
 package config
 
 import (
@@ -194,9 +195,8 @@ func (c *Config) normalizeAndValidate() error {
 		}
 	}
 
-	if len(c.Users) == 0 {
-		return fmt.Errorf("config.users 为空：至少需要一个账号")
-	}
+	// users 段仅作启动种子（DB users 表为空时迁入）：可为空（DB 已有账号时不再生效）；
+	// 非空时逐条校验且至少一个 admin（保证首启可登录）。
 	seen := map[string]bool{}
 	admins := 0
 	for i, u := range c.Users {
@@ -214,16 +214,17 @@ func (c *Config) normalizeAndValidate() error {
 			admins++
 		}
 	}
-	if admins == 0 {
+	if len(c.Users) > 0 && admins == 0 {
 		return fmt.Errorf("config.users 中至少需要一个 admin")
 	}
+	// tokens 是我方运维 token：role 必须 admin（权限设计 §4）。
 	tseen := map[string]bool{}
 	for i, t := range c.Tokens {
 		if t.Token == "" {
 			return fmt.Errorf("config.tokens[%d] token 不能为空", i)
 		}
-		if !validRole(t.Role) {
-			return fmt.Errorf("config.tokens[%d] role 非法(%q)，应为 admin|dev|test", i, t.Role)
+		if t.Role != "admin" {
+			return fmt.Errorf("config.tokens[%d] role 非法(%q)：运维 token 必须为 admin", i, t.Role)
 		}
 		if tseen[t.Token] {
 			return fmt.Errorf("config.tokens 中 token 重复")
@@ -292,16 +293,6 @@ func (c *Config) SessionTTL() time.Duration { return c.sessionTTL }
 
 // OpenCodeTimeout 已解析的预审超时。
 func (c *Config) OpenCodeTimeout() time.Duration { return c.opencodeTimeout }
-
-// FindUser 按 username 明文查账号。
-func (c *Config) FindUser(username, password string) (*User, bool) {
-	for i := range c.Users {
-		if c.Users[i].Username == username && c.Users[i].Password == password {
-			return &c.Users[i], true
-		}
-	}
-	return nil, false
-}
 
 // FindToken 按 token 明文查 Token。
 func (c *Config) FindToken(token string) (*Token, bool) {

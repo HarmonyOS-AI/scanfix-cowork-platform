@@ -11,7 +11,12 @@ import (
 // ---------- Library ----------
 
 func (s *Server) listLibraries(w http.ResponseWriter, r *http.Request) {
-	out, err := s.st.ListLibraries(r.Context())
+	sc, err := s.visibleScope(r.Context(), auth.FromContext(r.Context()))
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	out, err := s.st.ListLibraries(r.Context(), sc)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -116,8 +121,14 @@ func (s *Server) deleteLibrary(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]string{"status": "ok"})
 }
 
-// assignOwners POST /api/libraries/assign-owners（admin）：批量统一委派开发/测试负责人。
+// assignOwners POST /api/libraries/assign-owners（G3 降权：admin 全库可派；vendor_admin 仅本方库可派）。
+// body library_ids 逐个过库写门（body 携带型在 handler 内显式校验，权限设计 §8）。
 func (s *Server) assignOwners(w http.ResponseWriter, r *http.Request) {
+	id := auth.FromContext(r.Context())
+	if !id.IsAdmin() && !id.IsVendorAdmin() {
+		writeErr(w, 403, "需要管理员或供应商管理员权限")
+		return
+	}
 	var in struct {
 		LibraryIDs []string `json:"library_ids"`
 		DevOwner   string   `json:"dev_owner"`
@@ -135,12 +146,63 @@ func (s *Server) assignOwners(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "至少填一个负责人")
 		return
 	}
+	// vendor_admin 每个目标库都必须是本方库（任一不符 403 + authz_deny）
+	if !id.IsAdmin() {
+		for _, libID := range in.LibraryIDs {
+			vendorID, found, err := s.st.LibraryVendorID(r.Context(), libID)
+			if err != nil {
+				writeErr(w, 500, err.Error())
+				return
+			}
+			if !found || !id.CanWriteLibrary(vendorID) {
+				s.denyAudit(r, id, "write", libID, "library", libID)
+				writeErr(w, 403, "无权操作该库的数据")
+				return
+			}
+		}
+	}
 	n, err := s.st.BulkAssignOwners(r.Context(), in.LibraryIDs, in.DevOwner, in.TestOwner)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	s.st.Audit(r.Context(), auth.FromContext(r.Context()).Username, "assign_owners", "library", "", in)
+	s.st.Audit(r.Context(), id.Username, "assign_owners", "library", "", in)
+	writeJSON(w, 200, map[string]int{"assigned": n})
+}
+
+// assignVendor PUT /api/libraries/assign-vendor（admin，G2）：勾选库批量分配/收回/改派。
+// body {library_ids[], vendor_id}；vendor_id 空=收回为我方直管。
+func (s *Server) assignVendor(w http.ResponseWriter, r *http.Request) {
+	id := auth.FromContext(r.Context())
+	var in struct {
+		LibraryIDs []string `json:"library_ids"`
+		VendorID   string   `json:"vendor_id"`
+	}
+	if err := decode(r, &in); err != nil {
+		writeErr(w, 400, "请求体格式错误")
+		return
+	}
+	if len(in.LibraryIDs) == 0 {
+		writeErr(w, 400, "library_ids 不能为空")
+		return
+	}
+	if in.VendorID != "" {
+		v, err := s.st.GetVendor(r.Context(), in.VendorID)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		if v == nil {
+			writeErr(w, 400, "供应商公司不存在")
+			return
+		}
+	}
+	n, err := s.st.AssignLibrariesVendor(r.Context(), in.LibraryIDs, in.VendorID)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	s.st.Audit(r.Context(), id.Username, "assign_vendor", "library", "", in)
 	writeJSON(w, 200, map[string]int{"assigned": n})
 }
 
@@ -157,7 +219,12 @@ func (s *Server) listBatches(w http.ResponseWriter, r *http.Request) {
 
 // listAllBatches GET /api/batches（跨库批次一次返回带库名/类型，替代前端按库扇出请求）。
 func (s *Server) listAllBatches(w http.ResponseWriter, r *http.Request) {
-	out, err := s.st.ListAllBatches(r.Context())
+	sc, err := s.visibleScope(r.Context(), auth.FromContext(r.Context()))
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	out, err := s.st.ListAllBatches(r.Context(), sc)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -248,9 +315,14 @@ func (s *Server) deleteBatch(w http.ResponseWriter, r *http.Request) {
 
 // ---------- 白盒问题：双角色确认 ----------
 
-// metaFilters GET /api/meta/filters：前端筛选器的候选值（枚举 + 数据内实际存在的版本/库）。
+// metaFilters GET /api/meta/filters：前端筛选器的候选值（枚举 + 数据内实际存在的版本/库；版本按可见集过滤）。
 func (s *Server) metaFilters(w http.ResponseWriter, r *http.Request) {
-	st, err := s.st.MetaFilters(r.Context())
+	sc, err := s.visibleScope(r.Context(), auth.FromContext(r.Context()))
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	st, err := s.st.MetaFilters(r.Context(), sc)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -270,7 +342,7 @@ func parseFindingFilter(r *http.Request) store.FindingFilter {
 	}
 	return store.FindingFilter{
 		LibraryID: q.Get("library_id"), BatchID: q.Get("batch_id"),
-		LibType: q.Get("lib_type"), Tags: csv("tags"),
+		LibType: q.Get("lib_type"), Tags: csv("tags"), Vendor: q.Get("vendor"),
 		Derived: csv("derived_status"), Severity: csv("severity"), Verdict: csv("verdict"),
 		Owner: q.Get("owner"), Keyword: q.Get("q"), ConfirmedBy: q.Get("confirmed_by"),
 		Confirmed: q.Get("confirmed"),
@@ -280,30 +352,55 @@ func parseFindingFilter(r *http.Request) store.FindingFilter {
 	}
 }
 
-// listAllFindings GET /api/findings（全局问题总表：跨库检索+筛选+分页）。
+// listAllFindings GET /api/findings（全局问题总表：跨库检索+筛选+分页；可见集 ∩ 请求参数）。
 func (s *Server) listAllFindings(w http.ResponseWriter, r *http.Request) {
-	out, err := s.st.ListAllFindings(r.Context(), parseFindingFilter(r))
+	id := auth.FromContext(r.Context())
+	sc, err := s.visibleScope(r.Context(), id)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
+	}
+	f := parseFindingFilter(r)
+	f.Scope = sc
+	out, err := s.st.ListAllFindings(r.Context(), f)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	for i := range out.Items {
+		out.Items[i].Writable = markWritable(id, out.Items[i].VendorID)
 	}
 	writeJSON(w, 200, out)
 }
 
 func (s *Server) listFindings(w http.ResponseWriter, r *http.Request) {
+	id := auth.FromContext(r.Context())
 	out, err := s.st.ListFindings(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	// 同批次所有行同库：解析一次归属算 writable（G4 行级下发）
+	if len(out) > 0 {
+		if libID, err := s.st.BatchLibraryID(r.Context(), r.PathValue("id")); err == nil && libID != "" {
+			if vendorID, _, err := s.st.LibraryVendorID(r.Context(), libID); err == nil {
+				for i := range out {
+					out[i].Writable = markWritable(id, vendorID)
+				}
+			}
+		}
+	}
 	writeJSON(w, 200, out)
 }
 
-// devConfirm 开发确认（dev/admin 可写）。
+// devConfirm 开发确认（dev/admin 可写；G3 库写门：供应商仅本方库）。
 func (s *Server) devConfirm(w http.ResponseWriter, r *http.Request) {
 	id := auth.FromContext(r.Context())
 	if !id.CanConfirmAsDev() {
 		writeErr(w, 403, "需要开发角色")
+		return
+	}
+	if !s.libWriteGate(w, r, skFinding) {
 		return
 	}
 	var in struct {
@@ -340,7 +437,12 @@ func (s *Server) devConfirm(w http.ResponseWriter, r *http.Request) {
 // ---------- 统计 / 审计 ----------
 
 func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
-	out, err := s.st.Stats(r.Context())
+	sc, err := s.visibleScope(r.Context(), auth.FromContext(r.Context()))
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	out, err := s.st.Stats(r.Context(), sc)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return

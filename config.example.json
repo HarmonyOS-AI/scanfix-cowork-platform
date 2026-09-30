@@ -17,6 +17,7 @@
   },
   "users": [
     {
+      "_comment": "仅作启动种子：DB users 表为空时迁入（bcrypt 哈希化）；DB 有账号后本段不再生效，可整段删除。",
       "username": "admin",
       "password": "123456",
       "role": "admin"
@@ -34,9 +35,10 @@
   ],
   "tokens": [
     {
+      "_comment": "我方运维 token（自动化脚本用）：role 必须为 admin，不走用户体系、无停用/改密语义。",
       "name": "ci",
       "token": "change-me-to-a-long-random-string",
-      "role": "dev"
+      "role": "admin"
     }
   ],
   "git": {

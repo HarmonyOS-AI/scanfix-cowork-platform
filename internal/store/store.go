@@ -59,6 +59,8 @@ type Library struct {
 	ProjectType     string `json:"project_type"`
 	Tags            string `json:"tags"` // 库标签（逗号分隔）
 	Pkg             string `json:"pkg"`  // 多包仓子库包名（空=整仓单库）
+	VendorID        string `json:"vendor_id"`   // 归属供应商（权限 G2；空=未分配我方直管）
+	VendorName      string `json:"vendor_name"` // 归属供应商名（联表带出，展示用）
 	DevOwner        string `json:"dev_owner"`
 	TestOwner       string `json:"test_owner"`
 	CreatedBy       string `json:"created_by"`
@@ -96,13 +98,17 @@ type LibraryInput struct {
 	TestOwner       *string `json:"test_owner"`
 }
 
-func (s *Store) ListLibraries(ctx context.Context) ([]Library, error) {
+// ListLibraries 库列表（含归属供应商；sc 为可见库集合过滤，权限 G4——内部引擎传 LibScope{} 不过滤）。
+func (s *Store) ListLibraries(ctx context.Context, sc LibScope) ([]Library, error) {
+	args := []any{}
+	cond := `l.deleted_at IS NULL` + sc.SQL("l.id", &args)
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT l.id,l.name,l.private_repo_url,l.upstream_repo_url,COALESCE(l.project_type,''),
 		       COALESCE(l.tags,''),COALESCE(l.dev_owner,''),COALESCE(l.test_owner,''),COALESCE(l.created_by,''),
 		       l.created_at,l.updated_at,COALESCE(l.auto_registered,0),COALESCE(l.pkg,''),
+		       COALESCE(l.vendor_id,''),COALESCE((SELECT v.name FROM vendors v WHERE v.id=l.vendor_id AND v.deleted_at IS NULL),''),
 		       (SELECT COUNT(*) FROM scan_batches b WHERE b.library_id=l.id AND b.deleted_at IS NULL)
-		FROM libraries l WHERE l.deleted_at IS NULL ORDER BY l.created_at DESC`)
+		FROM libraries l WHERE `+cond+` ORDER BY l.created_at DESC`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -112,7 +118,8 @@ func (s *Store) ListLibraries(ctx context.Context) ([]Library, error) {
 		var l Library
 		var autoReg int
 		if err := rows.Scan(&l.ID, &l.Name, &l.PrivateRepoURL, &l.UpstreamRepoURL, &l.ProjectType,
-			&l.Tags, &l.DevOwner, &l.TestOwner, &l.CreatedBy, &l.CreatedAt, &l.UpdatedAt, &autoReg, &l.Pkg, &l.BatchCount); err != nil {
+			&l.Tags, &l.DevOwner, &l.TestOwner, &l.CreatedBy, &l.CreatedAt, &l.UpdatedAt, &autoReg, &l.Pkg,
+			&l.VendorID, &l.VendorName, &l.BatchCount); err != nil {
 			return nil, err
 		}
 		l.AutoRegistered = autoReg != 0
@@ -127,10 +134,12 @@ func (s *Store) GetLibrary(ctx context.Context, id string) (*Library, error) {
 	err := s.DB.QueryRowContext(ctx, `
 		SELECT l.id,l.name,l.private_repo_url,l.upstream_repo_url,COALESCE(l.project_type,''),
 		       COALESCE(l.tags,''),COALESCE(l.dev_owner,''),COALESCE(l.test_owner,''),COALESCE(l.created_by,''),
-		       l.created_at,l.updated_at,COALESCE(l.auto_registered,0),COALESCE(l.pkg,''),0
+		       l.created_at,l.updated_at,COALESCE(l.auto_registered,0),COALESCE(l.pkg,''),
+		       COALESCE(l.vendor_id,''),COALESCE((SELECT v.name FROM vendors v WHERE v.id=l.vendor_id AND v.deleted_at IS NULL),''),0
 		FROM libraries l WHERE l.id=? AND l.deleted_at IS NULL`, id).
 		Scan(&l.ID, &l.Name, &l.PrivateRepoURL, &l.UpstreamRepoURL, &l.ProjectType,
-			&l.Tags, &l.DevOwner, &l.TestOwner, &l.CreatedBy, &l.CreatedAt, &l.UpdatedAt, &autoReg, &l.Pkg, &l.BatchCount)
+			&l.Tags, &l.DevOwner, &l.TestOwner, &l.CreatedBy, &l.CreatedAt, &l.UpdatedAt, &autoReg, &l.Pkg,
+			&l.VendorID, &l.VendorName, &l.BatchCount)
 	l.AutoRegistered = autoReg != 0
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -322,8 +331,10 @@ type ScanBatchWithLib struct {
 	LibraryType string `json:"library_type"`
 }
 
-// ListAllBatches 全库批次一次查（替代前端按库扇出 N 次单库批次请求）。
-func (s *Store) ListAllBatches(ctx context.Context) ([]ScanBatchWithLib, error) {
+// ListAllBatches 全库批次一次查（替代前端按库扇出 N 次单库批次请求；sc 可见库集合过滤）。
+func (s *Store) ListAllBatches(ctx context.Context, sc LibScope) ([]ScanBatchWithLib, error) {
+	args := []any{}
+	cond := `b.deleted_at IS NULL AND l.deleted_at IS NULL` + sc.SQL("b.library_id", &args)
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT b.id,b.library_id,b.branch_name,COALESCE(b.framework_version,''),COALESCE(b.batch_date,''),
 		       COALESCE(b.base_branch,''),COALESCE(b.head_sha,''),COALESCE(b.baseline_sha,''),
@@ -332,7 +343,7 @@ func (s *Store) ListAllBatches(ctx context.Context) ([]ScanBatchWithLib, error) 
 		       COALESCE(b.pushed_by,''),
 		       COALESCE(l.name,''),COALESCE(l.project_type,'')
 		FROM scan_batches b JOIN libraries l ON l.id=b.library_id
-		WHERE b.deleted_at IS NULL AND l.deleted_at IS NULL ORDER BY b.created_at DESC`)
+		WHERE `+cond+` ORDER BY b.created_at DESC`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -509,6 +520,8 @@ type Finding struct {
 	TestNote          string `json:"test_note"`
 	TestConfirmedBy   string `json:"test_confirmed_by"`
 	TestConfirmedAt   int64  `json:"test_confirmed_at"`
+	VendorID          string `json:"-"`        // 归属库供应商（writable 计算用，不下发）
+	Writable          bool   `json:"writable"` // 当前身份对本行可写（权限 G4 下发；api 层按 CanWriteLibrary 填）
 }
 
 func (s *Store) ListFindings(ctx context.Context, batchID string) ([]Finding, error) {
@@ -609,29 +622,39 @@ type Stats struct {
 	ByFramework      []StatItem `json:"by_framework"`
 }
 
-func (s *Store) Stats(ctx context.Context) (*Stats, error) {
+// Stats 概览（sc 可见库集合过滤：供应商只统计本方库）。
+func (s *Store) Stats(ctx context.Context, sc LibScope) (*Stats, error) {
 	st := &Stats{ByFramework: []StatItem{}}
-	q := func(sqlq string, dst *int) error {
-		return s.DB.QueryRowContext(ctx, sqlq).Scan(dst)
+	libArgs := []any{}
+	libCond := sc.SQL("id", &libArgs)           // libraries 主键列
+	bArgs := []any{}
+	bCond := sc.SQL("library_id", &bArgs)       // scan_batches/fix_groups 的库列
+	// 条目表经批次挂库：批次子查询 + 可见集
+	fArgs := []any{}
+	fCond := ` AND batch_id IN (SELECT id FROM scan_batches WHERE deleted_at IS NULL` + sc.SQL("library_id", &fArgs) + `)`
+	q := func(sqlq string, args []any, dst *int) error {
+		return s.DB.QueryRowContext(ctx, sqlq, args...).Scan(dst)
 	}
-	if err := q(`SELECT COUNT(*) FROM libraries WHERE deleted_at IS NULL`, &st.Libraries); err != nil {
+	if err := q(`SELECT COUNT(*) FROM libraries WHERE deleted_at IS NULL`+libCond, libArgs, &st.Libraries); err != nil {
 		return nil, err
 	}
-	if err := q(`SELECT COUNT(*) FROM scan_batches WHERE deleted_at IS NULL`, &st.Batches); err != nil {
+	if err := q(`SELECT COUNT(*) FROM scan_batches WHERE deleted_at IS NULL`+bCond, bArgs, &st.Batches); err != nil {
 		return nil, err
 	}
-	if err := q(`SELECT COUNT(*) FROM whitebox_findings WHERE deleted_at IS NULL`, &st.Findings); err != nil {
+	if err := q(`SELECT COUNT(*) FROM whitebox_findings WHERE deleted_at IS NULL`+fCond, fArgs, &st.Findings); err != nil {
 		return nil, err
 	}
-	if err := q(`SELECT COUNT(*) FROM whitebox_findings WHERE deleted_at IS NULL AND dev_confirmed_at IS NOT NULL`, &st.FindingsDevDone); err != nil {
+	if err := q(`SELECT COUNT(*) FROM whitebox_findings WHERE deleted_at IS NULL AND dev_confirmed_at IS NOT NULL`+fCond, fArgs, &st.FindingsDevDone); err != nil {
 		return nil, err
 	}
-	if err := q(`SELECT COUNT(*) FROM fix_groups WHERE deleted_at IS NULL AND status='待确认'`, &st.FixGroupsPending); err != nil {
+	if err := q(`SELECT COUNT(*) FROM fix_groups WHERE deleted_at IS NULL AND status='待确认'`+bCond, bArgs, &st.FixGroupsPending); err != nil {
 		return nil, err
 	}
+	fwArgs := []any{}
+	fwCond := sc.SQL("library_id", &fwArgs)
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT COALESCE(NULLIF(framework_version,''),'(未标注)') k, COUNT(*) c
-		FROM scan_batches WHERE deleted_at IS NULL GROUP BY k ORDER BY c DESC`)
+		FROM scan_batches WHERE deleted_at IS NULL`+fwCond+` GROUP BY k ORDER BY c DESC`, fwArgs...)
 	if err != nil {
 		return nil, err
 	}

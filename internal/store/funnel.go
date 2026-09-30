@@ -59,16 +59,18 @@ var stageOrder = map[string]int{
 	"验证通过": 4, "PR已提交": 5, "已合入": 6, "原库测试通过": 7,
 }
 
-// StatsFunnel 全量漏斗统计（遍历全部未删问题做链式派生；规模 < 万级可接受）。
-func (s *Store) StatsFunnel(ctx context.Context) (*FunnelStats, error) {
+// StatsFunnel 全量漏斗统计（遍历全部未删问题做链式派生；规模 < 万级可接受；sc 可见库集合过滤，权限 G4）。
+func (s *Store) StatsFunnel(ctx context.Context, sc LibScope) (*FunnelStats, error) {
 	fs := &FunnelStats{Matrix: []MatrixRow{}}
 
-	// 全部未删问题（带批次/库归属）
+	// 可见集内全部未删问题（带批次/库归属）
+	fArgs := []any{}
+	fCond := sc.SQL("b.library_id", &fArgs)
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT f.id,f.finding_key,f.batch_id,b.library_id,
 		       COALESCE(f.dev_verdict,'待确认')
 		FROM whitebox_findings f JOIN scan_batches b ON b.id=f.batch_id AND b.deleted_at IS NULL
-		WHERE f.deleted_at IS NULL`)
+		WHERE f.deleted_at IS NULL`+fCond, fArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -84,8 +86,15 @@ func (s *Store) StatsFunnel(ctx context.Context) (*FunnelStats, error) {
 	}
 	rows.Close()
 
-	// 批量链式加载（消灭逐条 N+1；funnel 在慢盘上 1.1s → 目标 <100ms）
-	chains, err := s.loadChainsBatch(ctx, nil)
+	// 批量链式加载（消灭逐条 N+1；scoped 时只加载可见集内问题的链，不碰他方库数据）
+	chainIDs := []string(nil)
+	if sc.Scoped {
+		chainIDs = make([]string, len(all))
+		for i := range all {
+			chainIDs[i] = all[i].id
+		}
+	}
+	chains, err := s.loadChainsBatch(ctx, chainIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -141,28 +150,35 @@ func (s *Store) StatsFunnel(ctx context.Context) (*FunnelStats, error) {
 	}
 
 	// 用例线漏斗（白盒 demo/黑盒/灰盒 三线同口径；矩阵用例总数也含 demo）
+	// 可见集过滤：用例经批次挂库（权限 G4）
+	batchScope := func(args *[]any) string {
+		return ` AND batch_id IN (SELECT id FROM scan_batches WHERE deleted_at IS NULL` + sc.SQL("library_id", args) + `)`
+	}
 	caseStats := func(table, caseType string, lf *LineFunnel) error {
-		if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table+` WHERE deleted_at IS NULL`).Scan(&lf.Total); err != nil {
+		tArgs := []any{}
+		if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table+` WHERE deleted_at IS NULL`+batchScope(&tArgs), tArgs...).Scan(&lf.Total); err != nil {
 			return err
 		}
 		// 「已关联问题」= case_issue_links 存在记录（EXISTS 天然防一用例多 link 重复计数，修正点 10）
 		linkedSQL := `EXISTS(SELECT 1 FROM case_issue_links cl WHERE cl.case_type='` + caseType + `' AND cl.case_id=` + table + `.id)`
 		compileCol := map[string]string{"whitebox_demos": "compile_status", "blackbox_cases": "demo_compile_status", "graybox_cases": "''"}[table] // 灰盒强制编译，产物存在即通过
+		qArgs := []any{}
 		q := `SELECT
 			COALESCE(SUM(CASE WHEN ` + compileCol + `='success' THEN 1 ELSE 0 END),0),
 			COALESCE(SUM(CASE WHEN dev_result='通过' THEN 1 ELSE 0 END),0),
 			COALESCE(SUM(CASE WHEN test_result='通过' THEN 1 ELSE 0 END),0),
 			COALESCE(SUM(CASE WHEN ` + linkedSQL + ` THEN 1 ELSE 0 END),0)
-			FROM ` + table + ` WHERE deleted_at IS NULL`
+			FROM ` + table + ` WHERE deleted_at IS NULL` + batchScope(&qArgs)
 		if table == "graybox_cases" {
 			lf.CompileOK = lf.Total
+			gArgs := []any{}
 			return s.DB.QueryRowContext(ctx, `SELECT
 				COALESCE(SUM(CASE WHEN dev_result='通过' THEN 1 ELSE 0 END),0),
 				COALESCE(SUM(CASE WHEN test_result='通过' THEN 1 ELSE 0 END),0),
 				COALESCE(SUM(CASE WHEN ` + linkedSQL + ` THEN 1 ELSE 0 END),0)
-				FROM graybox_cases WHERE deleted_at IS NULL`).Scan(&lf.DevPass, &lf.TestPass, &lf.LinkedIssue)
+				FROM graybox_cases WHERE deleted_at IS NULL`+batchScope(&gArgs), gArgs...).Scan(&lf.DevPass, &lf.TestPass, &lf.LinkedIssue)
 		}
-		return s.DB.QueryRowContext(ctx, q).Scan(&lf.CompileOK, &lf.DevPass, &lf.TestPass, &lf.LinkedIssue)
+		return s.DB.QueryRowContext(ctx, q, qArgs...).Scan(&lf.CompileOK, &lf.DevPass, &lf.TestPass, &lf.LinkedIssue)
 	}
 	if err := caseStats("whitebox_demos", "demo", &fs.Demo); err != nil {
 		return nil, err
@@ -175,10 +191,12 @@ func (s *Store) StatsFunnel(ctx context.Context) (*FunnelStats, error) {
 	}
 	// 随修复闭环：任一关联问题的综合状态 ≥ 验证通过（一用例只计一次）
 	closedCount := func(table, caseType string) (int, error) {
+		cArgs := []any{caseType}
+		cCond := ` AND t.batch_id IN (SELECT id FROM scan_batches WHERE deleted_at IS NULL` + sc.SQL("library_id", &cArgs) + `)`
 		rows, err := s.DB.QueryContext(ctx, `
 			SELECT cl.case_id, cl.finding_id FROM case_issue_links cl
 			JOIN `+table+` t ON t.id=cl.case_id AND t.deleted_at IS NULL
-			WHERE cl.case_type=?`, caseType)
+			WHERE cl.case_type=?`+cCond, cArgs...)
 		if err != nil {
 			return 0, err
 		}
@@ -208,7 +226,9 @@ func (s *Store) StatsFunnel(ctx context.Context) (*FunnelStats, error) {
 		return nil, err2
 	}
 
-	// 按库过程矩阵（批次粒度行）
+	// 按库过程矩阵（批次粒度行；可见集过滤）
+	mArgs := []any{}
+	mCond := sc.SQL("b.library_id", &mArgs)
 	mrows, err := s.DB.QueryContext(ctx, `
 		SELECT b.id, COALESCE(lib.name,''), b.branch_name,
 		       (SELECT COUNT(*) FROM whitebox_demos d WHERE d.batch_id=b.id AND d.deleted_at IS NULL) +
@@ -223,7 +243,7 @@ func (s *Store) StatsFunnel(ctx context.Context) (*FunnelStats, error) {
 		          UNION ALL SELECT CASE WHEN test_result='通过' THEN 1 ELSE 0 END FROM blackbox_cases WHERE batch_id=b.id AND deleted_at IS NULL
 		          UNION ALL SELECT CASE WHEN test_result='通过' THEN 1 ELSE 0 END FROM graybox_cases WHERE batch_id=b.id AND deleted_at IS NULL) x)
 		FROM scan_batches b LEFT JOIN libraries lib ON lib.id=b.library_id
-		WHERE b.deleted_at IS NULL ORDER BY lib.name, b.created_at`)
+		WHERE b.deleted_at IS NULL`+mCond+` ORDER BY lib.name, b.created_at`, mArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -353,10 +373,12 @@ func (s *Store) LibraryProgress(ctx context.Context, libraryID string) (*Library
 	return p, rows.Err()
 }
 
-// AllLibraryProgress 全库进度一次算齐（工作台用，消灭每库一个请求的 N+1）。
-func (s *Store) AllLibraryProgress(ctx context.Context) (map[string]*LibraryProgress, error) {
+// AllLibraryProgress 全库进度一次算齐（工作台用，消灭每库一个请求的 N+1；sc 可见库集合过滤，权限 G4）。
+func (s *Store) AllLibraryProgress(ctx context.Context, sc LibScope) (map[string]*LibraryProgress, error) {
 	out := map[string]*LibraryProgress{}
-	rows, err := s.DB.QueryContext(ctx, `SELECT id FROM libraries WHERE deleted_at IS NULL`)
+	lArgs := []any{}
+	lCond := sc.SQL("id", &lArgs)
+	rows, err := s.DB.QueryContext(ctx, `SELECT id FROM libraries WHERE deleted_at IS NULL`+lCond, lArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -504,40 +526,56 @@ type MemberStats struct {
 }
 
 // StatsMembers 按人产出统计（from/to 为 Unix 秒，0 不限）。
-func (s *Store) StatsMembers(ctx context.Context, from, to int64) (map[string]*MemberStats, error) {
+// sc 可见库集合过滤（权限 G4：供应商只统计本方库上的产出）；mergeAlias=false 时不做别名归并
+//（供应商视角人名口径=原始 git id/登录名，不套映射，权限设计 §10）。
+func (s *Store) StatsMembers(ctx context.Context, from, to int64, sc LibScope, mergeAlias bool) (map[string]*MemberStats, error) {
 	out := map[string]*MemberStats{}
+	if sc.Scoped && len(sc.IDs) == 0 {
+		return out, nil // 恒假：供应商 0 库账号直接空集
+	}
+	// 可见集子句：库直挂表用 library_id，批次挂库表用批次子查询，测试集用例再多跳一层
+	var libFrag, batchFrag, suiteFrag string
+	var scopeArgs []any
+	if sc.Scoped {
+		j := toJSON(sc.IDs)
+		in := ` IN (SELECT value FROM json_each(?))`
+		libFrag = ` AND library_id` + in
+		batchFrag = ` AND batch_id IN (SELECT id FROM scan_batches WHERE library_id` + in + `)`
+		suiteFrag = ` AND suite_id IN (SELECT id FROM test_suites WHERE batch_id IN (SELECT id FROM scan_batches WHERE library_id` + in + `))`
+		scopeArgs = []any{j}
+	}
 	get := func(u string) *MemberStats {
 		if _, ok := out[u]; !ok {
 			out[u] = &MemberStats{Username: u}
 		}
 		return out[u]
 	}
-	// 统一：按「列名@时间列」逐表聚合
+	// 统一：按「列名@时间列」逐表聚合；scopeFrag 为该表的可见集子句
 	type q struct {
-		sql, userCol, timeCol string
-		apply                 func(*MemberStats, int)
+		sql, userCol, timeCol, scopeFrag string
+		apply                            func(*MemberStats, int)
 	}
 	qs := []q{
-		{"whitebox_findings", "dev_confirmed_by", "dev_confirmed_at", func(m *MemberStats, n int) { m.FindingsDev = n }},
-		{"whitebox_findings", "test_confirmed_by", "test_confirmed_at", func(m *MemberStats, n int) { m.FindingsTest = n }},
-		{"fix_groups", "dev_confirmed_by", "dev_confirmed_at", func(m *MemberStats, n int) { m.GroupsConfirmed = n }},
-		{"upstream_prs", "submitted_by", "submitted_at", func(m *MemberStats, n int) { m.PRsSubmitted = n }},
-		{"upstream_prs", "pr_author", "submitted_at", func(m *MemberStats, n int) { m.PRsAuthored = n }},
+		{"whitebox_findings", "dev_confirmed_by", "dev_confirmed_at", batchFrag, func(m *MemberStats, n int) { m.FindingsDev = n }},
+		{"whitebox_findings", "test_confirmed_by", "test_confirmed_at", batchFrag, func(m *MemberStats, n int) { m.FindingsTest = n }},
+		{"fix_groups", "dev_confirmed_by", "dev_confirmed_at", libFrag, func(m *MemberStats, n int) { m.GroupsConfirmed = n }},
+		{"upstream_prs", "submitted_by", "submitted_at", libFrag, func(m *MemberStats, n int) { m.PRsSubmitted = n }},
+		{"upstream_prs", "pr_author", "submitted_at", libFrag, func(m *MemberStats, n int) { m.PRsAuthored = n }},
 	}
 	qs = append(qs,
-		q{"whitebox_demos", "dev_by", "dev_at", func(m *MemberStats, n int) { m.DemoDev = n }},
-		q{"whitebox_demos", "test_by", "test_at", func(m *MemberStats, n int) { m.DemoTest = n }},
-		q{"blackbox_cases", "dev_by", "dev_at", func(m *MemberStats, n int) { m.BbDev = n }},
-		q{"blackbox_cases", "test_by", "test_at", func(m *MemberStats, n int) { m.BbTest = n }},
-		q{"graybox_cases", "dev_by", "dev_at", func(m *MemberStats, n int) { m.GbDev = n }},
-		q{"graybox_cases", "test_by", "test_at", func(m *MemberStats, n int) { m.GbTest = n }})
+		q{"whitebox_demos", "dev_by", "dev_at", batchFrag, func(m *MemberStats, n int) { m.DemoDev = n }},
+		q{"whitebox_demos", "test_by", "test_at", batchFrag, func(m *MemberStats, n int) { m.DemoTest = n }},
+		q{"blackbox_cases", "dev_by", "dev_at", batchFrag, func(m *MemberStats, n int) { m.BbDev = n }},
+		q{"blackbox_cases", "test_by", "test_at", batchFrag, func(m *MemberStats, n int) { m.BbTest = n }},
+		q{"graybox_cases", "dev_by", "dev_at", batchFrag, func(m *MemberStats, n int) { m.GbDev = n }},
+		q{"graybox_cases", "test_by", "test_at", batchFrag, func(m *MemberStats, n int) { m.GbTest = n }})
 	qs = append(qs,
-		q{"test_suite_cases", "dev_by", "dev_at", func(m *MemberStats, n int) { m.SuiteDev = n }},
-		q{"test_suite_cases", "test_by", "test_at", func(m *MemberStats, n int) { m.SuiteTest = n }})
+		q{"test_suite_cases", "dev_by", "dev_at", suiteFrag, func(m *MemberStats, n int) { m.SuiteDev = n }},
+		q{"test_suite_cases", "test_by", "test_at", suiteFrag, func(m *MemberStats, n int) { m.SuiteTest = n }})
 	for _, qq := range qs {
 		sqlq := `SELECT ` + qq.userCol + `, COUNT(*) FROM ` + qq.sql + `
-			WHERE deleted_at IS NULL AND ` + qq.userCol + ` IS NOT NULL AND ` + qq.userCol + `<>''`
-		var args []any
+			WHERE deleted_at IS NULL AND ` + qq.userCol + ` IS NOT NULL AND ` + qq.userCol + `<>''` + qq.scopeFrag
+		args := append([]any{}, scopeArgs...)
 		if from > 0 {
 			sqlq += ` AND ` + qq.timeCol + ` >= ?`
 			args = append(args, from)
@@ -563,6 +601,10 @@ func (s *Store) StatsMembers(ctx context.Context, from, to int64) (map[string]*M
 		rows.Close()
 	}
 	// 人员别名归并（todo/20260909.md）：login/git author 键 → 平台用户名，同名合并计数。
+	// 供应商视角不做归并（mergeAlias=false）：人名口径=原始 git id/登录名（权限设计 §10）。
+	if !mergeAlias {
+		return out, nil
+	}
 	byLogin, byGit, err := s.AliasMaps(ctx)
 	if err != nil {
 		return nil, err

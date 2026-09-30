@@ -62,6 +62,8 @@ type FixGroup struct {
 	PRNumber      int    `json:"pr_number"`
 	PRBaseBranch  string `json:"pr_base_branch"` // 目标分支（并组后为代表值，完整列表经 upstream_prs 反查）
 	PRCommitCount int    `json:"pr_commit_count"`
+	VendorID      string `json:"-"`        // 归属库供应商（writable 计算用，不下发）
+	Writable      bool   `json:"writable"` // 当前身份对本行可写（权限 G4 下发；api 层按 CanWriteLibrary 填）
 }
 
 var validTargetTypes = map[string]bool{
@@ -97,10 +99,11 @@ func (s *Store) queryLinks(ctx context.Context, cond string, args ...any) ([]Fix
 	return out, rows.Err()
 }
 
-// ListFixGroups 修复组列表（可按库/状态过滤）。
-func (s *Store) ListFixGroups(ctx context.Context, libraryID, status string) ([]FixGroup, error) {
+// ListFixGroups 修复组列表（可按库/状态过滤；sc 可见库集合过滤，权限 G4）。
+func (s *Store) ListFixGroups(ctx context.Context, libraryID, status string, sc LibScope) ([]FixGroup, error) {
 	cond := `g.deleted_at IS NULL`
 	args := []any{}
+	cond += sc.SQL("g.library_id", &args)
 	if libraryID != "" {
 		cond += ` AND g.library_id=?`
 		args = append(args, libraryID)
@@ -127,7 +130,7 @@ func (s *Store) queryFixGroups(ctx context.Context, cond string, args []any) ([]
 		         (SELECT GROUP_CONCAT(DISTINCT p.pr_author)
 		         FROM upstream_prs p WHERE p.fix_group_id=g.id AND p.deleted_at IS NULL), ''),
 		       COALESCE(g.source,'commit'),COALESCE(g.pr_url,''),COALESCE(g.pr_number,0),
-		       COALESCE(g.pr_base_branch,''),COALESCE(g.pr_commit_count,0)
+		       COALESCE(g.pr_base_branch,''),COALESCE(g.pr_commit_count,0),COALESCE(lib.vendor_id,'')
 		FROM fix_groups g LEFT JOIN libraries lib ON lib.id=g.library_id
 		WHERE `+cond+` ORDER BY g.created_at DESC`, args...)
 	if err != nil {
@@ -141,7 +144,7 @@ func (s *Store) queryFixGroups(ctx context.Context, cond string, args []any) ([]
 		if err := rows.Scan(&g.ID, &g.LibraryID, &g.LibraryName, &g.Title, &g.Status,
 			&g.DevConfirmedBy, &g.DevConfirmedAt, &g.AIPrecheckStatus, &g.AIPrecheckResult,
 			&g.CreatedAt, &g.CommitCount, &labels, &authors,
-			&g.Source, &g.PRURL, &g.PRNumber, &g.PRBaseBranch, &g.PRCommitCount); err != nil {
+			&g.Source, &g.PRURL, &g.PRNumber, &g.PRBaseBranch, &g.PRCommitCount, &g.VendorID); err != nil {
 			return nil, err
 		}
 		g.BatchLabels = splitNonEmpty(labels)
@@ -224,12 +227,21 @@ func (s *Store) ConfirmFixGroup(ctx context.Context, id, status string, links []
 	if g == nil {
 		return false, nil
 	}
-	if len(g.Commits) == 0 {
+	// 空组不可确认；PR 驱动组无 fix_commits 行属正常（PR 本身即修复内容），按 source='pr' 放行——与预审（ListPrecheckRetryable/retryPrecheck）口径一致。
+	if len(g.Commits) == 0 && g.Source != "pr" {
 		return false, fmt.Errorf("空组（无 commit）不可确认")
 	}
 	for _, l := range links {
 		if !validTargetTypes[l.TargetType] || l.TargetID == "" {
 			return false, fmt.Errorf("关联目标非法: %q", l.TargetType)
+		}
+		// 同库校验（权限 G3 多对象规则）：关联目标必须与组同库
+		tLib, err := s.TargetLibraryID(ctx, l.TargetType, l.TargetID)
+		if err != nil {
+			return false, err
+		}
+		if tLib == "" || tLib != g.LibraryID {
+			return false, fmt.Errorf("关联目标与修复组不属于同一库: %q", l.TargetType)
 		}
 	}
 	tx, err := s.DB.BeginTx(ctx, nil)
@@ -310,13 +322,22 @@ func (s *Store) MoveCommit(ctx context.Context, commitID, targetGroupID, by stri
 			return "", err
 		}
 	} else {
-		var cnt int
+		// 同库校验（权限 G3 多对象规则，修跨库 bug）：目标组必须与 commit 同库，否则 400
+		var commitLib, targetLib string
 		if err := s.DB.QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM fix_groups WHERE id=? AND deleted_at IS NULL`, targetGroupID).Scan(&cnt); err != nil {
+			`SELECT b.library_id FROM fix_commits c JOIN scan_batches b ON b.id=c.batch_id WHERE c.id=? AND c.deleted_at IS NULL`,
+			commitID).Scan(&commitLib); err != nil {
 			return "", err
 		}
-		if cnt == 0 {
-			return "", fmt.Errorf("目标修复组不存在")
+		if err := s.DB.QueryRowContext(ctx,
+			`SELECT library_id FROM fix_groups WHERE id=? AND deleted_at IS NULL`, targetGroupID).Scan(&targetLib); err != nil {
+			if err == sql.ErrNoRows {
+				return "", fmt.Errorf("目标修复组不存在")
+			}
+			return "", err
+		}
+		if commitLib != targetLib {
+			return "", fmt.Errorf("目标修复组与 commit 不属于同一库，不能并入")
 		}
 	}
 	if _, err := s.DB.ExecContext(ctx,
@@ -398,18 +419,25 @@ func splitNonEmpty(s string) []string {
 }
 
 // SetCommitLinks 设置单 commit 的覆盖关联（commit 级 fix_links，source=dev；读取时该 commit 用自己的关联替代组级）。
+// 同库校验（权限 G3 多对象规则）：关联目标必须与 commit 同库。
 func (s *Store) SetCommitLinks(ctx context.Context, commitID string, links []FixLinkInput) error {
-	var cnt int
-	if err := s.DB.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM fix_commits WHERE id=? AND deleted_at IS NULL`, commitID).Scan(&cnt); err != nil {
+	commitLib, err := s.CommitLibraryID(ctx, commitID)
+	if err != nil {
 		return err
 	}
-	if cnt == 0 {
+	if commitLib == "" {
 		return fmt.Errorf("commit 不存在")
 	}
 	for _, l := range links {
 		if !validTargetTypes[l.TargetType] || l.TargetID == "" {
 			return fmt.Errorf("关联目标非法: %q", l.TargetType)
+		}
+		tLib, err := s.TargetLibraryID(ctx, l.TargetType, l.TargetID)
+		if err != nil {
+			return err
+		}
+		if tLib == "" || tLib != commitLib {
+			return fmt.Errorf("关联目标与 commit 不属于同一库: %q", l.TargetType)
 		}
 	}
 	tx, err := s.DB.BeginTx(ctx, nil)
@@ -443,17 +471,28 @@ func (s *Store) DeleteFixGroup(ctx context.Context, id string) (bool, error) {
 }
 
 // AddGroupLink 给修复组添加一条组级关联（source=dev；同目标已存在则幂等返回 false=已存在）。
+// 同库校验（权限 G3 多对象规则，修跨库 bug）：关联目标必须与组同库。
 func (s *Store) AddGroupLink(ctx context.Context, groupID, targetType, targetID string) (bool, error) {
 	if !validTargetTypes[targetType] || targetID == "" {
 		return false, fmt.Errorf("关联目标非法: %q", targetType)
 	}
-	var g int
+	var gLib string
 	if err := s.DB.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM fix_groups WHERE id=? AND deleted_at IS NULL`, groupID).Scan(&g); err != nil {
+		`SELECT library_id FROM fix_groups WHERE id=? AND deleted_at IS NULL`, groupID).Scan(&gLib); err != nil {
+		if err == sql.ErrNoRows {
+			return false, fmt.Errorf("修复组不存在")
+		}
 		return false, err
 	}
-	if g == 0 {
-		return false, fmt.Errorf("修复组不存在")
+	tLib, err := s.TargetLibraryID(ctx, targetType, targetID)
+	if err != nil {
+		return false, err
+	}
+	if tLib == "" {
+		return false, fmt.Errorf("关联目标不存在")
+	}
+	if tLib != gLib {
+		return false, fmt.Errorf("关联目标与修复组不属于同一库")
 	}
 	var dup int
 	if err := s.DB.QueryRowContext(ctx,

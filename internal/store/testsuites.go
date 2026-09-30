@@ -22,6 +22,7 @@ type TestSuiteCase struct {
 	TestNote   string `json:"test_note"`
 	TestBy     string `json:"test_by"`
 	TestAt     int64  `json:"test_at"`
+	Writable   bool   `json:"writable"` // 当前身份对本行可写（权限 G4 下发；api 层按 CanWriteLibrary 填）
 }
 
 // TestSuite 一套验证测试集（含用例）。
@@ -102,12 +103,15 @@ func (s *Store) VerifySuiteCase(ctx context.Context, id, role, result, note, by 
 	return n > 0, nil
 }
 
-// TestSuiteCounts 每批次测试集用例数（批次下拉标注用，一次查询）。
-func (s *Store) TestSuiteCounts(ctx context.Context) (map[string]int, error) {
+// TestSuiteCounts 每批次测试集用例数（批次下拉标注用，一次查询；sc 可见库集合过滤，权限 G4）。
+func (s *Store) TestSuiteCounts(ctx context.Context, sc LibScope) (map[string]int, error) {
+	args := []any{}
+	cond := `ts.deleted_at IS NULL` + sc.SQL("b.library_id", &args)
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT ts.batch_id, COUNT(tc.id) FROM test_suites ts
 		JOIN test_suite_cases tc ON tc.suite_id=ts.id AND tc.deleted_at IS NULL
-		WHERE ts.deleted_at IS NULL GROUP BY ts.batch_id`)
+		JOIN scan_batches b ON b.id=ts.batch_id AND b.deleted_at IS NULL
+		WHERE `+cond+` GROUP BY ts.batch_id`, args...)
 	if err != nil {
 		return nil, err
 	}

@@ -3,16 +3,30 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/xuri/excelize/v2"
 
+	"scanfix/internal/auth"
 	"scanfix/internal/store"
 )
+
+// safeFilePart 文件名片段净化：保留中英文/数字/.-_，其余（含空格、斜杠）替换为 -。
+func safeFilePart(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '.' || r == '-' || r == '_' {
+			return r
+		}
+		return '-'
+	}, s)
+}
 
 // 列契约：VOD-SCAN src/vodscan_web/whitebox/export.py
 // （WHITEBOX 实测 20 列——其文件头注释自称 21 有误；BLACKBOX 21 列）。
@@ -56,11 +70,32 @@ var batchConfirmedHeaders = []string{
 	"关联用例数", "修复组", "PR 状态",
 }
 
-// exportBatch GET /api/export/batch.xlsx?batch_id=（批次全量单工作簿 5 sheet）
+// exportBatch GET /api/export/batch.xlsx?batch_id=（批次全量单工作簿 5 sheet；批次归属守卫 404）
 func (s *Server) exportBatch(w http.ResponseWriter, r *http.Request) {
 	batchID := r.URL.Query().Get("batch_id")
 	if batchID == "" {
 		writeErr(w, 400, "batch_id 必填")
+		return
+	}
+	// 批次归属守卫（G4：供应商拿不到别家批次的导出）
+	id := auth.FromContext(r.Context())
+	libID, err := s.st.BatchLibraryID(r.Context(), batchID)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if libID == "" {
+		writeErr(w, 404, "批次不存在")
+		return
+	}
+	vendorID, _, err := s.st.LibraryVendorID(r.Context(), libID)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if !libVisible(id, vendorID) {
+		s.denyAudit(r, id, "read", libID, "scan_batch", batchID)
+		writeErr(w, 404, "批次不存在")
 		return
 	}
 	data, err := s.st.ExportBatch(r.Context(), batchID)
@@ -68,7 +103,16 @@ func (s *Server) exportBatch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	s.writeXLSXMulti(w, "batch", []xlsxSheet{
+	cn, en := "批次导出", "batch"
+	if lib, err := s.st.GetLibrary(r.Context(), libID); err == nil && lib != nil {
+		cn += "-" + lib.Name
+		en += "-" + lib.Name
+	}
+	if bt, err := s.st.GetBatch(r.Context(), batchID); err == nil && bt != nil {
+		cn += "-" + bt.BranchName
+		en += "-" + bt.BranchName
+	}
+	s.writeXLSXMulti(w, cn, en, []xlsxSheet{
 		{name: "白盒问题", headers: batchWhiteboxHeaders, rows: data.Whitebox},
 		{name: "白盒Demo", headers: batchDemoHeaders, rows: data.Demos},
 		{name: "黑盒用例", headers: batchBlackboxHeaders, rows: data.Blackbox},
@@ -86,47 +130,88 @@ var libraryHeaders = []string{
 
 func (s *Server) exportLibraries(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+	sc, err := s.visibleScope(r.Context(), auth.FromContext(r.Context()))
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
 	rows, err := s.st.ExportLibraryRows(r.Context(), store.LibExportFilter{
 		Type: q.Get("type"), Owner: q.Get("owner"), Tags: q.Get("tags"),
 		Branch: q.Get("branch"), Pusher: q.Get("pusher"), Q: q.Get("q"),
-	})
+	}, sc)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	s.writeXLSX(w, "libraries", libraryHeaders, rows)
+	s.writeXLSX(w, "库列表", "libraries", libraryHeaders, rows)
 }
 
-// exportWhitebox GET /api/export/whitebox.xlsx（筛选参数与问题总表一致：跟随当前筛选全量导出）
+// exportNameScope 导出文件名的范围后缀：按库/归属方筛选时把上下文写进文件名。
+func (s *Server) exportNameScope(ctx context.Context, libraryID, vendor string) (cn, en string) {
+	if libraryID != "" {
+		if lib, err := s.st.GetLibrary(ctx, libraryID); err == nil && lib != nil {
+			return "-" + lib.Name, "-" + lib.Name
+		}
+	}
+	switch {
+	case vendor == "_ours":
+		return "-平台方", "-ours"
+	case vendor != "":
+		if v, err := s.st.GetVendor(ctx, vendor); err == nil && v != nil {
+			return "-" + v.Name, "-" + v.Name
+		}
+	}
+	return "", ""
+}
+
+// exportWhitebox GET /api/export/whitebox.xlsx（筛选参数与问题总表一致：跟随当前筛选全量导出；可见集 ∩ 请求参数）
 func (s *Server) exportWhitebox(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.st.ExportWhiteboxRows(r.Context(), parseFindingFilter(r))
+	sc, err := s.visibleScope(r.Context(), auth.FromContext(r.Context()))
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	s.writeXLSX(w, "whitebox", whiteboxHeaders, rows)
+	f := parseFindingFilter(r)
+	f.Scope = sc
+	rows, err := s.st.ExportWhiteboxRows(r.Context(), f)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	cn, en := s.exportNameScope(r.Context(), f.LibraryID, f.Vendor)
+	s.writeXLSX(w, "问题总表"+cn, "whitebox"+en, whiteboxHeaders, rows)
 }
 
 // exportBlackbox GET /api/export/blackbox.xlsx
 func (s *Server) exportBlackbox(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.st.ExportBlackboxRows(r.Context(), exportFilter(r))
+	sc, err := s.visibleScope(r.Context(), auth.FromContext(r.Context()))
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	s.writeXLSX(w, "blackbox", blackboxHeaders, rows)
+	f := exportFilter(r)
+	f.Scope = sc
+	rows, err := s.st.ExportBlackboxRows(r.Context(), f)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	cn, en := s.exportNameScope(r.Context(), f.LibraryID, f.Vendor)
+	s.writeXLSX(w, "黑盒用例"+cn, "blackbox"+en, blackboxHeaders, rows)
 }
 
 func exportFilter(r *http.Request) store.ExportFilter {
 	return store.ExportFilter{
 		BatchID:   r.URL.Query().Get("batch_id"),
 		LibraryID: r.URL.Query().Get("library_id"),
+		Vendor:    r.URL.Query().Get("vendor"),
 	}
 }
 
 // writeXLSX 生成 xlsx 流式写响应：表头加粗 + 冻结首行 + 近似自动列宽。
-func (s *Server) writeXLSX(w http.ResponseWriter, name string, headers []string, rows [][]string) {
-	s.writeXLSXMulti(w, name, []xlsxSheet{{name: "Sheet1", headers: headers, rows: rows}})
+// cn/en 为文件名主题（中文给浏览器 filename*，en 作 ASCII 兜底）。
+func (s *Server) writeXLSX(w http.ResponseWriter, cn, en string, headers []string, rows [][]string) {
+	s.writeXLSXMulti(w, cn, en, []xlsxSheet{{name: "Sheet1", headers: headers, rows: rows}})
 }
 
 // xlsxSheet 单 sheet 数据（批次全量导出多 sheet 用）。
@@ -137,7 +222,7 @@ type xlsxSheet struct {
 }
 
 // writeXLSXMulti 多 sheet 版 writeXLSX（单 sheet 是 n=1 的特例）。
-func (s *Server) writeXLSXMulti(w http.ResponseWriter, name string, sheets []xlsxSheet) {
+func (s *Server) writeXLSXMulti(w http.ResponseWriter, cn, en string, sheets []xlsxSheet) {
 	f := excelize.NewFile()
 	defer func() { _ = f.Close() }()
 	first := f.GetSheetName(0)
@@ -209,9 +294,12 @@ func (s *Server) writeXLSXMulti(w http.ResponseWriter, name string, sheets []xls
 		}
 	}
 
-	filename := fmt.Sprintf("%s-%s.xlsx", name, time.Now().Format("20060102"))
+	// 文件名：scanfix-<中文主题>-<日期>-<时分>.xlsx；中文走 RFC 5987 filename*，ASCII 兜底给老客户端
+	ts := time.Now().Format("20060102-1504")
+	cnFile := fmt.Sprintf("scanfix-%s-%s.xlsx", safeFilePart(cn), ts)
+	enFile := fmt.Sprintf("scanfix-%s-%s.xlsx", safeFilePart(en), ts)
 	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%s", filename))
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"; filename*=UTF-8''%s", enFile, url.PathEscape(cnFile)))
 	if err := f.Write(w); err != nil {
 		// 头已写出则只能记日志级放弃（此处无日志组件，静默关闭即可）
 		return

@@ -3,9 +3,11 @@ package api
 
 import (
 	"net/http"
+
+	"scanfix/internal/auth"
 )
 
-// getIssue GET /api/issues/{id}（问题详情：raw + 确认记录 + 修复链 + 验证链 + 时间线）。
+// getIssue GET /api/issues/{id}（问题详情：raw + 确认记录 + 修复链 + 验证链 + 时间线；行级 writable 下发）。
 func (s *Server) getIssue(w http.ResponseWriter, r *http.Request) {
 	d, err := s.st.GetIssue(r.Context(), r.PathValue("id"))
 	if err != nil {
@@ -16,12 +18,23 @@ func (s *Server) getIssue(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "问题不存在")
 		return
 	}
+	d.Writable = markWritable(auth.FromContext(r.Context()), d.VendorID)
 	writeJSON(w, 200, d)
 }
 
-// statsFunnel GET /api/stats/funnel（三线漏斗 + 按库过程矩阵）。
+// statsFunnel GET /api/stats/funnel?vendor=（三线漏斗 + 按库过程矩阵；可见集过滤，vendor 归属方窄化）。
 func (s *Server) statsFunnel(w http.ResponseWriter, r *http.Request) {
-	out, err := s.st.StatsFunnel(r.Context())
+	sc, err := s.visibleScope(r.Context(), auth.FromContext(r.Context()))
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	sc, err = s.narrowScopeByVendor(r.Context(), sc, r.URL.Query().Get("vendor"))
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	out, err := s.st.StatsFunnel(r.Context(), sc)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -39,9 +52,14 @@ func (s *Server) libraryProgress(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, p)
 }
 
-// allLibraryProgress GET /api/libraries-progress（工作台一次拉全库进度）。
+// allLibraryProgress GET /api/libraries-progress（工作台一次拉全库进度；可见集过滤）。
 func (s *Server) allLibraryProgress(w http.ResponseWriter, r *http.Request) {
-	out, err := s.st.AllLibraryProgress(r.Context())
+	sc, err := s.visibleScope(r.Context(), auth.FromContext(r.Context()))
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	out, err := s.st.AllLibraryProgress(r.Context(), sc)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -49,11 +67,23 @@ func (s *Server) allLibraryProgress(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, out)
 }
 
-// statsMembers GET /api/stats/members?from=&to=（按人产出统计）。
+// statsMembers GET /api/stats/members?from=&to=&vendor=（按人产出统计；可见集过滤 + 归属方窄化；
+// 供应商视角不做别名归并——人名口径=原始 git id/登录名，权限设计 §10）。
 func (s *Server) statsMembers(w http.ResponseWriter, r *http.Request) {
+	id := auth.FromContext(r.Context())
+	sc, err := s.visibleScope(r.Context(), id)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	sc, err = s.narrowScopeByVendor(r.Context(), sc, r.URL.Query().Get("vendor"))
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
 	from := int64(intQuery(r, "from", 0))
 	to := int64(intQuery(r, "to", 0))
-	out, err := s.st.StatsMembers(r.Context(), from, to)
+	out, err := s.st.StatsMembers(r.Context(), from, to, sc, !id.IsVendor())
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return

@@ -256,6 +256,7 @@ type GroupEvent struct {
 
 // SyncAll 对全部库执行 PR 白名单拉取（同步流程末尾调用）。返回 (新增, 更新, 跳过, 新建组事件)。
 // authorWhitelist 为空不过滤；非白名单作者的自动 PR 不收，且清理存量自动 PR（人工录入不动）。
+// 白名单按库归属取并集（权限设计 §10）：未分配库=全局 config 名册；已分配库=归属供应商人员名册 ∪ 全局名册。
 func SyncAll(ctx context.Context, st *store.Store, token, authorWhitelist string, sinceDays int, grouping bool) (int, int, int, []GroupEvent, error) {
 	if token == "" {
 		return 0, 0, 0, nil, nil
@@ -267,9 +268,25 @@ func SyncAll(ctx context.Context, st *store.Store, token, authorWhitelist string
 		}
 	}
 	c := New(token)
-	libs, err := st.ListLibraries(ctx)
+	libs, err := st.ListLibraries(ctx, store.LibScope{})
 	if err != nil {
 		return 0, 0, 0, nil, err
+	}
+	// 每库有效白名单（全局 ∪ 归属供应商名册）
+	wlByLib := map[string]map[string]bool{}
+	for _, lib := range libs {
+		m := map[string]bool{}
+		for k := range wl {
+			m[k] = true
+		}
+		if lib.VendorID != "" {
+			if keys, err := st.VendorAliasKeys(ctx, lib.VendorID); err == nil {
+				for _, k := range keys {
+					m[k] = true
+				}
+			}
+		}
+		wlByLib[lib.ID] = m
 	}
 	var added, updated, skipped int
 	var events []GroupEvent
@@ -282,7 +299,7 @@ func SyncAll(ctx context.Context, st *store.Store, token, authorWhitelist string
 			continue
 		}
 		seenUpstream[lib.UpstreamRepoURL] = true
-		a, u, s, ev, err := syncLibrary(ctx, c, st, lib, wl, sinceDays, grouping)
+		a, u, s, ev, err := syncLibrary(ctx, c, st, lib, wlByLib[lib.ID], sinceDays, grouping)
 		if err != nil {
 			slog.Error("PR 拉取失败", "library", lib.Name, "err", err.Error())
 			continue
@@ -290,10 +307,8 @@ func SyncAll(ctx context.Context, st *store.Store, token, authorWhitelist string
 		added, updated, skipped = added+a, updated+u, skipped+s
 		events = append(events, ev...)
 	}
-	if len(wl) > 0 {
-		if n, err := st.CleanupAutoPRsNotInWhitelist(ctx, wl); err == nil && n > 0 {
-			slog.Info("清理非白名单自动 PR", "count", n)
-		}
+	if n, err := st.CleanupAutoPRsNotInWhitelist(ctx, wlByLib); err == nil && n > 0 {
+		slog.Info("清理非白名单自动 PR", "count", n)
 	}
 	return added, updated, skipped, events, nil
 }
@@ -343,7 +358,7 @@ func syncLibrary(ctx context.Context, c *Client, st *store.Store, lib store.Libr
 		return 0, 0, 0, nil, err
 	}
 	// 组标题匹配用：该库全部组（标题归一化包含即关联）
-	groups, err := st.ListFixGroups(ctx, lib.ID, "")
+	groups, err := st.ListFixGroups(ctx, lib.ID, "", store.LibScope{})
 	if err != nil {
 		return 0, 0, 0, nil, err
 	}

@@ -52,12 +52,12 @@ paths:
                 username: { type: string }
                 password: { type: string }
       responses:
-        '200': { description: 登录成功 }
+        '200': { description: '登录成功（返回 {username, role, org, vendor_id, must_change_pw}；must_change_pw=true 的账号仅可访问 me/logout/change-password，其余 403 code=must_change_pw）' }
         '401': { description: 用户名或密码错误 }
   /api/auth/me:
     get:
       tags: [认证]
-      summary: 当前身份
+      summary: 当前身份（含 org/vendor_id/must_change_pw）
       responses:
         '200': { description: 身份信息 }
   /api/auth/logout:
@@ -66,6 +66,266 @@ paths:
       summary: 登出（销毁会话 cookie）
       responses:
         '200': { description: 已登出 }
+  /api/auth/change-password:
+    post:
+      tags: [认证]
+      summary: 自己改密（验旧密码；新密码 ≥8 位；成功清 must_change_pw）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [old_password, new_password]
+              properties:
+                old_password: { type: string }
+                new_password: { type: string }
+      responses:
+        '200': { description: 已修改 }
+        '400': { description: 原密码错误 / 新密码不合规 }
+  /api/auth/apply:
+    post:
+      tags: [认证]
+      summary: 自助申请账号（免登录，IP 限流 5 次/小时；组织 ID 数字串，0=我方，其余=供应商组织 ID）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, org_id, role, password]
+              properties:
+                username: { type: string }
+                name: { type: string, description: 姓名 }
+                org_id: { type: string, description: 数字组织 ID（0=我方；无效组织模糊拒绝不回显） }
+                role: { type: string, enum: [dev, test] }
+                reason: { type: string }
+                password: { type: string, description: 自填密码 ≥8 位，审批通过即生效 }
+      responses:
+        '201': { description: 已提交（返回一次性查询码 query_code） }
+        '400': { description: 校验失败 / 用户名冲突 }
+        '429': { description: 限流 }
+  /api/auth/apply/status:
+    get:
+      tags: [认证]
+      summary: 查申请状态（免登录；凭 用户名+查询码）
+      parameters:
+        - { name: username, in: query, required: true, schema: { type: string } }
+        - { name: code, in: query, required: true, schema: { type: string } }
+      responses:
+        '200': { description: '状态：pending/approved/rejected（含 reject_reason）' }
+        '404': { description: 未查询到申请记录 }
+  /api/admin/users:
+    get:
+      tags: [配置与管理]
+      summary: 账号列表（admin，全阵营）
+      responses:
+        '200': { description: 账号数组 }
+    post:
+      tags: [配置与管理]
+      summary: 新建账号（admin，全部角色含 vendor_admin；密码留空生成临时密码，首登强制改密）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, org, role]
+              properties:
+                username: { type: string }
+                org: { type: string, enum: [ours, vendor] }
+                vendor_id: { type: string, description: org=vendor 必填 }
+                role: { type: string, enum: [admin, viewer, dev, test, vendor_admin] }
+                password: { type: string, description: 留空=生成临时密码 }
+      responses:
+        '201': { description: 已创建（temp_password 仅本次返回） }
+  /api/admin/users/{id}:
+    put:
+      tags: [配置与管理]
+      summary: 改账号（admin）：改角色 / 停用启用 / 重置密码（临时密码+强制改密）
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                role: { type: string }
+                disabled: { type: boolean }
+                reset_password: { type: boolean }
+      responses:
+        '200': { description: 已更新（reset 时 temp_password 仅本次返回） }
+        '404': { description: 账号不存在 }
+  /api/admin/vendors:
+    get:
+      tags: [配置与管理]
+      summary: 供应商公司列表（admin；seq=数字组织 ID）
+      responses:
+        '200': { description: 供应商数组 }
+    post:
+      tags: [配置与管理]
+      summary: 新建供应商公司（admin；自动分配 seq 组织 ID）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+      responses:
+        '201': { description: 已创建 }
+  /api/admin/vendors/{id}:
+    put:
+      tags: [配置与管理]
+      summary: 改供应商公司名（admin）
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+      responses:
+        '200': { description: 已更新 }
+        '404': { description: 供应商不存在 }
+    delete:
+      tags: [配置与管理]
+      summary: 删除供应商公司（admin，软删；名下有已分配库或账号时 400 拒绝）
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: 已删除 }
+  /api/vendors:
+    get:
+      tags: [配置与管理]
+      summary: 供应商公司下拉列表（登录即可；库分配/申请页候选）
+      responses:
+        '200': { description: 供应商数组（id/name/seq） }
+  /api/libraries/assign-vendor:
+    put:
+      tags: [库与批次]
+      summary: 批量分配/收回/改派库归属供应商（admin，权限 G2；body {library_ids[], vendor_id}，vendor_id 空=收回我方直管；一库一家，历史数据跟着库走）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [library_ids]
+              properties:
+                library_ids: { type: array, items: { type: string } }
+                vendor_id: { type: string, description: 空串=收回 }
+      responses:
+        '200': { description: '{assigned}' }
+  /api/admin/account-requests:
+    get:
+      tags: [配置与管理]
+      summary: 账号申请列表（admin：我方申请）
+      responses:
+        '200': { description: 申请数组（pending 在前） }
+  /api/admin/account-requests/{id}/approve:
+    post:
+      tags: [配置与管理]
+      summary: 审批通过（admin：我方申请；通过即写 users，自填密码生效）
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200': { description: 已通过 }
+  /api/admin/account-requests/{id}/reject:
+    post:
+      tags: [配置与管理]
+      summary: 审批驳回（admin；需填原因，申请人可见）
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string }
+      responses:
+        '200': { description: 已驳回 }
+  /api/vendor/users:
+    get:
+      tags: [配置与管理]
+      summary: 本方账号列表（vendor_admin：仅本方 dev/test）
+      responses:
+        '200': { description: 账号数组 }
+    post:
+      tags: [配置与管理]
+      summary: 新建本方账号（vendor_admin：仅 dev/test，vendor_id 强制=自己）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, role]
+              properties:
+                username: { type: string }
+                role: { type: string, enum: [dev, test] }
+                password: { type: string, description: 留空=生成临时密码 }
+      responses:
+        '201': { description: 已创建 }
+        '403': { description: 需要供应商管理员权限 }
+  /api/vendor/users/{id}:
+    put:
+      tags: [配置与管理]
+      summary: 改本方账号（vendor_admin：停用/启用/重置密码，仅本方 dev/test）
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                disabled: { type: boolean }
+                reset_password: { type: boolean }
+      responses:
+        '200': { description: 已更新 }
+        '403': { description: 无权操作该账号 }
+  /api/vendor/account-requests:
+    get:
+      tags: [配置与管理]
+      summary: 本方账号申请列表（vendor_admin）
+      responses:
+        '200': { description: 申请数组 }
+  /api/vendor/account-requests/{id}/approve:
+    post:
+      tags: [配置与管理]
+      summary: 审批通过（vendor_admin：仅本方申请）
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200': { description: 已通过 }
+  /api/vendor/account-requests/{id}/reject:
+    post:
+      tags: [配置与管理]
+      summary: 审批驳回（vendor_admin：仅本方申请，需填原因）
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string }
+      responses:
+        '200': { description: 已驳回 }
   /api/libraries:
     get:
       tags: [库与批次]
@@ -470,7 +730,8 @@ paths:
       summary: 工作台库列表导出（跟随筛选：?type/owner/tags/branch/pusher/q 与筛选条同口径；16 列对齐工作台列）
       responses:
         '200': { description: xlsx 文件流 }
-  /api/export/batch.xlsx:    get:
+  /api/export/batch.xlsx:
+    get:
       tags: [导出]
       summary: 批次全量导出（?batch_id= 必填；单工作簿 5 sheet——白盒问题[20 列契约+平台确认列]/白盒Demo/黑盒用例[21 列契约+等级/步骤/预期]/灰盒用例/确认问题[dev=是问题]）
       responses:
@@ -502,9 +763,10 @@ paths:
   /api/libraries/assign-owners:
     post:
       tags: [库与批次]
-      summary: 批量统一委派开发/测试负责人（admin；body {library_ids[],dev_owner?,test_owner?}，留空不改）
+      summary: 批量统一委派开发/测试负责人（G3 降权：admin 全库可派、vendor_admin 仅本方库可派；body {library_ids[],dev_owner?,test_owner?}，留空不改；越库 403 + authz_deny 审计）
       responses:
         '200': { description: '{assigned}' }
+        '403': { description: 无权操作该库 }
   /api/libraries-progress:
     get:
       tags: [统计]
@@ -557,12 +819,12 @@ paths:
   /api/user-aliases:
     get:
       tags: [配置与管理]
-      summary: 人员别名映射列表（登录即可；前端展示名解析用）
+      summary: 人员别名映射列表（登录即可，按归属过滤：我方读全表、供应商读「我方 ∪ 本方」，权限设计 §10）
       responses:
-        '200': { description: 映射数组 }
+        '200': { description: 映射数组（含 org/vendor_id 归属列） }
     post:
       tags: [配置与管理]
-      summary: 新建别名映射（admin；body {platform_username,gitcode_login,git_author?,note?}）
+      summary: 新建别名映射（admin 任意归属；vendor_admin 强制本方人员；body {platform_username,gitcode_login,git_author?,note?}）
       requestBody:
         required: true
         content:
@@ -580,14 +842,14 @@ paths:
   /api/user-aliases/{id}:
     put:
       tags: [配置与管理]
-      summary: 更新别名映射（admin；空串=清空该列）
+      summary: 更新别名映射（admin 任意行；vendor_admin 仅本方行；空串=清空该列）
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
       responses:
         '200': { description: '{status}' }
         '404': { description: 映射不存在 }
     delete:
       tags: [配置与管理]
-      summary: 删除别名映射（admin，软删）
+      summary: 删除别名映射（admin 任意行；vendor_admin 仅本方行；软删）
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
       responses:
         '200': { description: 已删除 }

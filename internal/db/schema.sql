@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS libraries (
   dev_owner         TEXT,
   test_owner        TEXT,
   pkg               TEXT,                   -- 多包仓子库包名（samples 型：master_<包>_<日期> 分支每包一库）
+  vendor_id         TEXT REFERENCES vendors(id), -- 归属供应商（权限 G2；NULL=未分配我方直管，一库一家）
   created_by        TEXT,
   created_at        INTEGER NOT NULL DEFAULT (strftime('%s','now')),
   auto_registered    INTEGER NOT NULL DEFAULT 0, -- 1=自动发现待人工确认（编辑保存即确认）
@@ -21,6 +22,7 @@ CREATE TABLE IF NOT EXISTS libraries (
 );
 -- 注：libraries 唯一索引不在此建（老库 schema 先于迁移执行，pkg 列不存在会炸；
 -- 且多包子库同仓 URL 并存后单列唯一索引已不成立）。由迁移 0017 建 uq_libraries_repo_pkg。
+-- 同理 vendor_id 的索引由迁移 0027 建（老库列还不存在）。
 
 -- 扫描批次（= 库 × 私仓扫描分支；框架版本/批次日期由 admin 登记时人工标注，不做分支名解析）
 CREATE TABLE IF NOT EXISTS scan_batches (
@@ -354,12 +356,14 @@ CREATE INDEX IF NOT EXISTS ix_upstream_prs_lib ON upstream_prs(library_id) WHERE
 CREATE INDEX IF NOT EXISTS ix_upstream_prs_group ON upstream_prs(fix_group_id) WHERE deleted_at IS NULL;
 
 -- 审计日志（失败不影响主流程；统计归因不依赖本表）
+-- library_id：写时反规范化（权限设计 §4，二期按库过滤审计用；平台级操作 NULL）
 CREATE TABLE IF NOT EXISTS audit_log (
   id          TEXT PRIMARY KEY,
   username    TEXT,
   action      TEXT,
   entity_type TEXT,
   entity_id   TEXT,
+  library_id  TEXT,
   detail      TEXT,
   created_at  INTEGER NOT NULL DEFAULT (strftime('%s','now'))
 );
@@ -414,12 +418,15 @@ CREATE TRIGGER IF NOT EXISTS trg_upstream_prs_updated AFTER UPDATE ON upstream_p
   BEGIN UPDATE upstream_prs SET updated_at = strftime('%s','now') WHERE id = NEW.id; END;
 
 -- 人员别名映射（GitCode login / git author → 平台用户名；admin 界面在线配置）
+-- org/vendor_id 归属（权限设计 §10）：我方人员 org='ours'；供应商人员 org='vendor'+vendor_id。
 CREATE TABLE IF NOT EXISTS user_aliases (
   id                TEXT PRIMARY KEY,
   platform_username TEXT NOT NULL,           -- 平台用户名（config users 里的中文名）
   gitcode_login     TEXT,                    -- GitCode 登录名（PR 作者口径）
   git_author        TEXT,                    -- git author name 或 email（commit 口径，可选）
   note              TEXT,
+  org               TEXT NOT NULL DEFAULT 'ours' CHECK (org IN ('ours','vendor')),
+  vendor_id         TEXT REFERENCES vendors(id),
   created_at        INTEGER NOT NULL DEFAULT (strftime('%s','now')),
   updated_at        INTEGER NOT NULL DEFAULT (strftime('%s','now')),
   deleted_at        INTEGER
@@ -436,3 +443,67 @@ CREATE TABLE IF NOT EXISTS app_settings (
   value      TEXT,
   updated_at INTEGER NOT NULL DEFAULT (strftime('%s','now'))
 );
+
+-- ============ 权限体系（docs/permissions-design.md §4，迁移 0026） ============
+
+-- 供应商公司（一库一家；libraries.vendor_id 在 G2 批落地）
+-- seq：数字组织 ID（申请页填「组织 ID」用，不暴露公司名单；我方固定为 0，见 store.OursOrgCode）
+CREATE TABLE IF NOT EXISTS vendors (
+  id         TEXT PRIMARY KEY,
+  name       TEXT NOT NULL,
+  seq        INTEGER NOT NULL,               -- 数字组织 ID（唯一，创建时递增分配）
+  created_by TEXT,
+  created_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  updated_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  deleted_at INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_vendors_name ON vendors(name) WHERE deleted_at IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_vendors_seq ON vendors(seq);
+CREATE TRIGGER IF NOT EXISTS trg_vendors_updated AFTER UPDATE ON vendors
+  FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
+  BEGIN UPDATE vendors SET updated_at = strftime('%s','now') WHERE id = NEW.id; END;
+
+-- 登录账号（DB 为主账号源；config.json users 仅在 users 表为空时作启动种子）
+-- org 与 role 联动：admin/viewer 仅我方；vendor_admin 仅供应商且必有 vendor_id；我方角色一律无 vendor_id。
+CREATE TABLE IF NOT EXISTS users (
+  id             TEXT PRIMARY KEY,
+  username       TEXT NOT NULL,
+  password_hash  TEXT NOT NULL,              -- bcrypt
+  org            TEXT NOT NULL CHECK (org IN ('ours','vendor')),
+  vendor_id      TEXT REFERENCES vendors(id),
+  role           TEXT NOT NULL CHECK (role IN ('admin','viewer','dev','test','vendor_admin')),
+  must_change_pw INTEGER NOT NULL DEFAULT 0, -- 1=首登强制改密
+  created_by     TEXT,
+  created_at     INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  updated_at     INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  disabled_at    INTEGER,                    -- 停用（非空即拒登、会话即时失效）
+  deleted_at     INTEGER,
+  CHECK ((role IN ('admin','viewer') AND org='ours') OR (role='vendor_admin' AND org='vendor') OR (role IN ('dev','test'))),
+  CHECK ((org='vendor' AND vendor_id IS NOT NULL) OR (org='ours' AND vendor_id IS NULL))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_users_username ON users(username) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS ix_users_vendor ON users(vendor_id) WHERE deleted_at IS NULL;
+CREATE TRIGGER IF NOT EXISTS trg_users_updated AFTER UPDATE ON users
+  FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
+  BEGIN UPDATE users SET updated_at = strftime('%s','now') WHERE id = NEW.id; END;
+
+-- 账号申请（通道二：自助申请+审批；权限设计 §6。审批通过即写 users，自填密码直接生效）
+CREATE TABLE IF NOT EXISTS account_requests (
+  id            TEXT PRIMARY KEY,
+  username      TEXT NOT NULL,
+  name          TEXT,                        -- 姓名（展示用）
+  org           TEXT NOT NULL CHECK (org IN ('ours','vendor')),
+  vendor_id     TEXT REFERENCES vendors(id),
+  role          TEXT NOT NULL CHECK (role IN ('dev','test')), -- 申请仅开放 dev/test
+  reason        TEXT,
+  password_hash TEXT NOT NULL,               -- bcrypt（自填密码）
+  query_code    TEXT NOT NULL,               -- 查询码（申请人凭 用户名+查询码 查状态）
+  status        TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected')),
+  reviewer      TEXT,
+  reviewed_at   INTEGER,
+  reject_reason TEXT,
+  created_at    INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+);
+-- 同一用户名只允许一条 pending（审批后释放，可再申请）
+CREATE UNIQUE INDEX IF NOT EXISTS uq_acct_req_pending ON account_requests(username) WHERE status='pending';
+CREATE INDEX IF NOT EXISTS ix_acct_req_vendor ON account_requests(vendor_id, status);

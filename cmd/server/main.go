@@ -52,7 +52,36 @@ func main() {
 	} else if n > 0 {
 		slog.Info("已重置卡死的预审组", "count", n)
 	}
-	am := auth.NewManager(cfg)
+	// 账号种子（权限 G1 §4）：仅当 DB users 表为空时，config.json users 迁为 DB 行
+	// （明文密码当场 bcrypt 哈希，org=ours，must_change_pw=0——现有密码不变、不强制改密）。
+	// DB 有用户后 config users 段不再生效（应从 config 删除该段）。
+	if n, err := st.CountUsers(context.Background()); err != nil {
+		slog.Error("查询账号数失败", "err", err.Error())
+		os.Exit(1)
+	} else if n == 0 {
+		for _, cu := range cfg.Users {
+			hash, err := store.HashPassword(cu.Password)
+			if err != nil {
+				slog.Error("账号种子哈希失败", "err", err.Error())
+				os.Exit(1)
+			}
+			if _, err := st.CreateUser(context.Background(), store.DBUser{
+				Username: cu.Username, PasswordHash: hash, Org: "ours", Role: cu.Role,
+			}, "seed"); err != nil {
+				slog.Error("账号种子落库失败", "username", cu.Username, "err", err.Error())
+				os.Exit(1)
+			}
+		}
+		if len(cfg.Users) > 0 {
+			slog.Info("已从 config 种子账号到 DB", "count", len(cfg.Users))
+		}
+	}
+	// 空库守卫：DB 与 config 都没有账号将无人能登录
+	if n, err := st.CountUsers(context.Background()); err != nil || n == 0 {
+		slog.Error("无任何可用账号（DB users 为空且 config.users 为空）", "err", err)
+		os.Exit(1)
+	}
+	am := auth.NewManager(cfg, st)
 	bk := backup.New(database, cfg.Server.BackupDir, cfg.Server.BackupKeep, cfg.BackupInterval())
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

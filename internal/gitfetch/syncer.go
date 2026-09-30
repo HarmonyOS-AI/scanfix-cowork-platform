@@ -132,7 +132,7 @@ func (s *Syncer) RunAsync() bool {
 
 // RunOnce 同步全部库（并发上限内并行，库内批次串行）。
 func (s *Syncer) RunOnce(ctx context.Context) error {
-	libs, err := s.st.ListLibraries(ctx)
+	libs, err := s.st.ListLibraries(ctx, store.LibScope{})
 	if err != nil {
 		return err
 	}
@@ -162,6 +162,29 @@ func (s *Syncer) RunOnce(ctx context.Context) error {
 	return nil
 }
 
+// effectiveAuthorWhitelist 本库有效修复作者白名单（权限设计 §10，按库归属取并集）：
+// 全局 config 名册 ∪（库已分配给供应商时）该供应商人员名册（git author / GitCode login）。
+// 未分配库=仅全局名册；名册查询失败退回全局名册不阻断同步。
+func (s *Syncer) effectiveAuthorWhitelist(ctx context.Context, lib store.Library) []string {
+	if lib.VendorID == "" {
+		return s.authorWhitelist
+	}
+	keys, err := s.st.VendorAliasKeys(ctx, lib.VendorID)
+	if err != nil || len(keys) == 0 {
+		return s.authorWhitelist
+	}
+	seen := map[string]bool{}
+	out := []string{}
+	for _, w := range append(append([]string{}, s.authorWhitelist...), keys...) {
+		w = strings.ToLower(strings.TrimSpace(w))
+		if w != "" && !seen[w] {
+			seen[w] = true
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
 // SyncLibrary 同步一个库：确保 mirror、拉取、逐批次处理。
 func (s *Syncer) SyncLibrary(ctx context.Context, lib store.Library) error {
 	batches, err := s.st.ListBatches(ctx, lib.ID)
@@ -171,6 +194,7 @@ func (s *Syncer) SyncLibrary(ctx context.Context, lib store.Library) error {
 	if len(batches) == 0 {
 		return nil
 	}
+	effWl := s.effectiveAuthorWhitelist(ctx, lib)
 	m, err := s.gm.Ensure(ctx, lib.MirrorName(), lib.PrivateRepoURL)
 	if err != nil {
 		return s.failBatches(ctx, batches, err)
@@ -182,17 +206,17 @@ func (s *Syncer) SyncLibrary(ctx context.Context, lib store.Library) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		s.syncBatch(ctx, lib, m, b)
+		s.syncBatch(ctx, lib, m, b, effWl)
 	}
 	// 全分支增量收集（修复分支 fix_*、版本基分支直推的修复）
 	if s.allBranches && s.commitScan {
-		if err := s.syncAllBranches(ctx, lib, m, batches); err != nil {
+		if err := s.syncAllBranches(ctx, lib, m, batches, effWl); err != nil {
 			slog.Error("全分支增量收集失败", "library", lib.Name, "err", err.Error())
 		}
 	}
 	// 作者白名单非空：清理存量非白名单作者的 commit（空组随之软删）
-	if len(s.authorWhitelist) > 0 {
-		if n, g, err := s.st.CleanupFixCommitsNotInWhitelist(ctx, lib.ID, s.authorWhitelist); err == nil && (n > 0 || g > 0) {
+	if len(effWl) > 0 {
+		if n, g, err := s.st.CleanupFixCommitsNotInWhitelist(ctx, lib.ID, effWl); err == nil && (n > 0 || g > 0) {
 			slog.Info("清理非白名单修复 commit", "library", lib.Name, "commits", n, "groups", g)
 		}
 	}
@@ -201,7 +225,7 @@ func (s *Syncer) SyncLibrary(ctx context.Context, lib store.Library) error {
 
 // syncAllBranches 收集「登记扫描分支之外的所有分支」在批次基线时间之后的增量 commit。
 // 覆盖：fix_* 修复分支（PR 创建前推的 commit 也能收到）、版本基分支（0.82/master 等直推的修复）。
-func (s *Syncer) syncAllBranches(ctx context.Context, lib store.Library, m *Mirror, batches []store.ScanBatch) error {
+func (s *Syncer) syncAllBranches(ctx context.Context, lib store.Library, m *Mirror, batches []store.ScanBatch, effWl []string) error {
 	registered := []string{}
 	var cutoff int64
 	for _, b := range batches {
@@ -241,7 +265,7 @@ func (s *Syncer) syncAllBranches(ctx context.Context, lib store.Library, m *Mirr
 			continue
 		}
 		for _, c := range commits {
-			if !IsFixCommitWithWhitelist(c, s.excludePrefixes, s.excludeAuthors, s.authorWhitelist) {
+			if !IsFixCommitWithWhitelist(c, s.excludePrefixes, s.excludeAuthors, effWl) {
 				continue
 			}
 			// 全库去重（同一 commit 可能被多个分支包含，或已在扫描分支收过）
@@ -359,7 +383,7 @@ func (s *Syncer) failBatches(ctx context.Context, batches []store.ScanBatch, err
 }
 
 // syncBatch 同步单批次：检测 head 变化、定位产物基线、识别修复 commit、解析产物。
-func (s *Syncer) syncBatch(ctx context.Context, lib store.Library, m *Mirror, b store.ScanBatch) {
+func (s *Syncer) syncBatch(ctx context.Context, lib store.Library, m *Mirror, b store.ScanBatch, effWl []string) {
 	if err := s.st.SetBatchSyncing(ctx, b.ID); err != nil {
 		slog.Error("标记同步中失败", "batch", b.ID, "err", err.Error())
 		return
@@ -432,7 +456,7 @@ func (s *Syncer) syncBatch(ctx context.Context, lib store.Library, m *Mirror, b 
 		if c.CommittedAt > lastAt {
 			lastAt = c.CommittedAt
 		}
-		if !IsFixCommitWithWhitelist(c, s.excludePrefixes, s.excludeAuthors, s.authorWhitelist) {
+		if !IsFixCommitWithWhitelist(c, s.excludePrefixes, s.excludeAuthors, effWl) {
 			continue
 		}
 		in := store.FixCommitInput{

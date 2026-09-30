@@ -9,10 +9,22 @@ import (
 
 // listTestSuites GET /api/batches/{id}/test-suites
 func (s *Server) listTestSuites(w http.ResponseWriter, r *http.Request) {
+	id := auth.FromContext(r.Context())
 	out, err := s.st.ListTestSuites(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
+	}
+	// 同批次同库：解析一次归属算 writable（G4 行级下发）
+	if libID, err := s.st.BatchLibraryID(r.Context(), r.PathValue("id")); err == nil && libID != "" {
+		if vendorID, _, err := s.st.LibraryVendorID(r.Context(), libID); err == nil {
+			wr := markWritable(id, vendorID)
+			for si := range out {
+				for ci := range out[si].Cases {
+					out[si].Cases[ci].Writable = wr
+				}
+			}
+		}
 	}
 	writeJSON(w, 200, out)
 }
@@ -35,6 +47,9 @@ func (s *Server) suiteCaseVerify(w http.ResponseWriter, r *http.Request, role st
 	}
 	if role == "dev" && !id.CanConfirmAsDev() {
 		writeErr(w, 403, "需要开发角色")
+		return
+	}
+	if !s.libWriteGate(w, r, skSuiteCase) {
 		return
 	}
 	var in struct {
@@ -75,9 +90,14 @@ func (s *Server) suiteTemplate(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(tpl))
 }
 
-// suiteCounts GET /api/test-suites/counts（批次下拉条数标注，一次返回全量）。
+// suiteCounts GET /api/test-suites/counts（批次下拉条数标注，一次返回全量；可见集过滤）。
 func (s *Server) suiteCounts(w http.ResponseWriter, r *http.Request) {
-	out, err := s.st.TestSuiteCounts(r.Context())
+	sc, err := s.visibleScope(r.Context(), auth.FromContext(r.Context()))
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	out, err := s.st.TestSuiteCounts(r.Context(), sc)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return

@@ -306,7 +306,8 @@ func (s *Store) GetIssue(ctx context.Context, id string) (*IssueDetail, error) {
 		       COALESCE(f.raw,''),COALESCE(f.needs_review,0),
 		       COALESCE(f.description,''),COALESCE(f.dev_root_cause,''),COALESCE(f.dev_ref_links,''),
 		       COALESCE(f.dev_ptype_analysis,''),COALESCE(f.dev_impact_analysis,''),COALESCE(f.dev_priority_analysis,''),COALESCE(f.dev_fix_plan,''),
-		       COALESCE(l.name,''),COALESCE(l.project_type,''),COALESCE(b.branch_name,''),COALESCE(b.framework_version,'')
+		       COALESCE(l.name,''),COALESCE(l.project_type,''),COALESCE(b.branch_name,''),COALESCE(b.framework_version,''),
+		       COALESCE(l.vendor_id,'')
 		FROM whitebox_findings f
 		JOIN scan_batches b ON b.id=f.batch_id
 		JOIN libraries l ON l.id=b.library_id
@@ -317,7 +318,8 @@ func (s *Store) GetIssue(ctx context.Context, id string) (*IssueDetail, error) {
 			&d.TestVerdict, &d.TestNote, &d.TestConfirmedBy, &d.TestConfirmedAt,
 			&d.Raw, &d.NeedsReview, &d.Description, &d.DevRootCause, &d.DevRefLinks,
 			&d.DevPtypeAnalysis, &d.DevImpactAnalysis, &d.DevPriorityAnalysis, &d.DevFixPlan,
-			&d.Finding.LibraryName, &d.ProjectType, &d.Finding.BranchName, &d.Finding.FrameworkVersion)
+			&d.Finding.LibraryName, &d.ProjectType, &d.Finding.BranchName, &d.Finding.FrameworkVersion,
+			&d.VendorID)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -555,6 +557,7 @@ type FindingFilter struct {
 	Severity    []string
 	Verdict     []string // 开发判定值（终版单一口径：只查 dev_verdict）
 	Owner       string   // 负责人（库上 dev_owner/test_owner 任一，模糊）
+	Vendor      string   // 归属方：''=全部 / '_ours'=平台方（vendor_id 为空）/ 其余=供应商 ID
 	Keyword     string
 	ConfirmedBy string // 确认人（开发/测试任一侧，模糊）
 	Confirmed   string // 确认口径：''=全部 / yes=确认问题（dev=是问题）/ candidate=候选（其余）
@@ -564,6 +567,7 @@ type FindingFilter struct {
 	Desc        bool   // 默认 true
 	Page        int
 	PageSize    int
+	Scope       LibScope // 可见库集合（权限 G4；口径=可见集 ∩ 请求参数）
 }
 
 // findingSorts 总表排序白名单（前后端共用列 key）。
@@ -597,6 +601,7 @@ func inClause(col string, vals []string, args *[]any) string {
 func findingCond(f FindingFilter) (string, []any) {
 	cond := `f.deleted_at IS NULL AND b.deleted_at IS NULL AND l.deleted_at IS NULL`
 	args := []any{}
+	cond += f.Scope.SQL("l.id", &args) // 可见集 ∩ 请求参数（权限 G4）
 	if f.LibraryID != "" {
 		cond += ` AND l.id=?`
 		args = append(args, f.LibraryID)
@@ -608,6 +613,12 @@ func findingCond(f FindingFilter) (string, []any) {
 	if f.LibType != "" {
 		cond += ` AND l.project_type=?`
 		args = append(args, f.LibType)
+	}
+	if f.Vendor == "_ours" { // 归属方=平台方（未分配供应商）
+		cond += ` AND l.vendor_id IS NULL`
+	} else if f.Vendor != "" {
+		cond += ` AND l.vendor_id=?`
+		args = append(args, f.Vendor)
 	}
 	if len(f.Tags) > 0 {
 		sub := ""
@@ -704,7 +715,7 @@ func (s *Store) ListAllFindings(ctx context.Context, f FindingFilter) (*PagedFin
 				&f2.NeedsReview,
 				&f2.DevVerdict, &f2.DevProblemType, &f2.DevSeverity, &f2.DevNote, &f2.DevConfirmedBy, &f2.DevConfirmedAt,
 				&f2.TestVerdict, &f2.TestNote, &f2.TestConfirmedBy, &f2.TestConfirmedAt, &f2.LibraryName, &f2.FrameworkVersion, &f2.BranchName,
-				&f2.DevOwner, &f2.TestOwner, &f2.UpdatedAt); err != nil {
+				&f2.DevOwner, &f2.TestOwner, &f2.UpdatedAt, &f2.VendorID); err != nil {
 				return nil, err
 			}
 			out = append(out, f2)
@@ -740,7 +751,7 @@ func (s *Store) ListAllFindings(ctx context.Context, f FindingFilter) (*PagedFin
 	       COALESCE(f.dev_note,''),COALESCE(f.dev_confirmed_by,''),COALESCE(f.dev_confirmed_at,0),
 	       COALESCE(f.test_verdict,'待确认'),COALESCE(f.test_note,''),COALESCE(f.test_confirmed_by,''),COALESCE(f.test_confirmed_at,0),
 	       COALESCE(l.name,''),COALESCE(b.framework_version,''),COALESCE(b.branch_name,''),
-	       COALESCE(l.dev_owner,''),COALESCE(l.test_owner,''),COALESCE(f.updated_at,0) `
+	       COALESCE(l.dev_owner,''),COALESCE(l.test_owner,''),COALESCE(f.updated_at,0),COALESCE(l.vendor_id,'') `
 	order := ` ORDER BY ` + sortCol + ` ` + dir + `, f.finding_key`
 
 	if len(f.Derived) == 0 {
