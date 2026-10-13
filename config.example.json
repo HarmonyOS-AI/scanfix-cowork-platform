@@ -42,9 +42,11 @@
     }
   ],
   "git": {
+    "_comment": "blob_filter：partial clone blob 过滤器，>1M 的 blob（HAP/LFS 实体、打包产物）不进 mirror，读取时按需回源；默认 blob:limit=1m，设 off 禁用。",
     "username": "",
     "token": "",
-    "repos_dir": "./data/repos"
+    "repos_dir": "./data/repos",
+    "blob_filter": "blob:limit=1m"
   },
   "sync": {
     "interval_minutes": 30,

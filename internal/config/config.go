@@ -28,9 +28,10 @@ type Token struct {
 
 // Git 拉取私仓所需的 GitCode 凭证与 mirror 存放位置。
 type Git struct {
-	Username string `json:"username"` // GitCode 用户名（https 拉取用）
-	Token    string `json:"token"`    // GitCode Access Token
-	ReposDir string `json:"repos_dir"`
+	Username   string `json:"username"`    // GitCode 用户名（https 拉取用）
+	Token      string `json:"token"`       // GitCode Access Token
+	ReposDir   string `json:"repos_dir"`
+	BlobFilter string `json:"blob_filter"` // partial clone blob 过滤器，默认 blob:limit=1m（HAP/LFS 实体等大 blob 不落地）；"off" 禁用
 }
 
 // Sync 定时同步参数。
@@ -234,6 +235,12 @@ func (c *Config) normalizeAndValidate() error {
 
 	if c.Git.ReposDir == "" {
 		c.Git.ReposDir = "./data/repos"
+	}
+	// blob_filter 默认 blob:limit=1m（>1M blob 不落地，懒拉取兜底）；显式 "off" 禁用
+	if c.Git.BlobFilter == "" {
+		c.Git.BlobFilter = "blob:limit=1m"
+	} else if strings.EqualFold(c.Git.BlobFilter, "off") {
+		c.Git.BlobFilter = ""
 	}
 	if c.Sync.IntervalMinutes == 0 {
 		c.Sync.IntervalMinutes = 30

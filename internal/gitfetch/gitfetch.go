@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"os"
 	"os/exec"
@@ -19,9 +20,10 @@ import (
 
 // Manager 管理 reposDir 下的所有库 mirror。
 type Manager struct {
-	ReposDir string
-	Username string // GitCode 用户名（https 拉取用）
-	Token    string // GitCode Access Token
+	ReposDir   string
+	Username   string // GitCode 用户名（https 拉取用）
+	Token      string // GitCode Access Token
+	BlobFilter string // partial clone blob 过滤器（如 blob:limit=1m）；空=全量克隆
 
 	mu   sync.Mutex
 	libs map[string]*sync.Mutex // per-lib 互斥（Ensure/Update/Purge 防并发 clone 互删）
@@ -43,8 +45,8 @@ func (m *Manager) libLock(name string) *sync.Mutex {
 }
 
 // NewManager 创建 Manager。
-func NewManager(reposDir, username, token string) *Manager {
-	return &Manager{ReposDir: reposDir, Username: username, Token: token}
+func NewManager(reposDir, username, token, blobFilter string) *Manager {
+	return &Manager{ReposDir: reposDir, Username: username, Token: token, BlobFilter: blobFilter}
 }
 
 // Mirror 一个库的本地 mirror 克隆。
@@ -114,26 +116,68 @@ func (m *Manager) run(ctx context.Context, dir string, args ...string) ([]byte, 
 }
 
 // Ensure 确保库的 mirror 存在：不存在则 clone --mirror，存在则复用。
+// 启用 blob 过滤器时，存量全量 mirror 会自动重克隆迁移（大 blob 不落地，懒拉取兜底）。
 func (m *Manager) Ensure(ctx context.Context, libName, repoURL string) (*Mirror, error) {
 	l := m.libLock(libName)
 	l.Lock()
 	defer l.Unlock()
 	dir := m.mirrorDir(libName)
 	if _, err := os.Stat(filepath.Join(dir, "HEAD")); err == nil {
-		return &Mirror{Dir: dir}, nil
+		if m.BlobFilter == "" || m.hasBlobFilter(ctx, dir) {
+			return &Mirror{Dir: dir}, nil
+		}
+		slog.Info("mirror 未启用 blob 过滤器，重克隆迁移", "lib", libName, "filter", m.BlobFilter)
 	}
 	if err := os.MkdirAll(m.ReposDir, 0o755); err != nil {
 		return nil, err
 	}
-	// clone 目标目录存在但残缺时先清掉再重建
-	_ = os.RemoveAll(dir)
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
-	defer cancel()
-	if _, err := m.run(ctx, "", "clone", "--mirror", m.credURL(repoURL), dir); err != nil {
-		_ = os.RemoveAll(dir)
+	if err := m.cloneMirror(ctx, libName, repoURL, dir); err != nil {
 		return nil, err
 	}
 	return &Mirror{Dir: dir}, nil
+}
+
+// hasBlobFilter 检查 mirror 是否已是 partial clone（服务器接受了过滤器）。
+func (m *Manager) hasBlobFilter(ctx context.Context, dir string) bool {
+	out, err := m.run(ctx, "", "-C", dir, "config", "remote.origin.partialclonefilter")
+	return err == nil && strings.TrimSpace(string(out)) != ""
+}
+
+// cloneMirror clone 到临时目录后原子换名替换目标目录（失败保留旧 mirror）。
+func (m *Manager) cloneMirror(ctx context.Context, libName, repoURL, dir string) error {
+	tmp := dir + ".tmp-clone"
+	_ = os.RemoveAll(tmp)
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	args := []string{"clone", "--mirror"}
+	if m.BlobFilter != "" {
+		args = append(args, "--filter="+m.BlobFilter)
+	}
+	args = append(args, m.credURL(repoURL), tmp)
+	if _, err := m.run(ctx, "", args...); err != nil {
+		_ = os.RemoveAll(tmp)
+		return err
+	}
+	// 服务器不支持 filter 时 git 仅警告并静默全量克隆，显式校验防无声退化
+	if m.BlobFilter != "" && !m.hasBlobFilter(ctx, tmp) {
+		slog.Warn("服务器未接受 blob 过滤器，mirror 为全量克隆", "lib", libName, "filter", m.BlobFilter)
+	}
+	// 换名替换：旧目录先挪开，新目录落位，最后清旧目录（目标目录几乎无缺失窗口）
+	old := dir + ".old-swap"
+	_ = os.RemoveAll(old)
+	if _, err := os.Stat(dir); err == nil {
+		if err := os.Rename(dir, old); err != nil {
+			_ = os.RemoveAll(tmp)
+			return fmt.Errorf("替换 mirror 失败: %w", err)
+		}
+	}
+	if err := os.Rename(tmp, dir); err != nil {
+		_ = os.Rename(old, dir) // 尽力还原
+		_ = os.RemoveAll(tmp)
+		return fmt.Errorf("替换 mirror 失败: %w", err)
+	}
+	_ = os.RemoveAll(old)
+	return nil
 }
 
 // OpenExisting 打开已存在的 mirror（未克隆过的库返回 nil, nil——自动发现等只读场景用，不触发 clone）。

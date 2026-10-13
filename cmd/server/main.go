@@ -89,7 +89,7 @@ func main() {
 	bk.Start(ctx)
 
 	// 同步器：定时拉私仓 mirror、识别修复 commit；产物解析走 parser.ParseBatch。
-	gm := gitfetch.NewManager(cfg.Git.ReposDir, cfg.Git.Username, cfg.Git.Token)
+	gm := gitfetch.NewManager(cfg.Git.ReposDir, cfg.Git.Username, cfg.Git.Token, cfg.Git.BlobFilter)
 	sy := gitfetch.NewSyncer(st, gm,
 		time.Duration(cfg.Sync.IntervalMinutes)*time.Minute, cfg.Sync.Concurrency,
 		cfg.Sync.ExcludePrefixes, cfg.Sync.ExcludeAuthors, cfg.Sync.CommitAuthorWhitelist, cfg.SyncAllBranches(), cfg.SyncCommitScan())
