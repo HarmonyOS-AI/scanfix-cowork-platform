@@ -33,6 +33,9 @@ type MatrixRow struct {
 	Library        string `json:"library"`
 	BatchLabel     string `json:"batch_label"`
 	Found          int    `json:"found"`
+	DemoTotal      int    `json:"demo_total"` // 白盒 Demo 用例数
+	BbTotal        int    `json:"bb_total"`   // 黑盒用例数
+	GbTotal        int    `json:"gb_total"`   // 灰盒用例数
 	Valid          int    `json:"valid"`
 	FixDone        int    `json:"fix_done"`
 	Verified       int    `json:"verified"`
@@ -231,6 +234,9 @@ func (s *Store) StatsFunnel(ctx context.Context, sc LibScope) (*FunnelStats, err
 	mCond := sc.SQL("b.library_id", &mArgs)
 	mrows, err := s.DB.QueryContext(ctx, `
 		SELECT b.id, COALESCE(lib.name,''), b.branch_name,
+		       (SELECT COUNT(*) FROM whitebox_demos d WHERE d.batch_id=b.id AND d.deleted_at IS NULL),
+		       (SELECT COUNT(*) FROM blackbox_cases c WHERE c.batch_id=b.id AND c.deleted_at IS NULL),
+		       (SELECT COUNT(*) FROM graybox_cases g WHERE g.batch_id=b.id AND g.deleted_at IS NULL),
 		       (SELECT COUNT(*) FROM whitebox_demos d WHERE d.batch_id=b.id AND d.deleted_at IS NULL) +
 		       (SELECT COUNT(*) FROM blackbox_cases c WHERE c.batch_id=b.id AND c.deleted_at IS NULL) +
 		       (SELECT COUNT(*) FROM graybox_cases g WHERE g.batch_id=b.id AND g.deleted_at IS NULL),
@@ -251,7 +257,7 @@ func (s *Store) StatsFunnel(ctx context.Context, sc LibScope) (*FunnelStats, err
 	for mrows.Next() {
 		var r MatrixRow
 		var batchID string
-		if err := mrows.Scan(&batchID, &r.Library, &r.BatchLabel, &r.CaseTotal, &r.CaseDevPass, &r.CaseTestPass); err != nil {
+		if err := mrows.Scan(&batchID, &r.Library, &r.BatchLabel, &r.DemoTotal, &r.BbTotal, &r.GbTotal, &r.CaseTotal, &r.CaseDevPass, &r.CaseTestPass); err != nil {
 			return nil, err
 		}
 		if m := mat[batchID]; m != nil {
