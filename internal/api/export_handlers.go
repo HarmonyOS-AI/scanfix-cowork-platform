@@ -46,24 +46,35 @@ var blackboxHeaders = []string{
 	"是否已提交PR", "PR链接", "PR是否已合入",
 }
 
-// 批次全量导出（单工作簿 5 sheet，todo/20260924.md M10）的表头：
-// 白盒问题/黑盒在原契约列后追加平台列，契约列本身不动（「修复建议」=VOD-SCAN 产物，追加的「修复方案(开发)」=平台确认）。
-var batchWhiteboxHeaders = append(append([]string{}, whiteboxHeaders...),
+// devConfirmHeaders 开发确认 8 字段列（白盒问题/三类用例共用，列序对齐确认面板）。
+var devConfirmHeaders = []string{
 	"开发判定问题类型", "问题等级", "根因分析", "相关资料", "类型分析", "影响分析",
-	"修复优先级分析", "修复方案(开发)", "说明")
+	"修复优先级分析", "修复方案(开发)",
+}
 
-var batchDemoHeaders = []string{
+// 批次全量导出（单工作簿 5 sheet，todo/20260924.md M10）与独立导出的表头：
+// 白盒问题/黑盒在原契约列后追加平台列，契约列本身不动（「修复建议」=VOD-SCAN 产物，追加的「修复方案(开发)」=平台确认）。
+var whiteboxFullHeaders = append(append(append([]string{}, whiteboxHeaders...),
+	devConfirmHeaders...), "说明", "操作人时间")
+
+var batchDemoHeaders = append([]string{
 	"用例编号", "标题", "关联问题", "编译状态", "HAP 路径",
 	"测试执行结果", "测试备注", "开发确认结果", "确认类型", "开发备注", "操作人时间",
-}
+}, devConfirmHeaders...)
 
-var batchBlackboxHeaders = append(append([]string{}, blackboxHeaders...),
-	"等级", "测试步骤", "预期结果")
+var blackboxFullHeaders = append(append(append([]string{}, blackboxHeaders...),
+	"等级", "测试步骤", "预期结果",
+	"测试执行结果", "测试备注", "开发确认结果", "确认类型", "开发备注", "操作人时间"),
+	devConfirmHeaders...)
 
-var batchGrayboxHeaders = []string{
+var batchGrayboxHeaders = append([]string{
 	"用例编号", "归属类", "标题",
-	"测试执行结果", "测试备注", "开发确认结果", "确认类型", "开发备注", "关联问题",
-}
+	"测试执行结果", "测试备注", "开发确认结果", "确认类型", "开发备注", "关联问题", "操作人时间",
+}, devConfirmHeaders...)
+
+// demo/灰盒独立导出表头 = 库名/扫描批次上下文 + 批次导出对应 sheet 列集（独立导出可跨库跨批次）。
+var demoFullHeaders = append([]string{"库名", "扫描批次"}, batchDemoHeaders...)
+var grayboxFullHeaders = append([]string{"库名", "扫描批次"}, batchGrayboxHeaders...)
 
 var batchConfirmedHeaders = []string{
 	"编号", "标题", "问题类型", "等级", "根因", "修复方案",
@@ -113,9 +124,9 @@ func (s *Server) exportBatch(w http.ResponseWriter, r *http.Request) {
 		en += "-" + bt.BranchName
 	}
 	s.writeXLSXMulti(w, cn, en, []xlsxSheet{
-		{name: "白盒问题", headers: batchWhiteboxHeaders, rows: data.Whitebox},
+		{name: "白盒问题", headers: whiteboxFullHeaders, rows: data.Whitebox},
 		{name: "白盒Demo", headers: batchDemoHeaders, rows: data.Demos},
-		{name: "黑盒用例", headers: batchBlackboxHeaders, rows: data.Blackbox},
+		{name: "黑盒用例", headers: blackboxFullHeaders, rows: data.Blackbox},
 		{name: "灰盒用例", headers: batchGrayboxHeaders, rows: data.Graybox},
 		{name: "确认问题", headers: batchConfirmedHeaders, rows: data.Confirmed},
 	})}
@@ -179,7 +190,7 @@ func (s *Server) exportWhitebox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cn, en := s.exportNameScope(r.Context(), f.LibraryID, f.Vendor)
-	s.writeXLSX(w, "问题总表"+cn, "whitebox"+en, whiteboxHeaders, rows)
+	s.writeXLSX(w, "问题总表"+cn, "whitebox"+en, whiteboxFullHeaders, rows)
 }
 
 // exportBlackbox GET /api/export/blackbox.xlsx
@@ -197,7 +208,35 @@ func (s *Server) exportBlackbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cn, en := s.exportNameScope(r.Context(), f.LibraryID, f.Vendor)
-	s.writeXLSX(w, "黑盒用例"+cn, "blackbox"+en, blackboxHeaders, rows)
+	s.writeXLSX(w, "黑盒用例"+cn, "blackbox"+en, blackboxFullHeaders, rows)
+}
+
+// exportDemo GET /api/export/demo.xlsx（列集 = 库名/扫描批次 + 批次导出「白盒Demo」sheet）
+func (s *Server) exportDemo(w http.ResponseWriter, r *http.Request) {
+	s.exportCases(w, r, store.CaseDemo, "白盒Demo", "demo", demoFullHeaders)
+}
+
+// exportGraybox GET /api/export/graybox.xlsx（列集 = 库名/扫描批次 + 批次导出「灰盒用例」sheet）
+func (s *Server) exportGraybox(w http.ResponseWriter, r *http.Request) {
+	s.exportCases(w, r, store.CaseGraybox, "灰盒用例", "graybox", grayboxFullHeaders)
+}
+
+// exportCases demo/灰盒独立导出共用流程（可见集 ∩ 请求参数，同白盒/黑盒口径）。
+func (s *Server) exportCases(w http.ResponseWriter, r *http.Request, typ store.CaseType, cnName, enName string, headers []string) {
+	sc, err := s.visibleScope(r.Context(), auth.FromContext(r.Context()))
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	f := exportFilter(r)
+	f.Scope = sc
+	rows, err := s.st.ExportCaseRows(r.Context(), typ, f)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	cn, en := s.exportNameScope(r.Context(), f.LibraryID, f.Vendor)
+	s.writeXLSX(w, cnName+cn, enName+en, headers, rows)
 }
 
 func exportFilter(r *http.Request) store.ExportFilter {

@@ -156,6 +156,8 @@ func (s *Server) Handler() http.Handler {
 	// Excel 导出（二期；登录即可下载）
 	mux.HandleFunc("GET /api/export/whitebox.xlsx", s.auth(s.exportWhitebox, false))
 	mux.HandleFunc("GET /api/export/blackbox.xlsx", s.auth(s.exportBlackbox, false))
+	mux.HandleFunc("GET /api/export/demo.xlsx", s.auth(s.exportDemo, false))
+	mux.HandleFunc("GET /api/export/graybox.xlsx", s.auth(s.exportGraybox, false))
 	mux.HandleFunc("GET /api/export/batch.xlsx", s.auth(s.exportBatch, false))
 	mux.HandleFunc("GET /api/export/libraries.xlsx", s.auth(s.exportLibraries, false))
 

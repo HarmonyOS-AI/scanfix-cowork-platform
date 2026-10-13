@@ -3367,7 +3367,9 @@ async function pageStats() {
         <div class="spacer"></div>
         ${stVendorItem}
         <a class="btn btn-sm" href="/api/export/whitebox.xlsx?vendor=${encodeURIComponent(PG.statsVendor)}">导出白盒${PG.statsVendor ? '' : '全量'}</a>
-        <a class="btn btn-sm" href="/api/export/blackbox.xlsx?vendor=${encodeURIComponent(PG.statsVendor)}" style="margin-left:8px">导出黑盒${PG.statsVendor ? '' : '全量'}</a></div>
+        <a class="btn btn-sm" href="/api/export/demo.xlsx?vendor=${encodeURIComponent(PG.statsVendor)}" style="margin-left:8px">导出Demo${PG.statsVendor ? '' : '全量'}</a>
+        <a class="btn btn-sm" href="/api/export/blackbox.xlsx?vendor=${encodeURIComponent(PG.statsVendor)}" style="margin-left:8px">导出黑盒${PG.statsVendor ? '' : '全量'}</a>
+        <a class="btn btn-sm" href="/api/export/graybox.xlsx?vendor=${encodeURIComponent(PG.statsVendor)}" style="margin-left:8px">导出灰盒${PG.statsVendor ? '' : '全量'}</a></div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;align-items:start">
         <div class="card"><div class="card-h"><b>白盒问题漏斗</b><span class="mono">${scopeText}</span></div><div class="card-b">
           ${funRow('扫描发现', w.total, w.total)}

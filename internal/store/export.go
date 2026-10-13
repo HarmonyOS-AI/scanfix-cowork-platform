@@ -96,16 +96,11 @@ func prColumns(url, status string, ok bool) (submitted, link, merged string) {
 	return "是", url, merged
 }
 
-// ExportWhiteboxRows 白盒问题导出行（20 列，表头见 api 层 WHITEBOX_HEADERS）。
+// ExportWhiteboxRows 白盒问题导出行（30 列 = 20 列契约 + 8 开发确认字段 + 说明 + 操作人时间，
+// 表头见 api 层 whiteboxFullHeaders；独立导出与批次全量导出「白盒问题」sheet 共用同一列集）。
 // 筛选与问题总表同口径（findingCond，含多值枚举/负责人/时间段；排序固定按库+批次+编号）。
 // TODO(二期后): 是否已提交issue/issue链接/issue是否已关闭 三列平台无对应数据，固定 否/空/否。
 func (s *Store) ExportWhiteboxRows(ctx context.Context, filter FindingFilter) ([][]string, error) {
-	return s.exportWhiteboxRows(ctx, filter, false)
-}
-
-// exportWhiteboxRows 白盒导出行查询：withDev=true 时追加 9 个平台确认列
-//（批次全量导出「扫描候选」sheet 用，列序见 api 层 batchWhiteboxHeaders）。
-func (s *Store) exportWhiteboxRows(ctx context.Context, filter FindingFilter, withDev bool) ([][]string, error) {
 	cond, args := findingCond(filter)
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT f.id, f.finding_key, l.name, l.private_repo_url,
@@ -118,7 +113,9 @@ func (s *Store) exportWhiteboxRows(ctx context.Context, filter FindingFilter, wi
 		       COALESCE(f.dev_problem_type,''), COALESCE(f.dev_severity,''),
 		       COALESCE(f.dev_root_cause,''), COALESCE(f.dev_ref_links,''),
 		       COALESCE(f.dev_ptype_analysis,''), COALESCE(f.dev_impact_analysis,''),
-		       COALESCE(f.dev_priority_analysis,''), COALESCE(f.dev_fix_plan,''), COALESCE(f.dev_note,'')
+		       COALESCE(f.dev_priority_analysis,''), COALESCE(f.dev_fix_plan,''), COALESCE(f.dev_note,''),
+		       COALESCE(f.dev_confirmed_by,''), COALESCE(f.dev_confirmed_at,0),
+		       COALESCE(f.test_confirmed_by,''), COALESCE(f.test_confirmed_at,0)
 		FROM whitebox_findings f
 		JOIN scan_batches b ON b.id=f.batch_id
 		JOIN libraries l ON l.id=b.library_id
@@ -134,10 +131,13 @@ func (s *Store) exportWhiteboxRows(ctx context.Context, filter FindingFilter, wi
 		var line int
 		var devVerdict, testVerdict, devOwner, testOwner, fix string
 		var devPtype, devSev, devRC, devRL, devPA, devIA, devPRA, devFP, devNote string
+		var devBy, testBy string
+		var devAt, testAt int64
 		if err := rows.Scan(&id, &key, &libName, &libURL, &ptype, &checklist,
 			&title, &desc, &file, &line, &symbol,
 			&devVerdict, &testVerdict, &devOwner, &testOwner, &fix,
-			&devPtype, &devSev, &devRC, &devRL, &devPA, &devIA, &devPRA, &devFP, &devNote); err != nil {
+			&devPtype, &devSev, &devRC, &devRL, &devPA, &devIA, &devPRA, &devFP, &devNote,
+			&devBy, &devAt, &testBy, &testAt); err != nil {
 			return nil, err
 		}
 		if desc != "" {
@@ -148,32 +148,27 @@ func (s *Store) exportWhiteboxRows(ctx context.Context, filter FindingFilter, wi
 			return nil, err
 		}
 		prSub, prLink, prMerged := prColumns(prURL, prStatus, prOK)
-		row := []string{
+		op := strings.TrimSpace(strings.Join([]string{
+			fmtOpTime("开发", devBy, devAt), fmtOpTime("测试", testBy, testAt)}, "\n"))
+		out = append(out, []string{
 			"VOD-SCAN", key, libName, libURL,
 			mapProblemType(ptype), checklist, title,
 			fileLine(file, line), symbol,
 			devVerdict, testVerdict, devOwner, testOwner, fix,
 			"否", "", "否", // issue 三列：平台无对应数据
 			prSub, prLink, prMerged,
-		}
-		if withDev {
-			row = append(row, devPtype, devSev, devRC, devRL, devPA, devIA, devPRA, devFP, devNote)
-		}
-		out = append(out, row)
+			devPtype, devSev, devRC, devRL, devPA, devIA, devPRA, devFP, devNote, op,
+		})
 	}
 	return out, rows.Err()
 }
 
-// ExportBlackboxRows 黑盒用例导出行（21 列，表头见 api 层 BLACKBOX_HEADERS）。
+// ExportBlackboxRows 黑盒用例导出行（38 列 = 21 列契约 + 等级/测试步骤/预期结果
+// + 测试执行结果/测试备注/开发确认结果/确认类型/开发备注/操作人时间 + 8 开发确认字段，
+// 表头见 api 层 blackboxFullHeaders；独立导出与批次全量导出「黑盒用例」sheet 共用同一列集）。
 // 关联问题 = case_issue_links 指向的白盒问题（一用例多 link 时与原 COALESCE 口径一致取 related 优先、其次最早 source）。
 // TODO(二期后): issue 三列同白盒，固定 否/空/否。
 func (s *Store) ExportBlackboxRows(ctx context.Context, filter ExportFilter) ([][]string, error) {
-	return s.exportBlackboxRows(ctx, filter, false)
-}
-
-// exportBlackboxRows 黑盒导出行查询：withInfo=true 时追加 3 个用例信息列
-//（等级/测试步骤/预期结果；批次全量导出「黑盒用例」sheet 用）。
-func (s *Store) exportBlackboxRows(ctx context.Context, filter ExportFilter, withInfo bool) ([][]string, error) {
 	scope, args := filter.scopeSQL()
 	// scope 子句里批次列别名用 f，这里主表是 c，替换一下（保持 scopeSQL 单一实现）
 	if filter.BatchID != "" {
@@ -187,7 +182,11 @@ func (s *Store) exportBlackboxRows(ctx context.Context, filter ExportFilter, wit
 		       COALESCE(lf.problem_type,''), COALESCE(lf.title,''),
 		       COALESCE(lf.file,''), COALESCE(lf.line,0), COALESCE(lf.symbol,''),
 		       COALESCE(json_extract(lf.raw,'$.fix_plan.primary_fix.change'),''),
-		       COALESCE(c.level,''), COALESCE(c.test_steps,''), COALESCE(c.expected_result,'')
+		       COALESCE(c.level,''), COALESCE(c.test_steps,''), COALESCE(c.expected_result,''),
+		       COALESCE(c.test_note,''), COALESCE(c.dev_note,''), COALESCE(c.dev_confirm_type,''),
+		       COALESCE(c.test_by,''), COALESCE(c.test_at,0), COALESCE(c.dev_by,''), COALESCE(c.dev_at,0),
+		       COALESCE(c.dev_ptype,''), COALESCE(c.dev_severity,''), COALESCE(c.dev_root_cause,''), COALESCE(c.dev_ref_links,''),
+		       COALESCE(c.dev_ptype_analysis,''), COALESCE(c.dev_impact_analysis,''), COALESCE(c.dev_priority_analysis,''), COALESCE(c.dev_fix_plan,'')
 		FROM blackbox_cases c
 		JOIN scan_batches b ON b.id=c.batch_id AND b.deleted_at IS NULL
 		JOIN libraries l ON l.id=b.library_id AND l.deleted_at IS NULL
@@ -210,10 +209,15 @@ func (s *Store) exportBlackboxRows(ctx context.Context, filter ExportFilter, wit
 		var role, ptype, linkedTitle, file, symbol, fix string
 		var line int
 		var level, steps, expected string
+		var testNote, devNote, confirmType, testBy, devBy string
+		var testAt, devAt int64
+		var devPtype, devSev, devRC, devRL, devPA, devIA, devPRA, devFP string
 		if err := rows.Scan(&key, &libName, &libURL, &testOwner, &devOwner,
 			&testResult, &devResult, &title, &linkedID, &role,
 			&ptype, &linkedTitle, &file, &line, &symbol, &fix,
-			&level, &steps, &expected); err != nil {
+			&level, &steps, &expected,
+			&testNote, &devNote, &confirmType, &testBy, &testAt, &devBy, &devAt,
+			&devPtype, &devSev, &devRC, &devRL, &devPA, &devIA, &devPRA, &devFP); err != nil {
 			return nil, err
 		}
 		// 问题类型：测试不通过且有关联/转出问题时取关联问题类型
@@ -244,18 +248,19 @@ func (s *Store) exportBlackboxRows(ctx context.Context, filter ExportFilter, wit
 			}
 			prSub, prLink, prMerged = prColumns(prURL, prStatus, prOK)
 		}
-		row := []string{
+		op := strings.TrimSpace(strings.Join([]string{
+			fmtOpTime("测试", testBy, testAt), fmtOpTime("开发", devBy, devAt)}, "\n"))
+		out = append(out, []string{
 			"VOD-SCAN", key, libName, libURL, testOwner,
 			problemType, key, linkedTitle, hit,
 			fileLine(file, line), symbol, title,
 			aiVerdict, devOwner, fix,
 			"否", "", "否", // issue 三列：平台无对应数据
 			prSub, prLink, prMerged,
-		}
-		if withInfo {
-			row = append(row, level, formatTestSteps(steps), expected)
-		}
-		out = append(out, row)
+			level, formatTestSteps(steps), expected,
+			testResult, testNote, devResult, confirmType, devNote, op,
+			devPtype, devSev, devRC, devRL, devPA, devIA, devPRA, devFP,
+		})
 	}
 	return out, rows.Err()
 }
@@ -294,12 +299,38 @@ func fmtOpTime(label, by string, at int64) string {
 	return label + " " + by
 }
 
+// demoExportRow 白盒 Demo 导出行（19 列；批次全量 sheet 与独立导出共用）。
+func demoExportRow(c Case) []string {
+	op := strings.TrimSpace(strings.Join([]string{
+		fmtOpTime("开发", c.DevBy, c.DevAt), fmtOpTime("测试", c.TestBy, c.TestAt)}, "\n"))
+	return []string{
+		c.CaseKey, c.Title, linkedIssueText(c), c.CompileStatus, c.HapPath,
+		c.TestResult, c.TestNote, c.DevResult, c.DevConfirmType, c.DevNote, op,
+		c.DevPtype, c.DevSeverity, c.DevRootCause, c.DevRefLinks,
+		c.DevPtypeAnalysis, c.DevImpactAnalysis, c.DevPriorityAnalysis, c.DevFixPlan,
+	}
+}
+
+// grayboxExportRow 灰盒用例导出行（18 列；批次全量 sheet 与独立导出共用）。
+func grayboxExportRow(c Case) []string {
+	op := strings.TrimSpace(strings.Join([]string{
+		fmtOpTime("开发", c.DevBy, c.DevAt), fmtOpTime("测试", c.TestBy, c.TestAt)}, "\n"))
+	return []string{
+		c.CaseKey, c.ClassCode, c.Title,
+		c.TestResult, c.TestNote, c.DevResult, c.DevConfirmType, c.DevNote,
+		linkedIssueText(c), op,
+		c.DevPtype, c.DevSeverity, c.DevRootCause, c.DevRefLinks,
+		c.DevPtypeAnalysis, c.DevImpactAnalysis, c.DevPriorityAnalysis, c.DevFixPlan,
+	}
+}
+
 // ExportBatchData 批次全量导出的 5 个 sheet 行数据（表头在 api 层；todo/20260924.md M10）。
+// 白盒问题/黑盒用例与各自独立导出共用同一全量列集（契约列 + 平台确认列）。
 type ExportBatchData struct {
-	Whitebox  [][]string // 扫描候选（20 列契约 + 9 个平台确认列）
-	Demos     [][]string // 白盒 Demo
-	Blackbox  [][]string // 黑盒用例（21 列契约 + 3 个用例信息列）
-	Graybox   [][]string // 灰盒用例
+	Whitebox  [][]string // 白盒问题（20 列契约 + 8 开发确认字段 + 说明 + 操作人时间）
+	Demos     [][]string // 白盒 Demo（11 基础列 + 8 开发确认字段）
+	Blackbox  [][]string // 黑盒用例（21 列契约 + 用例信息 3 列 + 执行/确认 6 列 + 8 开发确认字段）
+	Graybox   [][]string // 灰盒用例（9 基础列 + 操作人时间 + 8 开发确认字段）
 	Confirmed [][]string // 确认问题（dev_verdict='是问题'）
 }
 
@@ -307,8 +338,8 @@ type ExportBatchData struct {
 func (s *Store) ExportBatch(ctx context.Context, batchID string) (*ExportBatchData, error) {
 	d := &ExportBatchData{}
 	var err error
-	// 1) 扫描候选：白盒 20 列契约 + 平台确认列
-	if d.Whitebox, err = s.exportWhiteboxRows(ctx, FindingFilter{BatchID: batchID}, true); err != nil {
+	// 1) 白盒问题：20 列契约 + 平台确认列（与独立导出同列集）
+	if d.Whitebox, err = s.ExportWhiteboxRows(ctx, FindingFilter{BatchID: batchID}); err != nil {
 		return nil, err
 	}
 	// 2) 白盒 Demo：关联问题 = 产物 finding_id 的 key（标注「产物」）+ links（转出/关联）
@@ -317,16 +348,10 @@ func (s *Store) ExportBatch(ctx context.Context, batchID string) (*ExportBatchDa
 		return nil, err
 	}
 	for _, c := range demos {
-		linked := linkedIssueText(c)
-		op := strings.TrimSpace(strings.Join([]string{
-			fmtOpTime("开发", c.DevBy, c.DevAt), fmtOpTime("测试", c.TestBy, c.TestAt)}, "\n"))
-		d.Demos = append(d.Demos, []string{
-			c.CaseKey, c.Title, linked, c.CompileStatus, c.HapPath,
-			c.TestResult, c.TestNote, c.DevResult, c.DevConfirmType, c.DevNote, op,
-		})
+		d.Demos = append(d.Demos, demoExportRow(c))
 	}
-	// 3) 黑盒用例：21 列契约 + 等级/测试步骤/预期结果
-	if d.Blackbox, err = s.exportBlackboxRows(ctx, ExportFilter{BatchID: batchID}, true); err != nil {
+	// 3) 黑盒用例：21 列契约 + 用例信息/平台确认列（与独立导出同列集）
+	if d.Blackbox, err = s.ExportBlackboxRows(ctx, ExportFilter{BatchID: batchID}); err != nil {
 		return nil, err
 	}
 	// 4) 灰盒用例
@@ -335,17 +360,82 @@ func (s *Store) ExportBatch(ctx context.Context, batchID string) (*ExportBatchDa
 		return nil, err
 	}
 	for _, c := range grays {
-		d.Graybox = append(d.Graybox, []string{
-			c.CaseKey, c.ClassCode, c.Title,
-			c.TestResult, c.TestNote, c.DevResult, c.DevConfirmType, c.DevNote,
-			linkedIssueText(c),
-		})
+		d.Graybox = append(d.Graybox, grayboxExportRow(c))
 	}
 	// 5) 确认问题：终版口径 dev_verdict='是问题'
 	if d.Confirmed, err = s.exportConfirmedRows(ctx, batchID); err != nil {
 		return nil, err
 	}
 	return d, nil
+}
+
+// caseScopeCond 用例独立导出的批次子查询条件（归属方/库/批次/可见集过滤；别名 b=scan_batches, l=libraries）。
+func (f ExportFilter) caseScopeCond() (string, []any) {
+	args := []any{}
+	cond := f.Scope.SQL("l.id", &args)
+	if f.Vendor == "_ours" {
+		cond += ` AND l.vendor_id IS NULL`
+	} else if f.Vendor != "" {
+		cond += ` AND l.vendor_id=?`
+		args = append(args, f.Vendor)
+	}
+	if f.BatchID != "" {
+		cond += ` AND b.id=?`
+		args = append(args, f.BatchID)
+	}
+	if f.LibraryID != "" {
+		cond += ` AND l.id=?`
+		args = append(args, f.LibraryID)
+	}
+	return cond, args
+}
+
+// ExportCaseRows 白盒 Demo / 灰盒用例独立导出行：行内容与批次全量导出对应 sheet 一致，
+// 前补「库名 / 扫描批次」两列上下文（独立导出可跨库跨批次）。
+func (s *Store) ExportCaseRows(ctx context.Context, typ CaseType, filter ExportFilter) ([][]string, error) {
+	if typ != CaseDemo && typ != CaseGraybox {
+		return nil, fmt.Errorf("ExportCaseRows 仅支持 demo/graybox，收到 %q", typ)
+	}
+	scope, args := filter.caseScopeCond()
+	// 批次上下文：batchID → [库名, 分支]
+	ctxRows, err := s.DB.QueryContext(ctx, `
+		SELECT b.id, l.name, b.branch_name FROM scan_batches b
+		JOIN libraries l ON l.id=b.library_id
+		WHERE b.deleted_at IS NULL AND l.deleted_at IS NULL`+scope, args...)
+	if err != nil {
+		return nil, err
+	}
+	batchCtx := map[string][2]string{}
+	for ctxRows.Next() {
+		var id, name, branch string
+		if err := ctxRows.Scan(&id, &name, &branch); err != nil {
+			ctxRows.Close()
+			return nil, err
+		}
+		batchCtx[id] = [2]string{name, branch}
+	}
+	ctxRows.Close()
+	if err := ctxRows.Err(); err != nil {
+		return nil, err
+	}
+	cases, err := s.queryCases(ctx, string(typ),
+		`t.batch_id IN (SELECT b.id FROM scan_batches b JOIN libraries l ON l.id=b.library_id
+			WHERE b.deleted_at IS NULL AND l.deleted_at IS NULL`+scope+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	out := [][]string{}
+	for _, c := range cases {
+		bc := batchCtx[c.BatchID]
+		var row []string
+		if typ == CaseDemo {
+			row = demoExportRow(c)
+		} else {
+			row = grayboxExportRow(c)
+		}
+		out = append(out, append([]string{bc[0], bc[1]}, row...))
+	}
+	return out, nil
 }
 
 // linkedIssueText 用例的关联问题列文本：产物直关联 finding_key 在前（标注「产物」），
