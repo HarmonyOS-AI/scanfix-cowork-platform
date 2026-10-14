@@ -197,6 +197,43 @@ func (s *Store) RoundOwnerRef(ctx context.Context, id string) (ownerType, ownerI
 	return ownerType, ownerID, err
 }
 
+// roundsTextBatch 各对象的修复轮次摘要（ownerID → 多行文本，每行「第N轮｜状态｜修复结果（复核意见：…）」；
+// 导出单列展示多轮修复过程。空 ids 返回空 map（调用方始终显式传 id 集，防全表扫）。
+func (s *Store) roundsTextBatch(ctx context.Context, ownerType string, ownerIDs []string) (map[string]string, error) {
+	out := map[string]string{}
+	if len(ownerIDs) == 0 {
+		return out, nil
+	}
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT owner_id, round_no, status, COALESCE(fix_result,''), COALESCE(review_note,'')
+		FROM fix_rounds
+		WHERE owner_type=? AND deleted_at IS NULL AND owner_id IN (SELECT value FROM json_each(?))
+		ORDER BY owner_id, round_no`, ownerType, toJSON(ownerIDs))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var oid, st, res, note string
+		var no int
+		if err := rows.Scan(&oid, &no, &st, &res, &note); err != nil {
+			return nil, err
+		}
+		line := fmt.Sprintf("第%d轮｜%s", no, st)
+		if res != "" {
+			line += "｜" + res
+		}
+		if note != "" {
+			line += "（复核意见：" + note + "）"
+		}
+		if out[oid] != "" {
+			out[oid] += "\n"
+		}
+		out[oid] += line
+	}
+	return out, rows.Err()
+}
+
 // LatestRoundStatus 某对象最新一轮的状态（无轮次返回 ""）。综合状态派生用。
 func (s *Store) LatestRoundStatus(ctx context.Context, ownerType, ownerID string) (string, error) {
 	var st string

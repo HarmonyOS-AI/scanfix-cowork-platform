@@ -1,5 +1,6 @@
-// Excel 导出（二期）：GET /api/export/whitebox.xlsx /blackbox.xlsx，
-// 支持 ?batch_id= / ?library_id= 限定范围，登录即可下载。列契约对齐 VOD-SCAN export.py。
+// Excel 导出：GET /api/export/{whitebox,blackbox,demo,graybox,libraries,batch}.xlsx，
+// 支持 ?batch_id= / ?library_id= / ?vendor= 限定范围，登录即可下载。
+// 列序统一（2026-10-14 用户定）：已知信息 → 测试填写 → 开发填写 → 修复轮次 → PR/综合状态。
 package api
 
 import (
@@ -28,58 +29,67 @@ func safeFilePart(s string) string {
 	}, s)
 }
 
-// 列契约：VOD-SCAN src/vodscan_web/whitebox/export.py
-// （WHITEBOX 实测 20 列——其文件头注释自称 21 有误；BLACKBOX 21 列）。
-var whiteboxHeaders = []string{
-	"来源", "编号", "库名", "库地址", "问题类型（崩溃/功能异常）", "Checklist 分类",
-	"问题描述", "文件/行号", "函数", "AI判定是否是问题", "测试判定是否是问题",
-	"开发责任人", "测试责任人", "修复建议",
-	"是否已提交issue", "issue链接", "issue是否已关闭",
-	"是否已提交PR", "PR链接", "PR是否已合入",
-}
-
-var blackboxHeaders = []string{
-	"来源", "编号", "库名", "库地址", "测试责任人", "问题类型（崩溃/功能类型）",
-	"用例编号", "问题描述", "测试判定是否命中历史问题", "文件/行号", "函数",
-	"用例描述", "AI判定是否是问题", "开发责任人", "修复建议",
-	"是否已提交issue", "issue链接", "issue是否已关闭",
-	"是否已提交PR", "PR链接", "PR是否已合入",
-}
-
-// devConfirmHeaders 开发确认 8 字段列（白盒问题/三类用例共用，列序对齐确认面板）。
-var devConfirmHeaders = []string{
+// 导出表头统一列序（2026-10-14 用户定）：已知信息（产物/上下文）→ 测试填写 → 开发填写 → 修复轮次 → PR/综合状态。
+// 批次全量导出（单工作簿 5 sheet）与独立导出共用同一套表头（demo/灰盒独立导出前补 3 列上下文）。
+var whiteboxFullHeaders = []string{
+	// 已知信息（产物列带血缘前缀，与人工确认字段区分：扫描类型≠开发判定问题类型、AI 修复建议≠修复方案(开发)）
+	"来源", "编号", "库名", "库地址", "批次分支", "归属方", "开发责任人", "测试责任人",
+	"扫描类型", "Checklist 分类", "问题描述", "文件/行号", "函数", "AI 修复建议",
+	// 测试填写
+	"测试判定是否是问题", "测试现象", "测试确认人", "测试确认时间",
+	// 开发填写
+	"开发判定是否是问题",
 	"开发判定问题类型", "问题等级", "根因分析", "相关资料", "类型分析", "影响分析",
-	"修复优先级分析", "修复方案(开发)",
+	"修复优先级分析", "修复方案(开发)", "补充说明", "开发确认人", "开发确认时间",
+	// 修复轮次 → PR/状态
+	"修复轮次",
+	"是否已提交PR", "PR链接", "PR是否已合入",
+	"综合状态", "更新时间",
 }
 
-// 批次全量导出（单工作簿 5 sheet，todo/20260924.md M10）与独立导出的表头：
-// 白盒问题/黑盒在原契约列后追加平台列，契约列本身不动（「修复建议」=VOD-SCAN 产物，追加的「修复方案(开发)」=平台确认）。
-var whiteboxFullHeaders = append(append(append([]string{}, whiteboxHeaders...),
-	devConfirmHeaders...), "说明", "操作人时间")
-
-var batchDemoHeaders = append([]string{
+var batchDemoHeaders = []string{
 	"用例编号", "标题", "关联问题", "编译状态", "HAP 路径",
-	"测试执行结果", "测试备注", "开发确认结果", "确认类型", "开发备注", "操作人时间",
-}, devConfirmHeaders...)
+	"测试执行结果", "测试现象", "测试操作人", "测试时间",
+	"开发确认结果", "确认类型",
+	"开发判定问题类型", "问题等级", "根因分析", "相关资料", "类型分析", "影响分析",
+	"修复优先级分析", "修复方案(开发)", "补充说明", "开发操作人", "开发时间",
+	"修复轮次",
+}
 
-var blackboxFullHeaders = append(append(append([]string{}, blackboxHeaders...),
-	"等级", "测试步骤", "预期结果",
-	"测试执行结果", "测试备注", "开发确认结果", "确认类型", "开发备注", "操作人时间"),
-	devConfirmHeaders...)
+var batchGrayboxHeaders = []string{
+	"用例编号", "归属类", "标题", "关联问题",
+	"测试执行结果", "测试现象", "测试操作人", "测试时间",
+	"开发确认结果", "确认类型",
+	"开发判定问题类型", "问题等级", "根因分析", "相关资料", "类型分析", "影响分析",
+	"修复优先级分析", "修复方案(开发)", "补充说明", "开发操作人", "开发时间",
+	"修复轮次",
+}
 
-var batchGrayboxHeaders = append([]string{
-	"用例编号", "归属类", "标题",
-	"测试执行结果", "测试备注", "开发确认结果", "确认类型", "开发备注", "关联问题", "操作人时间",
-}, devConfirmHeaders...)
-
-// demo/灰盒独立导出表头 = 库名/扫描批次上下文 + 批次导出对应 sheet 列集（独立导出可跨库跨批次）。
-var demoFullHeaders = append([]string{"库名", "扫描批次"}, batchDemoHeaders...)
-var grayboxFullHeaders = append([]string{"库名", "扫描批次"}, batchGrayboxHeaders...)
+var blackboxFullHeaders = []string{
+	// 已知信息（用例等级≠开发判定的问题等级，命名区分）
+	"来源", "编号", "库名", "库地址", "测试责任人", "开发责任人",
+	"用例描述", "模块", "用例等级", "Demo编译", "测试步骤", "预期结果",
+	// 测试填写
+	"测试执行结果", "测试现象", "测试操作人", "测试时间",
+	// 关联问题（系统按 case_issue_links 关联关系推导 + 产物字段）
+	"关联问题", "命中历史问题", "关联问题扫描类型", "文件/行号", "函数", "关联问题 AI 修复建议",
+	// 开发填写
+	"开发确认结果", "确认类型",
+	"开发判定问题类型", "问题等级", "根因分析", "相关资料", "类型分析", "影响分析",
+	"修复优先级分析", "修复方案(开发)", "补充说明", "开发操作人", "开发时间",
+	// 修复轮次 → PR
+	"修复轮次",
+	"是否已提交PR", "PR链接", "PR是否已合入",
+}
 
 var batchConfirmedHeaders = []string{
-	"编号", "标题", "问题类型", "等级", "根因", "修复方案",
-	"关联用例数", "修复组", "PR 状态",
+	"编号", "标题", "开发判定问题类型", "问题等级", "根因分析", "修复方案(开发)",
+	"开发确认人", "开发确认时间", "关联用例数", "修复轮次", "修复组", "PR 状态", "综合状态",
 }
+
+// demo/灰盒独立导出表头 = 库名/扫描批次/归属方上下文 + 批次导出对应 sheet 列集（独立导出可跨库跨批次跨归属方）。
+var demoFullHeaders = append([]string{"库名", "扫描批次", "归属方"}, batchDemoHeaders...)
+var grayboxFullHeaders = append([]string{"库名", "扫描批次", "归属方"}, batchGrayboxHeaders...)
 
 // exportBatch GET /api/export/batch.xlsx?batch_id=（批次全量单工作簿 5 sheet；批次归属守卫 404）
 func (s *Server) exportBatch(w http.ResponseWriter, r *http.Request) {
@@ -133,7 +143,7 @@ func (s *Server) exportBatch(w http.ResponseWriter, r *http.Request) {
 
 // exportLibraries GET /api/export/libraries.xlsx（工作台库列表导出；筛选参数与筛选条同口径：type/owner/tags/branch/pusher/q）
 var libraryHeaders = []string{
-	"库名", "类型", "库地址", "标签", "开发负责人", "测试负责人",
+	"库名", "库类型", "库地址", "归属方", "标签", "开发责任人", "测试责任人",
 	"扫描批次", "推送人", "白盒问题确认(已确认/总数)",
 	"白盒用例(测/开)", "黑盒用例(测/开)", "灰盒用例(测/开)",
 	"待确认修复组", "PR评审中", "PR已合入", "PR已关闭",
