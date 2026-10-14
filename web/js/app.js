@@ -2039,6 +2039,9 @@ const PH = {
   priority: '优先级判定依据：\n1. 阻塞面：是否阻塞测试/发布/用户主流程\n2. 影响面与严重度的对应\n3. 修复依赖（前置问题/外部依赖）\n4. 建议修复时点/版本',
   fixplan: '修复方案要点：\n1. 改动点：文件/函数/关键代码\n2. 思路与取舍（为何选此方案）\n3. 兼容性影响（API/行为变化）\n4. 回归风险与验证方式\n5. 同类问题排查建议',
   links: '链接/资料，每行一条（issue/PR/文档/日志/复现视频）',
+  // 说明/备注：与上方结构化字段的分工说明（2026-10-14 用户反馈意图不清）
+  devNote: '补充说明：判定理由的补充、与上方字段不便归类的信息。\n（类型/影响/根因/优先级/修复方案请写在对应字段，别堆在这里）',
+  testNote: '测试现象：真机上实际看到的现象、复现路径、与预期的差异。\n判「不通过」时请写清实际现象（供开发定位与复核）',
 };
 
 // 右侧吸顶确认面板：白盒问题仅开发单侧确认（终版单一口径 dev_verdict），内联编辑（不用弹窗，方便对照左侧内容）
@@ -2061,7 +2064,7 @@ function issueConfirmPanel(x) {
           + kvRow('问题影响分析', esc(x.dev_impact_analysis)) + kvRow('问题等级', esc(x.dev_severity))
           + kvRow('根因分析', esc(x.dev_root_cause)) + kvRow('修复优先级分析', esc(x.dev_priority_analysis))
           + kvRow('修复方案', esc(x.dev_fix_plan)) + kvRow('相关资料', refLinksHTML(x.dev_ref_links))}
-        ${kvRow('说明', esc(x.dev_note))}
+        ${kvRow('补充说明', esc(x.dev_note))}
       </div></div></div>`;
   }
   // 内联编辑（预填当前值；类型兼容英文产物值；「用例发现」是系统来源标记不可选——来源看标题行的来源线 tag）
@@ -2081,7 +2084,7 @@ function issueConfirmPanel(x) {
     <div class="f-row"><label>修复优先级分析</label><textarea rows="3" id="ic_dev_priority_analysis" placeholder="${PH.priority}">${esc(x.dev_priority_analysis || '')}</textarea></div>
     <div class="f-row"><label>修复方案</label><textarea rows="3" id="ic_dev_fix_plan" placeholder="${PH.fixplan}">${esc(x.dev_fix_plan || '')}</textarea></div>
     <div class="f-row"><label>相关资料</label><textarea id="ic_dev_links" placeholder="${PH.links}">${esc(x.dev_ref_links || '')}</textarea></div>
-    <div class="f-row"><label>说明</label><textarea id="ic_dev_note">${esc(x.dev_note || '')}</textarea></div>
+    <div class="f-row"><label>补充说明</label><textarea id="ic_dev_note" rows="3" placeholder="${PH.devNote}">${esc(x.dev_note || '')}</textarea></div>
     <button class="btn btn-pri btn-sm" onclick="issueConfirmSave()">${done ? '保存修改' : '保存确认'}</button>
   </div></div>`;
 }
@@ -2432,7 +2435,7 @@ function caseConfirmPanel(c, typ) {
             + kvRow('根因分析', esc(c.dev_root_cause)) + kvRow('修复优先级分析', esc(c.dev_priority_analysis))
             + kvRow('修复方案', esc(c.dev_fix_plan)) + kvRow('相关资料', refLinksHTML(c.dev_ref_links))
             + kvRow('确认类型', esc(c.dev_confirm_type)) : ''}
-          ${kvRow('说明', esc(note))}
+          ${kvRow(isDev ? '补充说明' : '测试现象', esc(note))}
         </div>`;
     } else {
       const tmap = { crash: '崩溃', malfunction: '功能异常', case_found: '用例发现' };
@@ -2452,7 +2455,7 @@ function caseConfirmPanel(c, typ) {
       <div class="f-row"><label>修复优先级分析</label><textarea rows="3" id="cc_dev_priority_analysis" placeholder="${PH.priority}">${esc(c.dev_priority_analysis || '')}</textarea></div>
       <div class="f-row"><label>修复方案</label><textarea rows="3" id="cc_dev_fix_plan" placeholder="${PH.fixplan}">${esc(c.dev_fix_plan || '')}</textarea></div>
       <div class="f-row"><label>相关资料</label><textarea id="cc_dev_links" placeholder="${PH.links}">${esc(c.dev_ref_links || '')}</textarea></div>` : ''}
-      <div class="f-row"><label>${isDev ? '说明' : '备注'}</label><textarea id="cc_${role}_note">${esc(note || '')}</textarea></div>
+      <div class="f-row"><label>${isDev ? '补充说明' : '测试现象'}</label><textarea id="cc_${role}_note" rows="3" placeholder="${isDev ? PH.devNote : PH.testNote}">${esc(note || '')}</textarea></div>
       <button class="btn btn-pri btn-sm" onclick="caseConfirmSave('${typ}','${role}')">${done ? '保存修改' : '保存结果'}</button></div>`;
     }
     return `<details open style="border:1px solid var(--line);border-radius:8px;padding:8px 12px;margin-bottom:10px">${head}${body}</details>`;
