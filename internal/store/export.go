@@ -189,6 +189,10 @@ func (s *Store) ExportWhiteboxRows(ctx context.Context, filter FindingFilter) ([
 	if err != nil {
 		return nil, err
 	}
+	links, err := s.roundsLinksBatch(ctx, "whitebox_finding", ids)
+	if err != nil {
+		return nil, err
+	}
 	out := [][]string{}
 	for _, r := range list {
 		chain := chains[r.id]
@@ -197,7 +201,8 @@ func (s *Store) ExportWhiteboxRows(ctx context.Context, filter FindingFilter) ([
 		}
 		derived := deriveFindingStatus(r.verdict, chain.GroupStatuses, chain.VerifyTotal, chain.VerifyPass,
 			chain.LatestPRStatus, chain.LatestUpstreamRes, chain.LatestRound)
-		row := append(append(append([]string{}, r.base...), rounds[r.id]), r.tail...)
+		lk := links[r.id]
+		row := append(append(append(append([]string{}, r.base...), rounds[r.id]), lk[0], lk[1]), r.tail...)
 		out = append(out, append(row, derived, fmtT(r.updatedAt)))
 	}
 	return out, nil
@@ -320,6 +325,10 @@ func (s *Store) ExportBlackboxRows(ctx context.Context, filter ExportFilter) ([]
 	if err != nil {
 		return nil, nil, err
 	}
+	links, err := s.roundsLinksBatch(ctx, "blackbox_case", ids)
+	if err != nil {
+		return nil, nil, err
+	}
 	atts, err := s.attachmentsByOwners(ctx, "blackbox_case", ids)
 	if err != nil {
 		return nil, nil, err
@@ -327,7 +336,8 @@ func (s *Store) ExportBlackboxRows(ctx context.Context, filter ExportFilter) ([]
 	out := [][]string{}
 	for _, r := range list {
 		r.base[14] = attCountText(atts[r.id]) // 测试图片计数
-		row := append(append(append([]string{}, r.base...), rounds[r.id]), r.tail...)
+		lk := links[r.id]
+		row := append(append(append(append([]string{}, r.base...), rounds[r.id]), lk[0], lk[1]), r.tail...)
 		out = append(out, row)
 	}
 	return out, rowImagesFrom(atts, ids), nil
@@ -364,9 +374,9 @@ func fmtT(at int64) string {
 	return time.Unix(at, 0).Format("2006-01-02 15:04")
 }
 
-// demoExportRow 白盒 Demo 导出行（24 列：已知信息 → 测试填写（含测试图片计数）→ 开发填写 → 修复轮次；
-// 批次全量 sheet 与独立导出共用；rounds=修复轮次摘要列文本，attText=测试图片计数文本）。
-func demoExportRow(c Case, rounds, attText string) []string {
+// demoExportRow 白盒 Demo 导出行（26 列：已知信息 → 测试填写（含测试图片计数）→ 开发填写 → 修复轮次 → 关联链接；
+// 批次全量 sheet 与独立导出共用；rounds=修复轮次摘要，attText=测试图片计数，links=[关联issue, 关联PR]）。
+func demoExportRow(c Case, rounds, attText string, links [2]string) []string {
 	return []string{
 		// 已知信息
 		c.CaseKey, c.Title, linkedIssueText(c), c.CompileStatus, c.HapPath,
@@ -377,13 +387,13 @@ func demoExportRow(c Case, rounds, attText string) []string {
 		c.DevPtype, c.DevSeverity, c.DevRootCause, c.DevRefLinks,
 		c.DevPtypeAnalysis, c.DevImpactAnalysis, c.DevPriorityAnalysis, c.DevFixPlan,
 		c.DevNote, c.DevBy, fmtT(c.DevAt),
-		// 修复轮次
-		rounds,
+		// 修复轮次 → 关联链接
+		rounds, links[0], links[1],
 	}
 }
 
-// grayboxExportRow 灰盒用例导出行（23 列，列序同 demo；归属类带 raw 里的 class_name：名称（编码））。
-func grayboxExportRow(c Case, rounds, attText string) []string {
+// grayboxExportRow 灰盒用例导出行（25 列，列序同 demo；归属类带 raw 里的 class_name：名称（编码））。
+func grayboxExportRow(c Case, rounds, attText string, links [2]string) []string {
 	className := c.ClassCode
 	var ro struct {
 		ClassName string `json:"class_name"`
@@ -401,8 +411,8 @@ func grayboxExportRow(c Case, rounds, attText string) []string {
 		c.DevPtype, c.DevSeverity, c.DevRootCause, c.DevRefLinks,
 		c.DevPtypeAnalysis, c.DevImpactAnalysis, c.DevPriorityAnalysis, c.DevFixPlan,
 		c.DevNote, c.DevBy, fmtT(c.DevAt),
-		// 修复轮次
-		rounds,
+		// 修复轮次 → 关联链接
+		rounds, links[0], links[1],
 	}
 }
 
@@ -444,11 +454,11 @@ func attCountText(atts []Attachment) string {
 // ExportBatchData 批次全量导出的 5 个 sheet 行数据（表头在 api 层；todo/20260924.md M10）。
 // 全部 sheet 与各自独立导出共用同一列集，列序统一：已知信息 → 测试填写 → 开发填写 → 修复轮次 → PR/状态。
 type ExportBatchData struct {
-	Whitebox  [][]string // 白盒问题（32 列；仅开发单侧确认）
-	Demos     [][]string // 白盒 Demo（24 列）
-	Blackbox  [][]string // 黑盒用例（40 列）
-	Graybox   [][]string // 灰盒用例（23 列）
-	Confirmed [][]string // 确认问题（dev_verdict='是问题'，13 列）
+	Whitebox  [][]string // 白盒问题（34 列；仅开发单侧确认）
+	Demos     [][]string // 白盒 Demo（26 列）
+	Blackbox  [][]string // 黑盒用例（42 列）
+	Graybox   [][]string // 灰盒用例（25 列）
+	Confirmed [][]string // 确认问题（dev_verdict='是问题'，15 列）
 	// 三类用例 sheet 的嵌图（行 0 基 → 测试图片文件路径，与行数据同序）
 	DemoImages    RowImages
 	BlackboxImages RowImages
@@ -476,8 +486,12 @@ func (s *Store) ExportBatch(ctx context.Context, batchID string) (*ExportBatchDa
 	if err != nil {
 		return nil, err
 	}
+	demoLinks, err := s.roundsLinksBatch(ctx, "whitebox_demo", caseIDs(demos))
+	if err != nil {
+		return nil, err
+	}
 	for _, c := range demos {
-		d.Demos = append(d.Demos, demoExportRow(c, demoRounds[c.ID], attCountText(demoAtts[c.ID])))
+		d.Demos = append(d.Demos, demoExportRow(c, demoRounds[c.ID], attCountText(demoAtts[c.ID]), demoLinks[c.ID]))
 	}
 	d.DemoImages = rowImagesFrom(demoAtts, caseIDs(demos))
 	// 3) 黑盒用例：21 列契约 + 用例信息/平台确认列（与独立导出同列集）
@@ -497,8 +511,12 @@ func (s *Store) ExportBatch(ctx context.Context, batchID string) (*ExportBatchDa
 	if err != nil {
 		return nil, err
 	}
+	grayLinks, err := s.roundsLinksBatch(ctx, "graybox_case", caseIDs(grays))
+	if err != nil {
+		return nil, err
+	}
 	for _, c := range grays {
-		d.Graybox = append(d.Graybox, grayboxExportRow(c, grayRounds[c.ID], attCountText(grayAtts[c.ID])))
+		d.Graybox = append(d.Graybox, grayboxExportRow(c, grayRounds[c.ID], attCountText(grayAtts[c.ID]), grayLinks[c.ID]))
 	}
 	d.GrayboxImages = rowImagesFrom(grayAtts, caseIDs(grays))
 	// 5) 确认问题：终版口径 dev_verdict='是问题'
@@ -576,14 +594,18 @@ func (s *Store) ExportCaseRows(ctx context.Context, typ CaseType, filter ExportF
 	if err != nil {
 		return nil, nil, err
 	}
+	links, err := s.roundsLinksBatch(ctx, ownerType, caseIDs(cases))
+	if err != nil {
+		return nil, nil, err
+	}
 	out := [][]string{}
 	for _, c := range cases {
 		bc := batchCtx[c.BatchID]
 		var row []string
 		if typ == CaseDemo {
-			row = demoExportRow(c, rounds[c.ID], attCountText(atts[c.ID]))
+			row = demoExportRow(c, rounds[c.ID], attCountText(atts[c.ID]), links[c.ID])
 		} else {
-			row = grayboxExportRow(c, rounds[c.ID], attCountText(atts[c.ID]))
+			row = grayboxExportRow(c, rounds[c.ID], attCountText(atts[c.ID]), links[c.ID])
 		}
 		out = append(out, append([]string{bc[0], bc[1], bc[2]}, row...))
 	}
@@ -651,6 +673,10 @@ func (s *Store) exportConfirmedRows(ctx context.Context, batchID string) ([][]st
 	if err != nil {
 		return nil, err
 	}
+	links, err := s.roundsLinksBatch(ctx, "whitebox_finding", ids)
+	if err != nil {
+		return nil, err
+	}
 	out := [][]string{}
 	for _, r := range list {
 		// 关联用例数（case_issue_links 计数，转出+关联都算）
@@ -701,7 +727,7 @@ func (s *Store) exportConfirmedRows(ctx context.Context, batchID string) ([][]st
 		out = append(out, []string{
 			r.key, r.title, ptype, r.sev, r.rc, r.fp,
 			r.by, fmtT(r.at),
-			strconv.Itoa(linkCnt), rounds[r.id], strings.Join(groups, "\n"), prStatus,
+			strconv.Itoa(linkCnt), rounds[r.id], links[r.id][0], links[r.id][1], strings.Join(groups, "\n"), prStatus,
 			derived,
 		})
 	}

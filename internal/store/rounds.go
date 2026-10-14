@@ -246,6 +246,46 @@ func (s *Store) roundsTextBatch(ctx context.Context, ownerType string, ownerIDs 
 	return out, rows.Err()
 }
 
+// roundsLinksBatch 各对象轮次的关联链接（ownerID → [关联issue 多行, 关联PR 多行]，每行「第N轮 URL」；
+// 导出拆独立两列用，不混入轮次摘要文本）。空 ids 返回空 map。
+func (s *Store) roundsLinksBatch(ctx context.Context, ownerType string, ownerIDs []string) (map[string][2]string, error) {
+	out := map[string][2]string{}
+	if len(ownerIDs) == 0 {
+		return out, nil
+	}
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT owner_id, round_no, COALESCE(issue_url,''), COALESCE(pr_url,'')
+		FROM fix_rounds
+		WHERE owner_type=? AND deleted_at IS NULL AND owner_id IN (SELECT value FROM json_each(?))
+		ORDER BY owner_id, round_no`, ownerType, toJSON(ownerIDs))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	add := func(cur, line string) string {
+		if cur == "" {
+			return line
+		}
+		return cur + "\n" + line
+	}
+	for rows.Next() {
+		var oid, iu, pu string
+		var no int
+		if err := rows.Scan(&oid, &no, &iu, &pu); err != nil {
+			return nil, err
+		}
+		pair := out[oid]
+		if iu != "" {
+			pair[0] = add(pair[0], fmt.Sprintf("第%d轮 %s", no, iu))
+		}
+		if pu != "" {
+			pair[1] = add(pair[1], fmt.Sprintf("第%d轮 %s", no, pu))
+		}
+		out[oid] = pair
+	}
+	return out, rows.Err()
+}
+
 // LatestRoundStatus 某对象最新一轮的状态（无轮次返回 ""）。综合状态派生用。
 func (s *Store) LatestRoundStatus(ctx context.Context, ownerType, ownerID string) (string, error) {
 	var st string
