@@ -160,6 +160,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/export/graybox.xlsx", s.auth(s.exportGraybox, false))
 	mux.HandleFunc("GET /api/export/batch.xlsx", s.auth(s.exportBatch, false))
 	mux.HandleFunc("GET /api/export/libraries.xlsx", s.auth(s.exportLibraries, false))
+	mux.HandleFunc("GET /api/rounds", s.auth(s.listRounds, false))
+	mux.HandleFunc("POST /api/rounds", s.auth(s.createRound, false))
+	mux.HandleFunc("PUT /api/rounds/{id}", s.auth(s.updateRound, false))
+	mux.HandleFunc("DELETE /api/rounds/{id}", s.auth(s.deleteRound, false))
+	mux.HandleFunc("POST /api/rounds/{id}/review", s.auth(s.reviewRound, false))
 
 	// 同步
 	mux.HandleFunc("POST /api/sync/run", s.auth(s.syncRun, true))

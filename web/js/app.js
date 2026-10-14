@@ -1785,7 +1785,7 @@ function switchIssueTab(tab) {
   const body = document.getElementById('issueTabBody');  if (!body) return;
   const x = PG.issue;
   if (tab === 'analysis') body.innerHTML = issueAnalysisHTML(x);
-  else if (tab === 'fix') body.innerHTML = issueFixHTML(x);
+  else if (tab === 'fix') { body.innerHTML = issueFixHTML(x); loadRounds(); }
   else body.innerHTML = issueTimelineHTML(x);
 }
 
@@ -2139,6 +2139,7 @@ function issueFixHTML(x) {
       <td colspan="2">${prStatusTag(p.status)} · 原库测试 ${upstreamResultTag(p.upstream_test_result)}</td></tr>`),
   ].join('');
   return `
+    ${roundsCardHTML('whitebox_finding', x.id, x.batch_id, x.writable)}
     ${groups || '<div class="card"><div class="empty">尚未关联修复组</div></div>'}
     ${canDev() && x.writable !== false ? `<div style="margin-bottom:16px"><button class="btn btn-sm btn-pri" onclick="openLinkGroup('${x.id}','${jsStr(x.finding_key)}')">+ 关联修复组</button></div>` : ''}
     <div class="card"><div class="card-h"><b>验证链</b></div><div class="card-b" style="padding:0">
@@ -2150,6 +2151,129 @@ function issueTimelineHTML(x) {
   const items = (x.timeline || []).map((t) =>
     `<div class="tl-item ${kindCls[t.kind] || ''}"><div class="dt">${fmtTime(t.at)}</div><div class="tx">${esc(t.text)}</div></div>`).join('');
   return `<div class="card"><div class="card-b"><div class="tl">${items || '<div class="empty">暂无数据</div>'}</div></div></div>`;
+}
+
+// ---------- 修复轮次（4+1 详情页共用组件；模仿姊妹工程 fix_rounds） ----------
+// ownerType: whitebox_finding/whitebox_demo/blackbox_case/graybox_case；卡片骨架先行，数据异步填 #roundsBody。
+// 权限：开发新增/编辑/删除（行级 writable 门禁），测试复核最新一轮（失败必填意见）。
+function roundsCardHTML(ownerType, ownerId, batchID, writable) {
+  PG.roundCtx = { ownerType, ownerId, batchID, writable };
+  return `<div class="card"><div class="card-h"><b>修复轮次</b>
+    <span class="mono" style="font-size:12px;color:var(--sub)">每轮 = 一次修复尝试；问题侧最新一轮「修复成功」计入修复状态</span>
+    <div class="spacer"></div>
+    ${canDev() && writable !== false ? `<button class="btn btn-sm btn-pri" onclick="openRoundForm('')">+ 新增一轮</button>` : ''}
+    </div><div class="card-b" id="roundsBody"><div class="empty" style="padding:8px 0">加载中…</div></div></div>`;
+}
+const roundStatusTag = (s) => tag({ '待测试复核': 't-warn', '修复成功': 't-ok', '修复失败': 't-bad' }[s] || 't-gray', s || '—');
+async function loadRounds() {
+  const el = document.getElementById('roundsBody');
+  const ctx = PG.roundCtx;
+  if (!el || !ctx) return;
+  let rounds = [];
+  try { rounds = await api(`/api/rounds?owner_type=${ctx.ownerType}&owner_id=${ctx.ownerId}`); }
+  catch (e) { el.innerHTML = errHint(e.message || '加载失败'); return; }
+  PG.rounds = rounds;
+  if (!rounds.length) { el.innerHTML = '<div class="empty" style="padding:8px 0">还没有修复轮次</div>'; return; }
+  const lastId = rounds[rounds.length - 1].id;
+  const ln = (u) => u && safeUrl(u) ? `<a class="mono" href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(u)}</a>` : esc(u || '');
+  const kv = (k, v) => v ? `<div class="k">${k}</div><div>${v}</div>` : '';
+  el.innerHTML = rounds.map((r) => `
+    <div style="border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:10px">
+      <div style="display:flex;gap:8px;align-items:center;margin-bottom:6px;flex-wrap:wrap">
+        <b>第 ${r.round_no} 轮</b>${roundStatusTag(r.status)}${r.fix_type ? tag('t-gray', r.fix_type) : ''}
+        <span class="mono" style="font-size:12px;color:var(--sub)">${esc(r.created_by || '')} · ${fmtTime(r.updated_at)}</span>
+        <div class="spacer"></div>
+        ${r.id === lastId && canTest() && ctx.writable !== false && r.status === '待测试复核'
+          ? `<button class="btn btn-sm btn-pri" onclick="reviewRound('${r.id}','修复成功')">✓ 修复成功</button>
+             <button class="btn btn-sm" style="color:var(--bad)" onclick="openRoundFail('${r.id}')">✗ 修复失败</button>` : ''}
+        ${canDev() && ctx.writable !== false
+          ? `<button class="btn btn-sm" onclick="openRoundForm('${r.id}')">编辑</button>
+             <button class="btn btn-sm" style="color:var(--bad)" onclick="delRound('${r.id}',${r.round_no})">删除</button>` : ''}
+      </div>
+      <div class="kv" style="grid-template-columns:110px 1fr">
+        ${kv('修复方案', `<div style="white-space:pre-wrap">${esc(r.fix_plan)}</div>`)}
+        ${kv('修复结果', `<div style="white-space:pre-wrap">${esc(r.fix_result)}</div>`)}
+        ${kv('关联 issue', ln(r.issue_url))}
+        ${kv('关联 PR', ln(r.pr_url))}
+        ${kv('复核意见', `<div style="white-space:pre-wrap">${esc(r.review_note)}</div>`)}
+        ${kv('复核', r.reviewed_by ? `${esc(r.reviewed_by)} · ${fmtTime(r.reviewed_at)}` : '')}
+      </div></div>`).join('');
+}
+// roundsRefresh 轮次变更后原地刷新当前详情页（保滚动；tab/面板状态由 PG 保持）
+function roundsRefresh() {
+  const h = location.hash;
+  let m = h.match(/^#\/issue\/([\w-]+)/);
+  if (m) { reloadKeepScroll(() => pageIssue(m[1])); return; }
+  m = h.match(/^#\/case\/(\w+)\/([\w-]+)/);
+  if (m) { reloadKeepScroll(() => pageCase(m[1], m[2])); return; }
+  route();
+}
+// openRoundForm 新增/编辑轮次弹窗（rid 空=新增）。关联 PR 用 datalist：下拉选本库 PR 或手填 URL 兜底。
+async function openRoundForm(rid) {
+  const ctx = PG.roundCtx; if (!ctx) return;
+  const r = rid ? (PG.rounds || []).find((x) => x.id === rid) : null;
+  // 本库 PR 候选（懒解析：ctx 只带 batch_id，先取批次拿 library_id）
+  let prs = [];
+  try {
+    const b = await api(`/api/batches/${ctx.batchID}`);
+    if (b && b.library_id) prs = await api(`/api/upstream-prs?library_id=${b.library_id}`);
+  } catch {}
+  const dlId = 'rfPrList';
+  openModal(`
+    <div class="modal-h"><b>${r ? `编辑第 ${r.round_no} 轮` : '新增修复轮次（轮次号由后台自动 +1）'}</b><div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
+    <div class="modal-b">
+      <div class="f-row"><label>修复类别</label>
+        <select id="rf_type">${['', 'lib', '用例', '无需修复', '未修复'].map((o) => `<option value="${o}" ${o === (r?.fix_type || '') ? 'selected' : ''}>${o || '不指定'}</option>`).join('')}</select></div>
+      <div class="f-row"><label>修复方案</label><textarea id="rf_plan" rows="4" placeholder="${PH.fixplan}">${esc(r?.fix_plan || '')}</textarea></div>
+      <div class="f-row"><label>修复结果</label><textarea id="rf_result" rows="3" placeholder="本轮修复的实际结果（改了什么、自测情况）">${esc(r?.fix_result || '')}</textarea></div>
+      <div class="f-row"><label>关联 issue 链接</label><input type="text" id="rf_issue" class="mono" placeholder="https://…（手填）" value="${esc(r?.issue_url || '')}"></div>
+      <div class="f-row"><label>关联 PR</label><input type="text" id="rf_pr" class="mono" list="${dlId}" placeholder="下拉选本库 PR，或手填 URL" value="${esc(r?.pr_url || '')}">
+        <datalist id="${dlId}">${prs.map((p) => `<option value="${esc(p.pr_url)}">${esc((p.pr_title || '').slice(0, 80))}</option>`).join('')}</datalist></div>
+      ${r ? '<div class="hint">保存后本轮回到「待测试复核」，需测试重新复核。</div>' : ''}
+    </div>
+    <div class="modal-f"><button class="btn" onclick="closeModal()">取消</button>
+      <button class="btn btn-pri" onclick="submitRound('${rid}')">保存</button></div>`, 'modal-lg');
+}
+async function submitRound(rid) {
+  const ctx = PG.roundCtx; if (!ctx) return;
+  const body = {
+    fix_type: document.getElementById('rf_type').value,
+    fix_plan: document.getElementById('rf_plan').value.trim(),
+    fix_result: document.getElementById('rf_result').value.trim(),
+    issue_url: document.getElementById('rf_issue').value.trim(),
+    pr_url: document.getElementById('rf_pr').value.trim(),
+  };
+  try {
+    if (rid) await apiPut(`/api/rounds/${rid}`, body);
+    else await apiPost('/api/rounds', { owner_type: ctx.ownerType, owner_id: ctx.ownerId, ...body });
+    closeModal(); roundsRefresh();
+  } catch (err) { alert(err.message); }
+}
+async function delRound(rid, no) {
+  if (!confirm(`确定删除第 ${no} 轮？（软删，可由管理员恢复）`)) return;
+  try { await api(`/api/rounds/${rid}`, { method: 'DELETE' }); roundsRefresh(); }
+  catch (err) { alert(err.message); }
+}
+async function reviewRound(rid, st) {
+  try { await apiPost(`/api/rounds/${rid}/review`, { status: st }); roundsRefresh(); }
+  catch (err) { alert(err.message); }
+}
+// openRoundFail 测试打「修复失败」：复核意见必填（写清真机现象，供下一轮重修参考）
+function openRoundFail(rid) {
+  openModal(`
+    <div class="modal-h"><b>标记修复失败</b><div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
+    <div class="modal-b">
+      <div class="f-row"><label><b>*</b> 复核意见（本轮失败现象）</label>
+        <textarea id="rf_note" rows="4" placeholder="请写清：执行什么操作 → 预期什么 → 实际看到什么"></textarea></div>
+    </div>
+    <div class="modal-f"><button class="btn" onclick="closeModal()">取消</button>
+      <button class="btn btn-pri" onclick="submitRoundFail('${rid}')">确认失败</button></div>`);
+}
+async function submitRoundFail(rid) {
+  const note = document.getElementById('rf_note').value.trim();
+  if (!note) { alert('请填写本轮失败现象'); return; }
+  try { await apiPost(`/api/rounds/${rid}/review`, { status: '修复失败', note }); closeModal(); roundsRefresh(); }
+  catch (err) { alert(err.message); }
 }
 
 // ==================== 5. 用例详情 #/case/{type}/{id} ====================
@@ -2280,7 +2404,9 @@ async function pageCase(typ, id) {
             <span class="mono" style="font-size:12px;color:var(--sub)"> ${esc(l.created_by || '')} · ${fmtTime(l.created_at)}</span>
             ${c.writable === false ? '' : `<button class="btn btn-sm" style="margin-left:8px" onclick="unlinkCaseIssue('${l.finding_id}','${jsStr(l.finding_key)}')">解除</button>`}</div>`).join('')}
         </div>` : '<div class="empty" style="padding:8px 0">尚未关联问题</div>'}
-      </div></div>`);
+      </div></div>
+      ${roundsCardHTML({ demo: 'whitebox_demo', blackbox: 'blackbox_case', graybox: 'graybox_case' }[typ], c.id, c.batch_id, c.writable)}`);
+    loadRounds();
   } catch (err) { pageError(err); }
 }
 // 用例吸顶确认面板：测试在上、开发在下（2026-09-23 用户定），两节均可折叠/展开（details，默认展开）

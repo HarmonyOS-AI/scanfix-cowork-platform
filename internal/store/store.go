@@ -568,7 +568,7 @@ func (s *Store) ListFindings(ctx context.Context, batchID string) ([]Finding, er
 			chain = &findingChain{}
 		}
 		out[i].DerivedStatus = deriveFindingStatus(out[i].DevVerdict,
-			chain.GroupStatuses, chain.VerifyTotal, chain.VerifyPass, chain.LatestPRStatus, chain.LatestUpstreamRes)
+			chain.GroupStatuses, chain.VerifyTotal, chain.VerifyPass, chain.LatestPRStatus, chain.LatestUpstreamRes, chain.LatestRound)
 	}
 	return out, nil
 }

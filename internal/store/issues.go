@@ -12,45 +12,56 @@ import (
 //
 // 终版单一口径（2026-09-24 拍板）：有效 = dev_verdict=='是问题'，非问题关闭 = dev=='非问题'。
 // 白盒问题仅开发单侧确认；用例转出问题经转出表单写 dev 判定（开发转出默认「是问题」直接流入）。
-// 输入：开发判定 + 关联修复组状态集 + 验证集统计 + 最新关联 PR。
+// 输入：开发判定 + 关联修复组状态集 + 验证集统计 + 最新关联 PR + 最新修复轮次状态。
+// 修复轮次反哺（2026-10-13 拍板）：最新轮 修复成功→待修复/修复中 抬为「修复完成」；
+// 修复失败→待修复/修复完成/验证通过 压回「修复中」（PR 及以后阶段不动）。
 func deriveFindingStatus(devVerdict string, groupStatuses []string,
-	verifyTotal, verifyPass int, latestPRStatus, latestUpstream string) string {
+	verifyTotal, verifyPass int, latestPRStatus, latestUpstream, latestRound string) string {
 	if devVerdict != "是问题" {
 		if devVerdict == "非问题" {
 			return "非问题关闭"
 		}
 		return "待确认"
 	}
+	st := ""
 	if len(groupStatuses) == 0 {
-		return "待修复"
-	}
-	// 回退：原库测试不通过 → 修复中（PR 侧不再设「被拒」状态；真被拒由开发在修复组手动「重开」）
-	if latestUpstream == "不通过" {
-		return "修复中"
-	}
-	if latestUpstream == "通过" && latestPRStatus == "已合入" {
-		return "原库测试通过"
-	}
-	if latestPRStatus == "已合入" {
-		return "已合入"
-	}
-	if latestPRStatus != "" {
-		return "PR已提交"
-	}
-	if verifyTotal > 0 && verifyPass == verifyTotal {
-		return "验证通过"
-	}
-	allDone := true
-	for _, st := range groupStatuses {
-		if st != "修复完成" {
-			allDone = false
-			break
+		st = "待修复"
+	} else if latestUpstream == "不通过" {
+		// 回退：原库测试不通过 → 修复中（PR 侧不再设「被拒」状态；真被拒由开发在修复组手动「重开」）
+		st = "修复中"
+	} else if latestUpstream == "通过" && latestPRStatus == "已合入" {
+		st = "原库测试通过"
+	} else if latestPRStatus == "已合入" {
+		st = "已合入"
+	} else if latestPRStatus != "" {
+		st = "PR已提交"
+	} else if verifyTotal > 0 && verifyPass == verifyTotal {
+		st = "验证通过"
+	} else {
+		allDone := true
+		for _, s := range groupStatuses {
+			if s != "修复完成" {
+				allDone = false
+				break
+			}
+		}
+		if allDone {
+			st = "修复完成"
+		} else {
+			st = "修复中"
 		}
 	}
-	if allDone {
-		return "修复完成"
+	switch latestRound {
+	case "修复成功":
+		if st == "待修复" || st == "修复中" {
+			st = "修复完成"
+		}
+	case "修复失败":
+		if st == "待修复" || st == "修复完成" || st == "验证通过" {
+			st = "修复中"
+		}
 	}
-	return "修复中"
+	return st
 }
 
 // findingChain 一个问题的修复链路数据（派生状态 + 详情页共用）。
@@ -60,6 +71,7 @@ type findingChain struct {
 	VerifyPass        int
 	LatestPRStatus    string
 	LatestUpstreamRes string
+	LatestRound       string // 最新修复轮次状态（""=无轮次）
 }
 
 func (s *Store) loadFindingChain(ctx context.Context, findingID, findingKey string) (*findingChain, error) {
@@ -107,6 +119,8 @@ func (s *Store) loadFindingChain(ctx context.Context, findingID, findingKey stri
 			SELECT l.owner_id FROM fix_links l WHERE l.owner_type='group' AND l.target_type='whitebox_finding' AND l.target_id=? AND l.source='dev'
 		) ORDER BY p.created_at DESC LIMIT 1`, findingID).
 		Scan(&c.LatestPRStatus, &c.LatestUpstreamRes)
+	// 最新修复轮次状态（反哺综合状态）
+	c.LatestRound, _ = s.LatestRoundStatus(ctx, "whitebox_finding", findingID)
 	return c, nil
 }
 
@@ -233,6 +247,11 @@ func (s *Store) loadChainsBatch(ctx context.Context, findingIDs []string) (map[s
 		}
 		rows.Close()
 	}
+	// 4) 最新修复轮次状态（反哺综合状态）
+	rounds, err := s.latestRoundStatusBatch(ctx, allIDs)
+	if err != nil {
+		return nil, err
+	}
 	for _, fid := range allIDs {
 		c := &findingChain{GroupStatuses: []string{}}
 		for _, gid := range groupsByFinding[fid] {
@@ -252,6 +271,7 @@ func (s *Store) loadChainsBatch(ctx context.Context, findingIDs []string) (map[s
 				break
 			}
 		}
+		c.LatestRound = rounds[fid]
 		out[fid] = c
 	}
 	return out, nil
@@ -356,7 +376,7 @@ func (s *Store) GetIssue(ctx context.Context, id string) (*IssueDetail, error) {
 		return nil, err
 	}
 	d.DerivedStatus = deriveFindingStatus(d.DevVerdict,
-		chain.GroupStatuses, chain.VerifyTotal, chain.VerifyPass, chain.LatestPRStatus, chain.LatestUpstreamRes)
+		chain.GroupStatuses, chain.VerifyTotal, chain.VerifyPass, chain.LatestPRStatus, chain.LatestUpstreamRes, chain.LatestRound)
 
 	// 关联修复组（组级 + commit 级）
 	grows, err := s.DB.QueryContext(ctx, `
@@ -740,7 +760,7 @@ func (s *Store) ListAllFindings(ctx context.Context, f FindingFilter) (*PagedFin
 				c = &findingChain{}
 			}
 			out[i].DerivedStatus = deriveFindingStatus(out[i].DevVerdict,
-				c.GroupStatuses, c.VerifyTotal, c.VerifyPass, c.LatestPRStatus, c.LatestUpstreamRes)
+				c.GroupStatuses, c.VerifyTotal, c.VerifyPass, c.LatestPRStatus, c.LatestUpstreamRes, c.LatestRound)
 		}
 		return nil
 	}

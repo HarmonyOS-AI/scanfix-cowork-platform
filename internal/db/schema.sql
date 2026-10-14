@@ -507,3 +507,31 @@ CREATE TABLE IF NOT EXISTS account_requests (
 -- 同一用户名只允许一条 pending（审批后释放，可再申请）
 CREATE UNIQUE INDEX IF NOT EXISTS uq_acct_req_pending ON account_requests(username) WHERE status='pending';
 CREATE INDEX IF NOT EXISTS ix_acct_req_vendor ON account_requests(vendor_id, status);
+
+-- 修复轮次（模仿姊妹工程 fix_rounds；多态挂载 4 类发现条目/问题单，todo 修复轮次方案 2026-10-13）
+-- 每轮 = 一次修复尝试：开发填写（方案/结果/关联issue链接/关联PR），测试复核最新一轮（成功/失败+意见）。
+-- 问题（owner_type='whitebox_finding'）最新轮状态反哺综合状态：修复成功→保底「修复完成」，修复失败→压回「修复中」。
+CREATE TABLE IF NOT EXISTS fix_rounds (
+  id           TEXT PRIMARY KEY,               -- UUID
+  owner_type   TEXT NOT NULL CHECK (owner_type IN ('whitebox_finding','whitebox_demo','blackbox_case','graybox_case')),
+  owner_id     TEXT NOT NULL,
+  round_no     INTEGER NOT NULL,               -- 应用层 MAX+1
+  fix_type     TEXT CHECK (fix_type IS NULL OR fix_type IN ('lib','用例','无需修复','未修复')),
+  fix_plan     TEXT,                           -- 修复方案
+  fix_result   TEXT,                           -- 修复结果
+  issue_url    TEXT,                           -- 关联 issue 链接（手填 URL）
+  pr_url       TEXT,                           -- 关联 PR（下拉选本库 PR 或手填 URL）
+  status       TEXT NOT NULL DEFAULT '待测试复核' CHECK (status IN ('待测试复核','修复成功','修复失败')),
+  review_note  TEXT,                           -- 复核意见（打修复失败必填）
+  reviewed_by  TEXT,
+  reviewed_at  INTEGER,
+  created_by   TEXT,
+  created_at   INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  updated_at   INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  deleted_at   INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_rounds_owner_no ON fix_rounds(owner_type, owner_id, round_no) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS ix_rounds_owner ON fix_rounds(owner_type, owner_id) WHERE deleted_at IS NULL;
+CREATE TRIGGER IF NOT EXISTS trg_fix_rounds_updated AFTER UPDATE ON fix_rounds
+  FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
+  BEGIN UPDATE fix_rounds SET updated_at = strftime('%s','now') WHERE id = NEW.id; END;

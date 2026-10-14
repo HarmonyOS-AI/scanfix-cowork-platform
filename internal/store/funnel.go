@@ -112,7 +112,7 @@ func (s *Store) StatsFunnel(ctx context.Context, sc LibScope) (*FunnelStats, err
 		if chain == nil {
 			chain = &findingChain{}
 		}
-		st := deriveFindingStatus(f.dev, chain.GroupStatuses, chain.VerifyTotal, chain.VerifyPass, chain.LatestPRStatus, chain.LatestUpstreamRes)
+		st := deriveFindingStatus(f.dev, chain.GroupStatuses, chain.VerifyTotal, chain.VerifyPass, chain.LatestPRStatus, chain.LatestUpstreamRes, chain.LatestRound)
 		statusByFinding[f.id] = st
 		fs.Whitebox.Total++
 		if f.dev == "是问题" {
