@@ -97,8 +97,9 @@ func prColumns(url, status string, ok bool) (submitted, link, merged string) {
 	return "是", url, merged
 }
 
-// ExportWhiteboxRows 白盒问题导出行（36 列，列序：已知信息 → 测试填写 → 开发填写 → 修复轮次 → PR/综合状态；
+// ExportWhiteboxRows 白盒问题导出行（32 列，列序：已知信息 → 开发填写 → 修复轮次 → PR/综合状态；
 // 表头见 api 层 whiteboxFullHeaders；独立导出与批次全量导出「白盒问题」sheet 共用同一列集）。
+// 白盒问题仅开发单侧确认（终版单一口径，2026-09-28 定）——无测试确认列（test_* 为历史残留，不再写入）。
 // 筛选与问题总表同口径（findingCond，含多值枚举/负责人/时间段；排序固定按库+批次+编号）。
 func (s *Store) ExportWhiteboxRows(ctx context.Context, filter FindingFilter) ([][]string, error) {
 	cond, args := findingCond(filter)
@@ -107,7 +108,7 @@ func (s *Store) ExportWhiteboxRows(ctx context.Context, filter FindingFilter) ([
 		       COALESCE(f.problem_type,''), COALESCE(f.checklist_category,''),
 		       f.title, COALESCE(f.description,''),
 		       COALESCE(f.file,''), COALESCE(f.line,0), COALESCE(f.symbol,''),
-		       COALESCE(f.dev_verdict,'待确认'), COALESCE(f.test_verdict,'待确认'),
+		       COALESCE(f.dev_verdict,'待确认'),
 		       COALESCE(l.dev_owner,''), COALESCE(l.test_owner,''),
 		       COALESCE(json_extract(f.raw,'$.fix_plan.primary_fix.change'),''),
 		       COALESCE(f.dev_problem_type,''), COALESCE(f.dev_severity,''),
@@ -115,8 +116,7 @@ func (s *Store) ExportWhiteboxRows(ctx context.Context, filter FindingFilter) ([
 		       COALESCE(f.dev_ptype_analysis,''), COALESCE(f.dev_impact_analysis,''),
 		       COALESCE(f.dev_priority_analysis,''), COALESCE(f.dev_fix_plan,''), COALESCE(f.dev_note,''),
 		       COALESCE(f.dev_confirmed_by,''), COALESCE(f.dev_confirmed_at,0),
-		       COALESCE(f.test_confirmed_by,''), COALESCE(f.test_confirmed_at,0),
-		       COALESCE(f.test_note,''), COALESCE(b.branch_name,''), COALESCE(vn.name,'平台方'),
+		       COALESCE(b.branch_name,''), COALESCE(vn.name,'平台方'),
 		       f.updated_at
 		FROM whitebox_findings f
 		JOIN scan_batches b ON b.id=f.batch_id
@@ -131,23 +131,23 @@ func (s *Store) ExportWhiteboxRows(ctx context.Context, filter FindingFilter) ([
 	type wbRow struct {
 		id, verdict string
 		updatedAt   int64
-		base        []string // 第 1~30 列（修复轮次列之前）
-		tail        []string // PR/issue 6 列
+		base        []string // 第 1~26 列（修复轮次列之前）
+		tail        []string // PR 3 列
 	}
 	list := []wbRow{}
 	for rows.Next() {
 		var id, key, libName, libURL, ptype, checklist, title, desc, file, symbol string
 		var line int
-		var devVerdict, testVerdict, devOwner, testOwner, fix string
+		var devVerdict, devOwner, testOwner, fix string
 		var devPtype, devSev, devRC, devRL, devPA, devIA, devPRA, devFP, devNote string
-		var devBy, testBy, testNote, branch, vendor string
-		var devAt, testAt, updatedAt int64
+		var devBy, branch, vendor string
+		var devAt, updatedAt int64
 		if err := rows.Scan(&id, &key, &libName, &libURL, &ptype, &checklist,
 			&title, &desc, &file, &line, &symbol,
-			&devVerdict, &testVerdict, &devOwner, &testOwner, &fix,
+			&devVerdict, &devOwner, &testOwner, &fix,
 			&devPtype, &devSev, &devRC, &devRL, &devPA, &devIA, &devPRA, &devFP, &devNote,
-			&devBy, &devAt, &testBy, &testAt,
-			&testNote, &branch, &vendor, &updatedAt); err != nil {
+			&devBy, &devAt,
+			&branch, &vendor, &updatedAt); err != nil {
 			return nil, err
 		}
 		if desc != "" {
@@ -164,9 +164,7 @@ func (s *Store) ExportWhiteboxRows(ctx context.Context, filter FindingFilter) ([
 				// 已知信息：来源/编号/库/分支/归属方/责任人/产物字段
 				"VOD-SCAN", key, libName, libURL, branch, vendor, devOwner, testOwner,
 				mapProblemType(ptype), checklist, title, fileLine(file, line), symbol, fix,
-				// 测试填写
-				testVerdict, testNote, testBy, fmtT(testAt),
-				// 开发填写
+				// 开发填写（白盒问题仅开发单侧确认）
 				devVerdict, devPtype, devSev, devRC, devRL, devPA, devIA, devPRA, devFP, devNote,
 				devBy, fmtT(devAt),
 			},
@@ -415,7 +413,7 @@ func caseIDs(cases []Case) []string {
 // ExportBatchData 批次全量导出的 5 个 sheet 行数据（表头在 api 层；todo/20260924.md M10）。
 // 全部 sheet 与各自独立导出共用同一列集，列序统一：已知信息 → 测试填写 → 开发填写 → 修复轮次 → PR/状态。
 type ExportBatchData struct {
-	Whitebox  [][]string // 白盒问题（36 列）
+	Whitebox  [][]string // 白盒问题（32 列；仅开发单侧确认）
 	Demos     [][]string // 白盒 Demo（23 列）
 	Blackbox  [][]string // 黑盒用例（39 列）
 	Graybox   [][]string // 灰盒用例（22 列）
