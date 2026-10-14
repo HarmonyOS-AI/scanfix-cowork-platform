@@ -619,6 +619,32 @@ var migrations = []migration{
 			return nil
 		},
 	},
+	{
+		ID: "0029_attachments",
+		Up: func(ctx context.Context, d *sql.DB) error {
+			stmts := []string{
+				`CREATE TABLE IF NOT EXISTS attachments (
+				  id            TEXT PRIMARY KEY,
+				  owner_type    TEXT NOT NULL CHECK (owner_type IN ('whitebox_finding','whitebox_demo','blackbox_case','graybox_case','fix_round')),
+				  owner_id      TEXT NOT NULL,
+				  filename      TEXT NOT NULL,
+				  original_name TEXT NOT NULL,
+				  content_type  TEXT,
+				  size          INTEGER NOT NULL DEFAULT 0,
+				  created_by    TEXT,
+				  created_at    INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+				  deleted_at    INTEGER
+				)`,
+				`CREATE INDEX IF NOT EXISTS ix_attachments_owner ON attachments(owner_type, owner_id) WHERE deleted_at IS NULL`,
+			}
+			for _, q := range stmts {
+				if _, err := d.ExecContext(ctx, q); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	},
 }
 
 // runMigrations 按 schema_migrations 台账幂等重放未应用的迁移；迁移前对当前库做 VACUUM INTO 快照。

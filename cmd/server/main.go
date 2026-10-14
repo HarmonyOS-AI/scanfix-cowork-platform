@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"os/signal"
 	"syscall"
 	"time"
@@ -45,6 +46,9 @@ func main() {
 		os.Exit(1)
 	}
 	defer database.Close()
+
+	// 附件存储目录：<db 目录>/uploads（与库同盘同备份策略）
+	store.UploadDir = filepath.Join(filepath.Dir(cfg.Server.DBPath), "uploads")
 
 	st := store.New(database)
 	if n, err := st.ResetStalePrechecks(context.Background()); err != nil {

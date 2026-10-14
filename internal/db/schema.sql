@@ -535,3 +535,19 @@ CREATE INDEX IF NOT EXISTS ix_rounds_owner ON fix_rounds(owner_type, owner_id) W
 CREATE TRIGGER IF NOT EXISTS trg_fix_rounds_updated AFTER UPDATE ON fix_rounds
   FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
   BEGIN UPDATE fix_rounds SET updated_at = strftime('%s','now') WHERE id = NEW.id; END;
+
+-- 图片附件（模仿姊妹工程 issue_attachments；多态挂载：4+1 详情页问题附图 + fix_round 复核附图）
+-- 文件本体存 data/uploads/（UUID+扩展名），本表存元数据；仅图片（jpeg/png/gif/webp），单文件 ≤10MB。
+CREATE TABLE IF NOT EXISTS attachments (
+  id            TEXT PRIMARY KEY,
+  owner_type    TEXT NOT NULL CHECK (owner_type IN ('whitebox_finding','whitebox_demo','blackbox_case','graybox_case','fix_round')),
+  owner_id      TEXT NOT NULL,
+  filename      TEXT NOT NULL,                   -- 存储文件名（UUID + 扩展名）
+  original_name TEXT NOT NULL,                   -- 原始文件名
+  content_type  TEXT,                            -- MIME 类型
+  size          INTEGER NOT NULL DEFAULT 0,      -- 文件大小(字节)
+  created_by    TEXT,
+  created_at    INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  deleted_at    INTEGER
+);
+CREATE INDEX IF NOT EXISTS ix_attachments_owner ON attachments(owner_type, owner_id) WHERE deleted_at IS NULL;

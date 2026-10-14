@@ -2177,18 +2177,20 @@ async function loadRounds() {
   catch (e) { el.innerHTML = errHint(e.message || '加载失败'); return; }
   PG.rounds = rounds;
   if (!rounds.length) { el.innerHTML = '<div class="empty" style="padding:8px 0">还没有修复轮次</div>'; return; }
+  // 各轮复核附图（轮次少，逐轮拉取开销可忽略）
+  const attsList = await Promise.all(rounds.map((r) => api(`/api/attachments?owner_type=fix_round&owner_id=${r.id}`).catch(() => [])));
   const lastId = rounds[rounds.length - 1].id;
   const ln = (u) => u && safeUrl(u) ? `<a class="mono" href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(u)}</a>` : esc(u || '');
   const kv = (k, v) => v ? `<div class="k">${k}</div><div>${v}</div>` : '';
-  el.innerHTML = rounds.map((r) => `
+  el.innerHTML = rounds.map((r, ri) => `
     <div style="border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:10px">
       <div style="display:flex;gap:8px;align-items:center;margin-bottom:6px;flex-wrap:wrap">
         <b>第 ${r.round_no} 轮</b>${roundStatusTag(r.status)}${r.fix_type ? tag('t-gray', r.fix_type) : ''}
         <span class="mono" style="font-size:12px;color:var(--sub)">${esc(r.created_by || '')} · ${fmtTime(r.updated_at)}</span>
         <div class="spacer"></div>
         ${r.id === lastId && canTest() && ctx.writable !== false && r.status === '待测试复核'
-          ? `<button class="btn btn-sm btn-pri" onclick="reviewRound('${r.id}','修复成功')">✓ 修复成功</button>
-             <button class="btn btn-sm" style="color:var(--bad)" onclick="openRoundFail('${r.id}')">✗ 修复失败</button>` : ''}
+          ? `<button class="btn btn-sm btn-pri" onclick="openRoundReview('${r.id}','修复成功')">✓ 修复成功</button>
+             <button class="btn btn-sm" style="color:var(--bad)" onclick="openRoundReview('${r.id}','修复失败')">✗ 修复失败</button>` : ''}
         ${canDev() && ctx.writable !== false
           ? `<button class="btn btn-sm" onclick="openRoundForm('${r.id}')">编辑</button>
              <button class="btn btn-sm" style="color:var(--bad)" onclick="delRound('${r.id}',${r.round_no})">删除</button>` : ''}
@@ -2200,6 +2202,7 @@ async function loadRounds() {
         ${kv('关联 PR', ln(r.pr_url))}
         ${kv('复核意见', `<div style="white-space:pre-wrap">${esc(r.review_note)}</div>`)}
         ${kv('复核', r.reviewed_by ? `${esc(r.reviewed_by)} · ${fmtTime(r.reviewed_at)}` : '')}
+        ${kv('复核图片', attachThumbsHTML(attsList[ri], false, 'fix_round', r.id, ''))}
       </div></div>`).join('');
 }
 // roundsRefresh 轮次变更后原地刷新当前详情页（保滚动；tab/面板状态由 PG 保持）
@@ -2257,27 +2260,120 @@ async function delRound(rid, no) {
   try { await api(`/api/rounds/${rid}`, { method: 'DELETE' }); roundsRefresh(); }
   catch (err) { alert(err.message); }
 }
-async function reviewRound(rid, st) {
-  try { await apiPost(`/api/rounds/${rid}/review`, { status: st }); roundsRefresh(); }
-  catch (err) { alert(err.message); }
-}
-// openRoundFail 测试打「修复失败」：复核意见必填（写清真机现象，供下一轮重修参考）
-function openRoundFail(rid) {
+// openRoundReview 测试复核弹窗（成功/失败统一）：复核意见（失败必填）+ 复核图片（即时上传可多张）。
+// 复核结果即该轮最终修复验证状态：成功计入问题修复状态，失败压回修复中并留现象供下轮重修。
+function openRoundReview(rid, st) {
+  const fail = st === '修复失败';
   openModal(`
-    <div class="modal-h"><b>标记修复失败</b><div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
+    <div class="modal-h"><b>复核 — 标记${st}</b><div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
     <div class="modal-b">
-      <div class="f-row"><label><b>*</b> 复核意见（本轮失败现象）</label>
-        <textarea id="rf_note" rows="4" placeholder="请写清：执行什么操作 → 预期什么 → 实际看到什么"></textarea></div>
+      <div class="f-row"><label>${fail ? '<b>*</b> ' : ''}复核意见</label>
+        <textarea id="rv_note" rows="4" placeholder="${fail
+          ? '请写清本轮失败现象：执行什么操作 → 预期什么 → 实际看到什么（供下一轮重修参考）'
+          : '通过情况说明（真机验证范围/结论）'}"></textarea></div>
+      <div class="f-row"><label>复核图片</label>
+        <div style="flex:1">
+          <div id="rvAtts" style="margin-bottom:8px"><span class="mono" style="font-size:12px;color:var(--sub)">暂无图片</span></div>
+          <button class="btn btn-sm" onclick="pickAttachFiles('fix_round','${rid}','rvAtts',true)">+ 上传图片</button>
+          <span class="mono" style="font-size:12px;color:var(--sub)"> 真机现象截图，支持多张</span>
+        </div></div>
     </div>
     <div class="modal-f"><button class="btn" onclick="closeModal()">取消</button>
-      <button class="btn btn-pri" onclick="submitRoundFail('${rid}')">确认失败</button></div>`);
+      <button class="btn btn-pri" onclick="submitRoundReview('${rid}','${st}')">确认${st}</button></div>`);
+  reloadGallery('rvAtts', 'fix_round', rid, true);
 }
-async function submitRoundFail(rid) {
-  const note = document.getElementById('rf_note').value.trim();
-  if (!note) { alert('请填写本轮失败现象'); return; }
-  try { await apiPost(`/api/rounds/${rid}/review`, { status: '修复失败', note }); closeModal(); roundsRefresh(); }
+async function submitRoundReview(rid, st) {
+  const note = document.getElementById('rv_note').value.trim();
+  if (st === '修复失败' && !note) { alert('请填写本轮失败现象（复核意见）'); return; }
+  try { await apiPost(`/api/rounds/${rid}/review`, { status: st, note }); closeModal(); roundsRefresh(); }
   catch (err) { alert(err.message); }
 }
+
+// ---------- 图片附件（4+1 详情 + 修复轮次复核共用；模仿姊妹工程） ----------
+// attachThumbsHTML 缩略图组：点击进灯箱（带左右翻页）；canDel 时角标删除（删完重载对应容器）。
+function attachThumbsHTML(atts, canDel, ownerType, ownerId, containerId) {
+  if (!atts || !atts.length) return '';
+  const ids = atts.map((a) => a.id);
+  return `<span style="display:inline-flex;gap:8px;flex-wrap:wrap">` + atts.map((a, i) => `
+    <span style="position:relative;display:inline-block">
+      <img src="/api/attachments/${a.id}/file" title="${esc(a.original_name)}（${esc(a.created_by || '')}）" loading="lazy"
+        style="width:72px;height:72px;object-fit:cover;border-radius:6px;border:1px solid var(--line);cursor:zoom-in;vertical-align:top"
+        onclick='openLightbox(${JSON.stringify(ids)},${i})'>
+      ${canDel ? `<span title="删除图片" onclick="delAttach('${a.id}','${ownerType}','${ownerId}','${containerId}',event)"
+        style="position:absolute;top:-6px;right:-6px;background:var(--bad);color:#fff;border-radius:50%;width:18px;height:18px;font-size:12px;line-height:18px;text-align:center;cursor:pointer">×</span>` : ''}
+    </span>`).join('') + `</span>`;
+}
+// reloadGallery 重载某个附件容器（上传/删除后）
+async function reloadGallery(containerId, ownerType, ownerId, canDel) {
+  const el = document.getElementById(containerId);
+  if (!el) return;
+  let atts = [];
+  try { atts = await api(`/api/attachments?owner_type=${ownerType}&owner_id=${ownerId}`); } catch {}
+  el.innerHTML = attachThumbsHTML(atts, canDel, ownerType, ownerId, containerId)
+    || '<span class="mono" style="font-size:12px;color:var(--sub)">暂无图片</span>';
+}
+// pickAttachFiles 选图并立即上传（多张），完成后重载容器
+function pickAttachFiles(ownerType, ownerId, containerId, canDel) {
+  const inp = document.createElement('input');
+  inp.type = 'file';
+  inp.accept = 'image/jpeg,image/png,image/gif,image/webp';
+  inp.multiple = true;
+  inp.onchange = async () => {
+    for (const f of inp.files) {
+      const fd = new FormData();
+      fd.append('file', f);
+      try {
+        const resp = await fetch(`/api/attachments?owner_type=${ownerType}&owner_id=${ownerId}`, { method: 'POST', body: fd, credentials: 'same-origin' });
+        if (!resp.ok) { const e = await resp.json().catch(() => ({})); alert(e.error || `「${f.name}」上传失败`); }
+      } catch { alert(`「${f.name}」上传失败`); }
+    }
+    reloadGallery(containerId, ownerType, ownerId, canDel);
+  };
+  inp.click();
+}
+async function delAttach(attId, ownerType, ownerId, containerId, ev) {
+  ev.stopPropagation();
+  if (!confirm('删除这张图片？')) return;
+  try { await api(`/api/attachments/${attId}`, { method: 'DELETE' }); reloadGallery(containerId, ownerType, ownerId, true); }
+  catch (err) { alert(err.message); }
+}
+// 灯箱：全屏查看，左右翻页，Esc/点击背景关闭
+function openLightbox(ids, idx) {
+  PG._lb = { ids, idx };
+  renderLightbox();
+}
+function renderLightbox() {
+  document.getElementById('lightbox')?.remove();
+  const lb = PG._lb; if (!lb) return;
+  const div = document.createElement('div');
+  div.id = 'lightbox';
+  div.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.82);z-index:999;display:flex;align-items:center;justify-content:center';
+  div.innerHTML = `
+    <img src="/api/attachments/${lb.ids[lb.idx]}/file" style="max-width:92vw;max-height:88vh;border-radius:8px;box-shadow:0 8px 40px rgba(0,0,0,.5)">
+    <span style="position:absolute;top:18px;right:26px;color:#fff;font-size:30px;cursor:pointer;line-height:1" onclick="closeLightbox()">×</span>
+    <span class="mono" style="position:absolute;bottom:18px;left:50%;transform:translateX(-50%);color:#fff;font-size:13px">${lb.idx + 1} / ${lb.ids.length}</span>
+    ${lb.ids.length > 1 ? `
+      <span style="position:absolute;left:22px;top:50%;transform:translateY(-50%);color:#fff;font-size:38px;cursor:pointer;user-select:none" onclick="lbNav(-1,event)">‹</span>
+      <span style="position:absolute;right:22px;top:50%;transform:translateY(-50%);color:#fff;font-size:38px;cursor:pointer;user-select:none" onclick="lbNav(1,event)">›</span>` : ''}`;
+  div.onclick = (e) => { if (e.target === div) closeLightbox(); };
+  document.body.appendChild(div);
+}
+function lbNav(d, ev) {
+  ev.stopPropagation();
+  const lb = PG._lb; if (!lb) return;
+  lb.idx = (lb.idx + d + lb.ids.length) % lb.ids.length;
+  renderLightbox();
+}
+function closeLightbox() {
+  document.getElementById('lightbox')?.remove();
+  PG._lb = null;
+}
+document.addEventListener('keydown', (e) => {
+  if (!PG._lb) return;
+  if (e.key === 'Escape') closeLightbox();
+  else if (e.key === 'ArrowLeft') lbNav(-1, e);
+  else if (e.key === 'ArrowRight') lbNav(1, e);
+});
 
 // ==================== 5. 用例详情 #/case/{type}/{id} ====================
 const caseTypeName = { demo: '白盒 Demo', blackbox: '黑盒用例', graybox: '灰盒用例' };
@@ -2410,9 +2506,11 @@ async function pageCase(typ, id) {
       </div></div>
       ${roundsCardHTML({ demo: 'whitebox_demo', blackbox: 'blackbox_case', graybox: 'graybox_case' }[typ], c.id, c.batch_id, c.writable)}`);
     loadRounds();
+    reloadGallery('caseTestAtts', { demo: 'whitebox_demo', blackbox: 'blackbox_case', graybox: 'graybox_case' }[typ], c.id, canTest() && c.writable !== false);
   } catch (err) { pageError(err); }
 }
-// 用例吸顶确认面板：测试在上、开发在下（2026-09-23 用户定），两节均可折叠/展开（details，默认展开）
+// 用例吸顶确认面板：测试在上、开发在下（2026-09-23 用户定），两节均可折叠/展开（details）
+// 默认展开当前角色的区块、折叠另一角色区块（2026-10-14 用户定：避免干扰；admin/vendor_admin/viewer 全开）
 function caseConfirmPanel(c, typ) {
   const sec = (role, title) => {
     const isDev = role === 'dev';
@@ -2423,9 +2521,14 @@ function caseConfirmPanel(c, typ) {
     const at = isDev ? c.dev_at : c.test_at;
     const note = isDev ? c.dev_note : c.test_note;
     const pendText = isDev ? '待确认' : '待测试'; // M11：开发节默认文案「待确认」（存储值仍 待测试），测试节保持「待测试」
+    // 默认展开：本节属于当前登录角色（dev→开发节、test→测试节），其余角色身份两节全开
+    const open = (me && me.role === 'dev') === isDev || !me || (me.role !== 'dev' && me.role !== 'test');
     const head = `<summary style="cursor:pointer;padding:2px 0"><b>${title}</b> ${done ? resultTag(result) : tag('t-warn', pendText)}
       ${by ? `<span class="mono" style="font-weight:400;font-size:12px;color:var(--sub)"> ${esc(by)} · ${fmtTime(at)}</span>` : ''}</summary>`;
     let body = '';
+    // 测试图片附件的 owner_type（三类用例表名映射）
+    const ot = { demo: 'whitebox_demo', blackbox: 'blackbox_case', graybox: 'graybox_case' }[typ];
+    const canTestW = canTest() && c.writable !== false;
     if (!can) {
       const kvRow = (k, v) => `<div class="k">${k}</div><div>${v || '<span class="mono">—</span>'}</div>`;
       body = `<div class="kv" style="margin-top:8px">
@@ -2436,6 +2539,7 @@ function caseConfirmPanel(c, typ) {
             + kvRow('修复方案', esc(c.dev_fix_plan)) + kvRow('相关资料', refLinksHTML(c.dev_ref_links))
             + kvRow('确认类型', esc(c.dev_confirm_type)) : ''}
           ${kvRow(isDev ? '补充说明' : '测试现象', esc(note))}
+          ${!isDev ? kvRow('测试图片', '<span id="caseTestAtts"></span>') : ''}
         </div>`;
     } else {
       const tmap = { crash: '崩溃', malfunction: '功能异常', case_found: '用例发现' };
@@ -2456,9 +2560,14 @@ function caseConfirmPanel(c, typ) {
       <div class="f-row"><label>修复方案</label><textarea rows="3" id="cc_dev_fix_plan" placeholder="${PH.fixplan}">${esc(c.dev_fix_plan || '')}</textarea></div>
       <div class="f-row"><label>相关资料</label><textarea id="cc_dev_links" placeholder="${PH.links}">${esc(c.dev_ref_links || '')}</textarea></div>` : ''}
       <div class="f-row"><label>${isDev ? '补充说明' : '测试现象'}</label><textarea id="cc_${role}_note" rows="3" placeholder="${isDev ? PH.devNote : PH.testNote}">${esc(note || '')}</textarea></div>
+      ${!isDev ? `<div class="f-row"><label>测试图片</label><div style="flex:1">
+        <div id="caseTestAtts" style="margin-bottom:6px"><span class="mono" style="font-size:12px;color:var(--sub)">加载中…</span></div>
+        ${canTestW ? `<button type="button" class="btn btn-sm" onclick="pickAttachFiles('${ot}','${c.id}','caseTestAtts',true)">+ 上传图片</button>
+        <span class="mono" style="font-size:12px;color:var(--sub)"> 真机现象截图，支持多张</span>` : ''}
+      </div></div>` : ''}
       <button class="btn btn-pri btn-sm" onclick="caseConfirmSave('${typ}','${role}')">${done ? '保存修改' : '保存结果'}</button></div>`;
     }
-    return `<details open style="border:1px solid var(--line);border-radius:8px;padding:8px 12px;margin-bottom:10px">${head}${body}</details>`;
+    return `<details ${open ? 'open' : ''} style="border:1px solid var(--line);border-radius:8px;padding:8px 12px;margin-bottom:10px">${head}${body}</details>`;
   };
   return `<div class="card" data-confirm><div class="card-h"><b>执行确认</b></div><div class="card-b">
     ${sec('test', '测试执行')}

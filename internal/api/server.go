@@ -165,6 +165,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/rounds/{id}", s.auth(s.updateRound, false))
 	mux.HandleFunc("DELETE /api/rounds/{id}", s.auth(s.deleteRound, false))
 	mux.HandleFunc("POST /api/rounds/{id}/review", s.auth(s.reviewRound, false))
+	mux.HandleFunc("GET /api/attachments", s.auth(s.listAttachments, false))
+	mux.HandleFunc("POST /api/attachments", s.auth(s.uploadAttachment, false))
+	mux.HandleFunc("GET /api/attachments/{id}/file", s.auth(s.serveAttachment, false))
+	mux.HandleFunc("DELETE /api/attachments/{id}", s.auth(s.deleteAttachment, false))
 
 	// 同步
 	mux.HandleFunc("POST /api/sync/run", s.auth(s.syncRun, true))

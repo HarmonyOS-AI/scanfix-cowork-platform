@@ -208,7 +208,7 @@ func (s *Store) ExportWhiteboxRows(ctx context.Context, filter FindingFilter) ([
 // 关联问题 = case_issue_links 指向的白盒问题（一用例多 link 时与原 COALESCE 口径一致取 related 优先、其次最早 source）。
 // 注：老契约的「用例编号」（与编号重复）、「AI判定是否是问题」（与开发确认结果重复）、
 // issue 三列（平台无对应数据恒空）已删除。
-func (s *Store) ExportBlackboxRows(ctx context.Context, filter ExportFilter) ([][]string, error) {
+func (s *Store) ExportBlackboxRows(ctx context.Context, filter ExportFilter) ([][]string, RowImages, error) {
 	scope, args := filter.scopeSQL()
 	// scope 子句里批次列别名用 f，这里主表是 c，替换一下（保持 scopeSQL 单一实现）
 	if filter.BatchID != "" {
@@ -239,7 +239,7 @@ func (s *Store) ExportBlackboxRows(ctx context.Context, filter ExportFilter) ([]
 		WHERE c.deleted_at IS NULL`+scope+`
 		ORDER BY l.name, b.created_at, c.case_key`, args...)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer rows.Close()
 	type bbRow struct {
@@ -266,7 +266,7 @@ func (s *Store) ExportBlackboxRows(ctx context.Context, filter ExportFilter) ([]
 			&testNote, &devNote, &confirmType, &testBy, &testAt, &devBy, &devAt,
 			&devPtype, &devSev, &devRC, &devRL, &devPA, &devIA, &devPRA, &devFP,
 			&moduleCode, &moduleName, &demoCompile); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		// 问题类型：测试不通过且有关联/转出问题时取关联问题类型
 		problemType := ""
@@ -284,7 +284,7 @@ func (s *Store) ExportBlackboxRows(ctx context.Context, filter ExportFilter) ([]
 		if linkedID.Valid && linkedID.String != "" {
 			prURL, prStatus, prOK, err := s.latestPRForFinding(ctx, linkedID.String)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			prSub, prLink, prMerged = prColumns(prURL, prStatus, prOK)
 		}
@@ -295,8 +295,8 @@ func (s *Store) ExportBlackboxRows(ctx context.Context, filter ExportFilter) ([]
 				// 已知信息：来源/编号/库/责任人/用例产物字段
 				"VOD-SCAN", key, libName, libURL, testOwner, devOwner,
 				title, module, level, demoCompile, formatTestSteps(steps), expected,
-				// 测试填写
-				testResult, testNote, testBy, fmtT(testAt),
+				// 测试填写（测试图片计数在下方第二轮回填，base 下标 14）
+				testResult, testNote, "", testBy, fmtT(testAt),
 				// 关联问题（命中方式 + 产物字段）
 				linkedTitle, hit, problemType, fileLine(file, line), symbol, fix,
 				// 开发填写
@@ -310,7 +310,7 @@ func (s *Store) ExportBlackboxRows(ctx context.Context, filter ExportFilter) ([]
 		})
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	ids := make([]string, len(list))
 	for i := range list {
@@ -318,14 +318,19 @@ func (s *Store) ExportBlackboxRows(ctx context.Context, filter ExportFilter) ([]
 	}
 	rounds, err := s.roundsTextBatch(ctx, "blackbox_case", ids)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	atts, err := s.attachmentsByOwners(ctx, "blackbox_case", ids)
+	if err != nil {
+		return nil, nil, err
 	}
 	out := [][]string{}
 	for _, r := range list {
+		r.base[14] = attCountText(atts[r.id]) // 测试图片计数
 		row := append(append(append([]string{}, r.base...), rounds[r.id]), r.tail...)
 		out = append(out, row)
 	}
-	return out, nil
+	return out, rowImagesFrom(atts, ids), nil
 }
 
 // formatTestSteps 黑盒测试步骤 JSON（[{action,checkpoint}]）格式化为多行文本；解析失败原样返回。
@@ -359,14 +364,14 @@ func fmtT(at int64) string {
 	return time.Unix(at, 0).Format("2006-01-02 15:04")
 }
 
-// demoExportRow 白盒 Demo 导出行（23 列：已知信息 → 测试填写 → 开发填写 → 修复轮次；
-// 批次全量 sheet 与独立导出共用；rounds=修复轮次摘要列文本）。
-func demoExportRow(c Case, rounds string) []string {
+// demoExportRow 白盒 Demo 导出行（24 列：已知信息 → 测试填写（含测试图片计数）→ 开发填写 → 修复轮次；
+// 批次全量 sheet 与独立导出共用；rounds=修复轮次摘要列文本，attText=测试图片计数文本）。
+func demoExportRow(c Case, rounds, attText string) []string {
 	return []string{
 		// 已知信息
 		c.CaseKey, c.Title, linkedIssueText(c), c.CompileStatus, c.HapPath,
 		// 测试填写
-		c.TestResult, c.TestNote, c.TestBy, fmtT(c.TestAt),
+		c.TestResult, c.TestNote, attText, c.TestBy, fmtT(c.TestAt),
 		// 开发填写
 		c.DevResult, c.DevConfirmType,
 		c.DevPtype, c.DevSeverity, c.DevRootCause, c.DevRefLinks,
@@ -377,8 +382,8 @@ func demoExportRow(c Case, rounds string) []string {
 	}
 }
 
-// grayboxExportRow 灰盒用例导出行（22 列，列序同 demo；归属类带 raw 里的 class_name：名称（编码））。
-func grayboxExportRow(c Case, rounds string) []string {
+// grayboxExportRow 灰盒用例导出行（23 列，列序同 demo；归属类带 raw 里的 class_name：名称（编码））。
+func grayboxExportRow(c Case, rounds, attText string) []string {
 	className := c.ClassCode
 	var ro struct {
 		ClassName string `json:"class_name"`
@@ -390,7 +395,7 @@ func grayboxExportRow(c Case, rounds string) []string {
 		// 已知信息
 		c.CaseKey, className, c.Title, linkedIssueText(c),
 		// 测试填写
-		c.TestResult, c.TestNote, c.TestBy, fmtT(c.TestAt),
+		c.TestResult, c.TestNote, attText, c.TestBy, fmtT(c.TestAt),
 		// 开发填写
 		c.DevResult, c.DevConfirmType,
 		c.DevPtype, c.DevSeverity, c.DevRootCause, c.DevRefLinks,
@@ -410,14 +415,44 @@ func caseIDs(cases []Case) []string {
 	return ids
 }
 
+// RowImages 导出行 → 测试图片文件路径（行 0 基，与导出行一一对应；api 层 xlsx 嵌图用，每行最多 4 张）。
+// 按用例 id 匹配（case_key 跨库可重复，按 key 会错挂）。
+type RowImages map[int][]string
+
+// rowImagesFrom 按导出行序（ids 与行一一对应）生成嵌图路径表。
+func rowImagesFrom(atts map[string][]Attachment, ids []string) RowImages {
+	out := RowImages{}
+	for i, id := range ids {
+		for j, a := range atts[id] {
+			if j >= 4 {
+				break
+			}
+			out[i] = append(out[i], AttachmentPath(a.Filename))
+		}
+	}
+	return out
+}
+
+// attCountText 附件数 → 「N 张」（0 → ""）。
+func attCountText(atts []Attachment) string {
+	if len(atts) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d 张", len(atts))
+}
+
 // ExportBatchData 批次全量导出的 5 个 sheet 行数据（表头在 api 层；todo/20260924.md M10）。
 // 全部 sheet 与各自独立导出共用同一列集，列序统一：已知信息 → 测试填写 → 开发填写 → 修复轮次 → PR/状态。
 type ExportBatchData struct {
 	Whitebox  [][]string // 白盒问题（32 列；仅开发单侧确认）
-	Demos     [][]string // 白盒 Demo（23 列）
-	Blackbox  [][]string // 黑盒用例（39 列）
-	Graybox   [][]string // 灰盒用例（22 列）
+	Demos     [][]string // 白盒 Demo（24 列）
+	Blackbox  [][]string // 黑盒用例（40 列）
+	Graybox   [][]string // 灰盒用例（23 列）
 	Confirmed [][]string // 确认问题（dev_verdict='是问题'，13 列）
+	// 三类用例 sheet 的嵌图（行 0 基 → 测试图片文件路径，与行数据同序）
+	DemoImages    RowImages
+	BlackboxImages RowImages
+	GrayboxImages RowImages
 }
 
 // ExportBatch 批次全量导出（单工作簿 5 sheet 的行数据）。
@@ -437,11 +472,16 @@ func (s *Store) ExportBatch(ctx context.Context, batchID string) (*ExportBatchDa
 	if err != nil {
 		return nil, err
 	}
-	for _, c := range demos {
-		d.Demos = append(d.Demos, demoExportRow(c, demoRounds[c.ID]))
+	demoAtts, err := s.attachmentsByOwners(ctx, "whitebox_demo", caseIDs(demos))
+	if err != nil {
+		return nil, err
 	}
+	for _, c := range demos {
+		d.Demos = append(d.Demos, demoExportRow(c, demoRounds[c.ID], attCountText(demoAtts[c.ID])))
+	}
+	d.DemoImages = rowImagesFrom(demoAtts, caseIDs(demos))
 	// 3) 黑盒用例：21 列契约 + 用例信息/平台确认列（与独立导出同列集）
-	if d.Blackbox, err = s.ExportBlackboxRows(ctx, ExportFilter{BatchID: batchID}); err != nil {
+	if d.Blackbox, d.BlackboxImages, err = s.ExportBlackboxRows(ctx, ExportFilter{BatchID: batchID}); err != nil {
 		return nil, err
 	}
 	// 4) 灰盒用例
@@ -453,9 +493,14 @@ func (s *Store) ExportBatch(ctx context.Context, batchID string) (*ExportBatchDa
 	if err != nil {
 		return nil, err
 	}
-	for _, c := range grays {
-		d.Graybox = append(d.Graybox, grayboxExportRow(c, grayRounds[c.ID]))
+	grayAtts, err := s.attachmentsByOwners(ctx, "graybox_case", caseIDs(grays))
+	if err != nil {
+		return nil, err
 	}
+	for _, c := range grays {
+		d.Graybox = append(d.Graybox, grayboxExportRow(c, grayRounds[c.ID], attCountText(grayAtts[c.ID])))
+	}
+	d.GrayboxImages = rowImagesFrom(grayAtts, caseIDs(grays))
 	// 5) 确认问题：终版口径 dev_verdict='是问题'
 	if d.Confirmed, err = s.exportConfirmedRows(ctx, batchID); err != nil {
 		return nil, err
@@ -486,9 +531,9 @@ func (f ExportFilter) caseScopeCond() (string, []any) {
 
 // ExportCaseRows 白盒 Demo / 灰盒用例独立导出行：行内容与批次全量导出对应 sheet 一致，
 // 前补「库名 / 扫描批次 / 归属方」三列上下文（独立导出可跨库跨批次跨归属方）。
-func (s *Store) ExportCaseRows(ctx context.Context, typ CaseType, filter ExportFilter) ([][]string, error) {
+func (s *Store) ExportCaseRows(ctx context.Context, typ CaseType, filter ExportFilter) ([][]string, RowImages, error) {
 	if typ != CaseDemo && typ != CaseGraybox {
-		return nil, fmt.Errorf("ExportCaseRows 仅支持 demo/graybox，收到 %q", typ)
+		return nil, nil, fmt.Errorf("ExportCaseRows 仅支持 demo/graybox，收到 %q", typ)
 	}
 	scope, args := filter.caseScopeCond()
 	// 批次上下文：batchID → [库名, 分支, 归属方]
@@ -498,26 +543,26 @@ func (s *Store) ExportCaseRows(ctx context.Context, typ CaseType, filter ExportF
 		LEFT JOIN vendors v ON v.id=l.vendor_id
 		WHERE b.deleted_at IS NULL AND l.deleted_at IS NULL`+scope, args...)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	batchCtx := map[string][3]string{}
 	for ctxRows.Next() {
 		var id, name, branch, vendor string
 		if err := ctxRows.Scan(&id, &name, &branch, &vendor); err != nil {
 			ctxRows.Close()
-			return nil, err
+			return nil, nil, err
 		}
 		batchCtx[id] = [3]string{name, branch, vendor}
 	}
 	ctxRows.Close()
 	if err := ctxRows.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	cases, err := s.queryCases(ctx, string(typ),
 		`t.batch_id IN (SELECT b.id FROM scan_batches b JOIN libraries l ON l.id=b.library_id
 			WHERE b.deleted_at IS NULL AND l.deleted_at IS NULL`+scope+`)`, args...)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	ownerType := "whitebox_demo"
 	if typ == CaseGraybox {
@@ -525,20 +570,24 @@ func (s *Store) ExportCaseRows(ctx context.Context, typ CaseType, filter ExportF
 	}
 	rounds, err := s.roundsTextBatch(ctx, ownerType, caseIDs(cases))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	atts, err := s.attachmentsByOwners(ctx, ownerType, caseIDs(cases))
+	if err != nil {
+		return nil, nil, err
 	}
 	out := [][]string{}
 	for _, c := range cases {
 		bc := batchCtx[c.BatchID]
 		var row []string
 		if typ == CaseDemo {
-			row = demoExportRow(c, rounds[c.ID])
+			row = demoExportRow(c, rounds[c.ID], attCountText(atts[c.ID]))
 		} else {
-			row = grayboxExportRow(c, rounds[c.ID])
+			row = grayboxExportRow(c, rounds[c.ID], attCountText(atts[c.ID]))
 		}
 		out = append(out, append([]string{bc[0], bc[1], bc[2]}, row...))
 	}
-	return out, nil
+	return out, rowImagesFrom(atts, caseIDs(cases)), nil
 }
 
 // linkedIssueText 用例的关联问题列文本：产物直关联 finding_key 在前（标注「产物」），

@@ -205,7 +205,8 @@ func (s *Store) roundsTextBatch(ctx context.Context, ownerType string, ownerIDs 
 		return out, nil
 	}
 	rows, err := s.DB.QueryContext(ctx, `
-		SELECT owner_id, round_no, status, COALESCE(fix_result,''), COALESCE(review_note,'')
+		SELECT owner_id, round_no, status, COALESCE(fix_result,''), COALESCE(review_note,''),
+		       COALESCE(reviewed_by,''), COALESCE(reviewed_at,0)
 		FROM fix_rounds
 		WHERE owner_type=? AND deleted_at IS NULL AND owner_id IN (SELECT value FROM json_each(?))
 		ORDER BY owner_id, round_no`, ownerType, toJSON(ownerIDs))
@@ -214,17 +215,28 @@ func (s *Store) roundsTextBatch(ctx context.Context, ownerType string, ownerIDs 
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var oid, st, res, note string
+		var oid, st, res, note, rvBy string
 		var no int
-		if err := rows.Scan(&oid, &no, &st, &res, &note); err != nil {
+		var rvAt int64
+		if err := rows.Scan(&oid, &no, &st, &res, &note, &rvBy, &rvAt); err != nil {
 			return nil, err
 		}
 		line := fmt.Sprintf("第%d轮｜%s", no, st)
 		if res != "" {
 			line += "｜" + res
 		}
-		if note != "" {
-			line += "（复核意见：" + note + "）"
+		if rvBy != "" || note != "" {
+			seg := "（复核"
+			if rvBy != "" {
+				seg += " " + rvBy
+				if rvAt > 0 {
+					seg += "·" + time.Unix(rvAt, 0).Format("01-02 15:04")
+				}
+			}
+			if note != "" {
+				seg += "：" + note
+			}
+			line += seg + "）"
 		}
 		if out[oid] != "" {
 			out[oid] += "\n"
