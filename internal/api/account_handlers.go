@@ -312,10 +312,10 @@ func (s *Server) listVendorsPublic(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, out)
 }
 
-// ---------- 账号申请审批（admin=我方申请；vendor_admin=本方申请） ----------
+// ---------- 账号申请审批（admin=全部申请总览并可审批任意归属；vendor_admin=本方申请） ----------
 
 func (s *Server) adminListRequests(w http.ResponseWriter, r *http.Request) {
-	out, err := s.st.ListAccountRequests(r.Context(), "ours")
+	out, err := s.st.ListAccountRequests(r.Context(), "") // 空串=全部（我方 ∪ 各供应商），admin 总览
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -353,7 +353,7 @@ func (s *Server) vendorRejectRequest(w http.ResponseWriter, r *http.Request) {
 	s.reviewRequest(w, r, false, "vendor")
 }
 
-// reviewRequest 审批公共路径。scope="vendor" 时限本供应商申请且要求 vendor_admin；否则 admin 审我方申请。
+// reviewRequest 审批公共路径。scope="vendor" 时限本供应商申请且要求 vendor_admin；否则为 admin 路径（admin 全权限，可审批任意归属的申请）。
 func (s *Server) reviewRequest(w http.ResponseWriter, r *http.Request, approve bool, scope string) {
 	id := auth.FromContext(r.Context())
 	rid, ok := pathID(r)
@@ -375,9 +375,6 @@ func (s *Server) reviewRequest(w http.ResponseWriter, r *http.Request, approve b
 			writeErr(w, 403, "无权审批该申请")
 			return
 		}
-	} else if ar.Org != "ours" {
-		writeErr(w, 403, "我方管理员仅审批我方申请")
-		return
 	}
 	rejectReason := ""
 	if !approve {

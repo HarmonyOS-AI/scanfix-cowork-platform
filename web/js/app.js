@@ -3949,13 +3949,14 @@ function renderAccounts(_s) {
       </div>
     </div>
     <div class="card">
-      <div class="card-h"><b>账号审批</b><span class="mono" style="font-weight:400">平台方账号申请（组织 ID 0）</span>
+      <div class="card-h"><b>账号审批</b><span class="mono" style="font-weight:400">全部申请（平台方 + 各供应商；通过即按申请人自填密码建号）</span>
         ${pendingReqs.length ? tag('t-warn', `${pendingReqs.length} 待审批`) : ''}</div>
       <div class="card-b" style="padding:0">
       <table>
-        <tr><th>用户名</th><th>姓名</th><th>角色</th><th>理由</th><th>申请时间</th><th>状态</th><th></th></tr>
+        <tr><th>用户名</th><th>归属</th><th>姓名</th><th>角色</th><th>理由</th><th>申请时间</th><th>状态</th><th></th></tr>
         ${admReqs.map((q) => `<tr>
           <td><b>${esc(q.username)}</b></td>
+          <td>${q.org === 'vendor' ? tag('t-purple', esc(q.vendor_name || '供应商')) : tag('t-pri', '平台方')}</td>
           <td>${esc(q.name || '—')}</td>
           <td>${esc(roleName(q.role))}</td>
           <td class="desc-cell" title="${esc(q.reason || '')}">${esc(q.reason || '—')}</td>
@@ -3965,7 +3966,7 @@ function renderAccounts(_s) {
             ? (ro ? '<span class="mono">—</span>' : `<button class="btn btn-sm btn-pri" onclick="admApprove('${q.id}')">通过</button>
                <button class="btn btn-sm" onclick="admReject('${q.id}')">驳回</button>`)
             : `<span class="mono">${esc(q.reviewer || '—')}</span>`}</td>
-        </tr>`).join('') || emptyRow(7)}
+        </tr>`).join('') || emptyRow(8)}
       </table>
       </div>
     </div>

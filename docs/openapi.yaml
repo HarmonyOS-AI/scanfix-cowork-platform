@@ -229,7 +229,7 @@ paths:
   /api/admin/account-requests:
     get:
       tags: [配置与管理]
-      summary: 账号申请列表（admin：我方申请）
+      summary: 账号申请列表（admin：全部归属总览——我方 ∪ 各供应商，含 vendor_name 归属列）
       responses:
         '200': { description: 申请数组（pending 在前） }
   /api/admin/account-requests/{id}/approve:
