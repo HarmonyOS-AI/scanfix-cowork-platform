@@ -599,8 +599,12 @@ function showLoginView(name) {
   Object.entries(map).forEach(([k, id]) => document.getElementById(id).classList.toggle('hidden', k !== name));
 }
 function showLogin() { showLoginView('login'); }
-// showChpw 首登/重置后强制改密（已登录但 must_change_pw）
-function showChpw() { showLoginView('chpw'); }
+// showChpw 首登/重置后强制改密（已登录但 must_change_pw）；副标题带出当前账号，避免不知道在给谁改密
+function showChpw() {
+  const disp = me && me.name && me.name !== me.username ? `${me.name}（${me.username}）` : (me ? me.username : '');
+  document.getElementById('chpw_sub').textContent = `当前账号：${disp}　·　首次登录需先修改密码`;
+  showLoginView('chpw');
+}
 // applySubmit 提交账号申请（免登录；成功展示查询码一次）
 async function applySubmit(e) {
   e.preventDefault();
