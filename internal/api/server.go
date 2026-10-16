@@ -323,13 +323,14 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		Secure: r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https",
 		MaxAge: int(s.am.SessionTTL().Seconds()),
 	})
-	writeJSON(w, 200, identityJSON(u.Username, u.Role, u.Org, u.VendorID, u.MustChangePw, false))
+	writeJSON(w, 200, identityJSON(u.Username, u.Role, u.Org, u.VendorID, u.MustChangePw, false, s.st.UserDisplayName(r.Context(), u.Username)))
 }
 
-// identityJSON 登录/me 统一响应体（权限 G1 §5：带 org/vendor_id/must_change_pw）。
-func identityJSON(username, role, org, vendorID string, mustChangePw, isToken bool) map[string]any {
+// identityJSON 登录/me 统一响应体（权限 G1 §5：带 org/vendor_id/must_change_pw；name=申请时登记的姓名，与用户名不同才非空）。
+func identityJSON(username, role, org, vendorID string, mustChangePw, isToken bool, name string) map[string]any {
 	return map[string]any{
 		"username":       username,
+		"name":           name,
 		"role":           role,
 		"org":            org,
 		"vendor_id":      vendorID,
@@ -348,7 +349,7 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 	id := auth.FromContext(r.Context())
-	writeJSON(w, 200, identityJSON(id.Username, id.Role, id.Org, id.VendorID, id.MustChangePw, id.IsToken))
+	writeJSON(w, 200, identityJSON(id.Username, id.Role, id.Org, id.VendorID, id.MustChangePw, id.IsToken, s.st.UserDisplayName(r.Context(), id.Username)))
 }
 
 // ---------- 公共 helper ----------

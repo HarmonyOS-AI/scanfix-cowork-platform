@@ -671,9 +671,11 @@ function initSide() {
 function showMain() {
   document.getElementById('loginBox').classList.add('hidden');
   document.getElementById('main').classList.remove('hidden');
-  document.getElementById('whoami').textContent = `${me.username}（${roleName(me.role)}）`;
-  // 头像取姓氏一个字（中文名首字符即姓；ASCII 用户名取首字母大写）
-  document.getElementById('avatar').textContent = [...me.username][0].toUpperCase();
+  // 展示名：申请时登记过姓名且与用户名不同 → 姓名（用户名）；否则用户名（新约定用户名即姓名）
+  const disp = me.name && me.name !== me.username ? `${me.name}（${me.username}）` : me.username;
+  document.getElementById('whoami').textContent = `${disp}（${roleName(me.role)}）`;
+  // 头像取姓氏一个字（展示名首字符即姓；ASCII 取首字母大写）
+  document.getElementById('avatar').textContent = [...(me.name || me.username)][0].toUpperCase();
   // admin/审计导航：admin 与我方 viewer（全局只读）可见；供应商不可见（权限设计 §9）
   const canSeeAdmin = isAdmin() || isViewer();
   document.getElementById('navAdmin').classList.toggle('hidden', !canSeeAdmin);

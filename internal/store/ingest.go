@@ -10,6 +10,28 @@ import (
 	"strings"
 )
 
+// pruneMissingKeys 收敛软删（与 UpsertTestSuite「文件中消失的用例软删」同口径）：
+// batch 下自然键不在本次解析集内的存量条目软删，保证库里只保留当前产物有效集合（2026-10-16 起，
+// 解决 review/crash 通道切换后旧键残留并集的问题）。keepWhere 为额外保留条件（白盒问题排除
+// case_found 转出问题——人工产物不归产物收敛管）。表名/列名仅接受代码内字面量。
+func pruneMissingKeys(ctx context.Context, tx *sql.Tx, table, keyCol, batchID string, keys []string, keepWhere string) error {
+	q := `UPDATE ` + table + ` SET deleted_at=strftime('%s','now') WHERE batch_id=? AND deleted_at IS NULL`
+	args := []any{batchID}
+	if keepWhere != "" {
+		q += ` AND NOT (` + keepWhere + `)`
+	}
+	if len(keys) > 0 {
+		ph := make([]string, len(keys))
+		for i, k := range keys {
+			ph[i] = "?"
+			args = append(args, k)
+		}
+		q += ` AND ` + keyCol + ` NOT IN (` + strings.Join(ph, ",") + `)`
+	}
+	_, err := tx.ExecContext(ctx, q, args...)
+	return err
+}
+
 // FindingIngest 一条待入库白盒问题（解析器输出）。
 type FindingIngest struct {
 	FindingKey        string
@@ -270,10 +292,12 @@ func (s *Store) UpsertFindings(ctx context.Context, batchID string, items []Find
 	}
 	defer func() { _ = tx.Rollback() }()
 	n := 0
+	keys := make([]string, 0, len(items))
 	for _, it := range items {
 		if it.FindingKey == "" {
 			continue
 		}
+		keys = append(keys, it.FindingKey)
 		if it.Title == "" {
 			it.Title = it.FindingKey
 		}
@@ -313,6 +337,10 @@ func (s *Store) UpsertFindings(ctx context.Context, batchID string, items []Find
 		}
 		n++
 	}
+	// 收敛：不在本次解析集内的旧键软删（排除 case_found 转出问题）
+	if err := pruneMissingKeys(ctx, tx, "whitebox_findings", "finding_key", batchID, keys, "problem_type='case_found'"); err != nil {
+		return n, err
+	}
 	if err := tx.Commit(); err != nil {
 		return n, err
 	}
@@ -327,10 +355,12 @@ func (s *Store) UpsertDemos(ctx context.Context, batchID string, items []DemoIng
 	}
 	defer func() { _ = tx.Rollback() }()
 	n := 0
+	keys := make([]string, 0, len(items))
 	for _, it := range items {
 		if it.CaseKey == "" {
 			continue
 		}
+		keys = append(keys, it.CaseKey)
 		var id string
 		err := tx.QueryRowContext(ctx,
 			`SELECT id FROM whitebox_demos WHERE batch_id=? AND case_key=? AND deleted_at IS NULL`,
@@ -356,6 +386,9 @@ func (s *Store) UpsertDemos(ctx context.Context, batchID string, items []DemoIng
 		}
 		n++
 	}
+	if err := pruneMissingKeys(ctx, tx, "whitebox_demos", "case_key", batchID, keys, ""); err != nil {
+		return n, err
+	}
 	if err := tx.Commit(); err != nil {
 		return n, err
 	}
@@ -370,10 +403,12 @@ func (s *Store) UpsertBlackboxCases(ctx context.Context, batchID string, items [
 	}
 	defer func() { _ = tx.Rollback() }()
 	n := 0
+	keys := make([]string, 0, len(items))
 	for _, it := range items {
 		if it.CaseKey == "" {
 			continue
 		}
+		keys = append(keys, it.CaseKey)
 		if it.Title == "" {
 			it.Title = it.CaseKey
 		}
@@ -404,6 +439,9 @@ func (s *Store) UpsertBlackboxCases(ctx context.Context, batchID string, items [
 		}
 		n++
 	}
+	if err := pruneMissingKeys(ctx, tx, "blackbox_cases", "case_key", batchID, keys, ""); err != nil {
+		return n, err
+	}
 	if err := tx.Commit(); err != nil {
 		return n, err
 	}
@@ -418,10 +456,12 @@ func (s *Store) UpsertGrayboxCases(ctx context.Context, batchID string, items []
 	}
 	defer func() { _ = tx.Rollback() }()
 	n := 0
+	keys := make([]string, 0, len(items))
 	for _, it := range items {
 		if it.CaseKey == "" {
 			continue
 		}
+		keys = append(keys, it.CaseKey)
 		var id string
 		err := tx.QueryRowContext(ctx,
 			`SELECT id FROM graybox_cases WHERE batch_id=? AND case_key=? AND deleted_at IS NULL`,
@@ -444,6 +484,9 @@ func (s *Store) UpsertGrayboxCases(ctx context.Context, batchID string, items []
 			return n, err
 		}
 		n++
+	}
+	if err := pruneMissingKeys(ctx, tx, "graybox_cases", "case_key", batchID, keys, ""); err != nil {
+		return n, err
 	}
 	if err := tx.Commit(); err != nil {
 		return n, err

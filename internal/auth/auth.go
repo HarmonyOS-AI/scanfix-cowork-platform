@@ -89,7 +89,11 @@ func NewManager(cfg *config.Config, st *store.Store) *Manager {
 func (m *Manager) SessionTTL() time.Duration { return m.ttl }
 
 // Login 校验 DB 账号（bcrypt；disabled_at 非空拒登），成功则建会话返回 token 与用户。
+// 用户名先过 ResolveLoginAlias：改名/姓名输入都能解析到当前用户名（管示例 与 demo_user 等价）。
 func (m *Manager) Login(ctx context.Context, username, password string) (token string, u *store.DBUser, ok bool) {
+	if resolved, err := m.st.ResolveLoginAlias(ctx, username); err == nil {
+		username = resolved
+	}
 	u, err := m.st.GetUserByUsername(ctx, username)
 	if err != nil || u == nil || u.DisabledAt != nil {
 		return "", nil, false

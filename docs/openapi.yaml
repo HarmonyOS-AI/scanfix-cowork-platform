@@ -60,7 +60,7 @@ paths:
   /api/auth/me:
     get:
       tags: [认证]
-      summary: 当前身份（含 org/vendor_id/must_change_pw）
+      summary: 当前身份（含 org/vendor_id/must_change_pw/name——name=申请时登记的姓名，与用户名不同才非空；登录支持用户名或姓名，改名后旧用户名仍可登录）
       responses:
         '200': { description: 身份信息 }
   /api/auth/logout:

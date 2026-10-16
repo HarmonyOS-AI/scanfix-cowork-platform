@@ -67,11 +67,11 @@ func ParseBatch(ctx context.Context, st *store.Store, gm *gitfetch.Manager, m *g
 		}
 	}
 
-	// 1. 白盒问题（review 优先，crash/malfunction 兜底）
+	// 1. 白盒问题（review 优先，crash/malfunction 兜底）；解析成功即入库（含空集）——空集也要触发收敛软删，保证只留当前产物有效集
 	findings, err := ParseWhitebox(r)
 	if err != nil {
 		fail("whitebox", err)
-	} else if len(findings) > 0 {
+	} else {
 		if _, err := st.UpsertFindings(ctx, b.ID, findings); err != nil {
 			fail("whitebox 入库", err)
 		}
@@ -87,11 +87,11 @@ func ParseBatch(ctx context.Context, st *store.Store, gm *gitfetch.Manager, m *g
 		}
 	}
 
-	// 2. 白盒 Bug Demo（依赖白盒问题做 finding 关联）
+	// 2. 白盒 Bug Demo（依赖白盒问题做 finding 关联）；空集同样入库触发收敛
 	demos, err := ParseBugDemo(r)
 	if err != nil {
 		fail("bugdemo", err)
-	} else if len(demos) > 0 {
+	} else {
 		keyMap, kerr := st.FindingIDMap(ctx, b.ID)
 		if kerr != nil {
 			fail("bugdemo 关联查询", kerr)
@@ -113,7 +113,7 @@ func ParseBatch(ctx context.Context, st *store.Store, gm *gitfetch.Manager, m *g
 	bbCases, err := ParseBlackbox(r)
 	if err != nil {
 		fail("blackbox", err)
-	} else if len(bbCases) > 0 {
+	} else {
 		if _, err := st.UpsertBlackboxCases(ctx, b.ID, bbCases); err != nil {
 			fail("blackbox 入库", err)
 		}
@@ -123,7 +123,7 @@ func ParseBatch(ctx context.Context, st *store.Store, gm *gitfetch.Manager, m *g
 	gbCases, err := ParseGraybox(r)
 	if err != nil {
 		fail("graybox", err)
-	} else if len(gbCases) > 0 {
+	} else {
 		if _, err := st.UpsertGrayboxCases(ctx, b.ID, gbCases); err != nil {
 			fail("graybox 入库", err)
 		}

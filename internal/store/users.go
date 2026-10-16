@@ -529,6 +529,47 @@ func (s *Store) CountPendingRequests(ctx context.Context, vendorID string) (int,
 	return n, err
 }
 
+// ResolveLoginAlias 登录输入兼容解析：输入不是现存用户名时，查最近一条已通过的申请记录
+// 做 用户名↔姓名 双向解析（改名兼容：demo_user→管示例 后，两个输入都解析到 管示例）。
+// 解析不出或候选账号不存在时原样返回 input（走正常「用户名或密码错误」）。
+func (s *Store) ResolveLoginAlias(ctx context.Context, input string) (string, error) {
+	u, err := s.GetUserByUsername(ctx, input)
+	if err != nil {
+		return "", err
+	}
+	if u != nil {
+		return input, nil
+	}
+	var cand string
+	// 申请用户名=input → 姓名（旧拼音用户名改名后仍可用旧名登录）
+	_ = s.DB.QueryRowContext(ctx,
+		`SELECT COALESCE(name,'') FROM account_requests WHERE username=? AND status='approved' ORDER BY created_at DESC LIMIT 1`, input).Scan(&cand)
+	if cand == "" {
+		// 姓名=input → 申请用户名（申请时分开填了姓名与拼音用户名的存量账号）
+		_ = s.DB.QueryRowContext(ctx,
+			`SELECT username FROM account_requests WHERE name=? AND status='approved' ORDER BY created_at DESC LIMIT 1`, input).Scan(&cand)
+	}
+	if cand == "" || cand == input {
+		return input, nil
+	}
+	u2, err := s.GetUserByUsername(ctx, cand)
+	if err != nil || u2 == nil {
+		return input, nil
+	}
+	return cand, nil
+}
+
+// UserDisplayName 展示用姓名：最近一条已通过申请里的 name；与用户名相同或查不到返回空串（前端不重复展示）。
+func (s *Store) UserDisplayName(ctx context.Context, username string) string {
+	var name string
+	_ = s.DB.QueryRowContext(ctx,
+		`SELECT COALESCE(name,'') FROM account_requests WHERE username=? AND status='approved' AND name<>'' ORDER BY created_at DESC LIMIT 1`, username).Scan(&name)
+	if name == username {
+		return ""
+	}
+	return name
+}
+
 type errUser string
 
 func (e errUser) Error() string { return string(e) }
