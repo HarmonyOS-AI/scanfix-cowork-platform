@@ -12,6 +12,9 @@ tags:
   - { name: 用例, description: 白盒 demo/黑盒/灰盒用例与执行确认 }
   - { name: 验证测试集, description: 开发提交的 fix_verify 测试集与验证点选 }
   - { name: 修复组, description: PR/commit 驱动的修复组、AI 预审与关联 }
+  - { name: 修复轮次, description: 问题/用例的多轮修复记录与测试复核 }
+  - { name: 附件, description: 测试图片附件（用例确认/轮次复核） }
+  - { name: 人员名册, description: 本方人员 GitCode login / git author ↔ 姓名映射 }
   - { name: 目标库 PR, description: 原库 PR 跟踪（白名单自动拉取 + 人工录入） }
   - { name: 统计, description: 漏斗/成员产出/库进度 }
   - { name: 同步, description: 手动触发与状态查询 }
@@ -639,12 +642,6 @@ paths:
       summary: 同步器状态（running/last_run_at/last_error）
       responses:
         '200': { description: 状态 }
-  /api/meta/problem-types:
-    get:
-      tags: [配置与管理]
-      summary: 问题类型枚举（确认面板下拉用；app_settings 配置，缺省内置 崩溃/功能异常/性能/兼容性）
-      responses:
-        '200': { description: 字符串数组 }
   /api/admin/problem-types:
     put:
       tags: [配置与管理]
@@ -694,6 +691,11 @@ paths:
       summary: 审计日志（admin；?limit= 等筛选）
       responses:
         '200': { description: 审计行数组 }
+    delete:
+      tags: [配置与管理]
+      summary: 清理审计日志（admin；?before=<Unix 秒> 物理删除该时刻之前记录；清理动作本身写一条审计）
+      responses:
+        '200': { description: '{purged}' }
   /api/fix-groups/{id}/precheck:
     post:
       tags: [修复组]
@@ -854,3 +856,93 @@ paths:
       responses:
         '200': { description: 已删除 }
         '404': { description: 映射不存在 }
+  /api/rounds:
+    get:
+      tags: [修复轮次]
+      summary: 修复轮次列表（登录+库可见；?owner_type=whitebox_finding/whitebox_demo/blackbox_case/graybox_case&owner_id= 必填）
+      responses:
+        '200': { description: 轮次数组（含轮次号/修复类别/方案/结果/issue链接/PR链接/复核状态/复核人） }
+    post:
+      tags: [修复轮次]
+      summary: 新增修复轮次（开发角色+库可写；body {owner_type, owner_id, fix_type?, fix_plan?, fix_result?, issue_url?, pr_url?}；轮次号自动 MAX+1；fix_type 枚举 lib/用例/无需修复/未修复）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [owner_type, owner_id]
+              properties:
+                owner_type: { type: string, enum: [whitebox_finding, whitebox_demo, blackbox_case, graybox_case] }
+                owner_id: { type: string }
+                fix_type: { type: string, description: 修复类别 lib/用例/无需修复/未修复 }
+                fix_plan: { type: string, description: 修复方案 }
+                fix_result: { type: string, description: 修复结果 }
+                issue_url: { type: string, description: 关联 issue 链接（手填 URL） }
+                pr_url: { type: string, description: 关联 PR 链接（手填 URL） }
+      responses:
+        '200': { description: '{id}' }
+        '403': { description: 需要开发角色或库不可写 }
+  /api/rounds/{id}:
+    put:
+      tags: [修复轮次]
+      summary: 编辑修复轮次（开发；编辑后复核状态重置回「待测试复核」）
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: 已保存 }
+        '404': { description: 轮次不存在 }
+    delete:
+      tags: [修复轮次]
+      summary: 删除修复轮次（开发；软删）
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: 已删除 }
+        '404': { description: 轮次不存在 }
+  /api/rounds/{id}/review:
+    post:
+      tags: [修复轮次]
+      summary: 测试复核最新一轮（测试角色+库可写；body {status, note}，status=修复成功/修复失败，失败必须填 note；复核结果反哺问题综合状态）
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: 已复核 }
+        '400': { description: 失败未填意见 }
+        '403': { description: 需要测试角色 }
+  /api/attachments:
+    get:
+      tags: [附件]
+      summary: 附件列表（登录+库可见；?owner_type=&owner_id=，owner_type 含 whitebox_demo/blackbox_case/graybox_case/fix_round）
+      responses:
+        '200': { description: 附件数组（id/文件名/大小/上传人/时间） }
+    post:
+      tags: [附件]
+      summary: 上传图片附件（dev/test+库可写；multipart/form-data 字段名 file；≤10MB，jpeg/png/gif/webp 按文件头嗅探）
+      responses:
+        '200': { description: '{id}' }
+        '400': { description: 非图片或超限 }
+  /api/attachments/{id}:
+    delete:
+      tags: [附件]
+      summary: 删除附件（dev/test+库可写；软删）
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: 已删除 }
+  /api/attachments/{id}/file:
+    get:
+      tags: [附件]
+      summary: 读取附件文件（登录+库可见；图片流）
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: 图片字节流 }
+        '404': { description: 不存在 }
+  /api/export/demo.xlsx:
+    get:
+      tags: [导出]
+      summary: 导出白盒 Demo 用例 Excel（?batch_id=|library_id= 限定范围；含测试/开发确认列与修复轮次列）
+      responses:
+        '200': { description: xlsx 文件 }
+  /api/export/graybox.xlsx:
+    get:
+      tags: [导出]
+      summary: 导出灰盒用例 Excel（?batch_id=|library_id= 限定范围；含测试/开发确认列与修复轮次列）
+      responses:
+        '200': { description: xlsx 文件 }

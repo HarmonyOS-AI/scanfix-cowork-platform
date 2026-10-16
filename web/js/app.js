@@ -788,6 +788,7 @@ function route() {
     case 'prs': return pagePRs();
     case 'stats': return pageStats();
     case 'listconf': return pageListConf();
+    case 'guide': return pageGuide();
     case 'admin':
       if (isAdmin() || isViewer()) return pageAdmin();
       renderInto(errHint('需要管理员权限'));
@@ -4484,7 +4485,159 @@ async function submitAddBatch(libID) {
   } catch (err) { alert(err.message); }
 }
 
+// ==================== 13. 使用说明 #/guide（全员可见；概念/角色/流程/供应商专栏/API 用法 + 内嵌 Swagger） ====================
+function pageGuide() {
+  const _s = PG._seq;
+  setNav('guide'); setCrumb('使用说明');
+  const H = (id, t) => `<div class="card" id="${id}"><div class="card-h"><b>${t}</b></div><div class="card-b">`;
+  renderIntoS(_s, `
+  <div class="filter-bar" style="position:sticky;top:0;z-index:5;background:var(--bg)">
+    <span class="muted" style="font-size:12px">直达：</span>
+    ${[['g-intro', '平台简介'], ['g-role', '角色权限'], ['g-flow', '操作流程'], ['g-vendor', '供应商指南'], ['g-api', 'API 用法'], ['g-apidoc', '完整 API 文档']]
+      .map(([i, t]) => `<a href="javascript:void(0)" onclick="document.getElementById('${i}').scrollIntoView({behavior:'smooth'})">${t}</a>`).join(' · ')}
+  </div>
+
+  ${H('g-intro', '这个平台是干什么的')}
+    <p>VOD-SCAN 扫描修复协作平台：平台方定时拉取扫描仓（私仓 B）的扫描分支，解析产物（<b>白盒问题 / 白盒 Demo / 黑盒用例 / 灰盒用例</b>），
+    开发/测试在网页上确认问题与执行用例，跟踪修复 commit 与 PR，直至修复闭环。</p>
+    <table>
+      <tr><th>名词</th><th>含义</th></tr>
+      <tr><td>目标仓（A）</td><td>原始开源仓（EXAMPLE-RN / EXAMPLE-Flutter / EXAMPLE-Application 等组织），修复最终以 PR 合入这里</td></tr>
+      <tr><td>扫描仓（B）</td><td>gitcode.com/example-scan 组织下的私仓副本，扫描输入与修复 commit 的落点，平台只拉 B</td></tr>
+      <tr><td>扫描批次</td><td>库 × 扫描分支（如 br_rnoh0.72_0923），框架版本/批次日期人工标注</td></tr>
+      <tr><td>四类发现</td><td>白盒问题、白盒 Demo、黑盒用例、灰盒用例——都是「候选」，确认后才成为正式问题</td></tr>
+      <tr><td>确认问题</td><td>白盒开发判「是问题」+ 用例转出的问题，进入问题总表跟踪修复</td></tr>
+      <tr><td>修复组</td><td>修复 PR / commit 按相似度聚合的组，AI 预审建议关联到问题，组级一次确认</td></tr>
+      <tr><td>修复轮次</td><td>问题/用例上的多轮修复记录（方案/结果/关联 issue、PR 链接），测试复核定论</td></tr>
+      <tr><td>验证测试集</td><td>开发在扫描仓分支提交 fix_verify/test-cases.json，平台解析、测试点选验证</td></tr>
+    </table>
+  </div>
+
+  ${H('g-role', '角色与权限速查')}
+    <table>
+      <tr><th>阵营</th><th>角色</th><th>能做什么</th></tr>
+      <tr><td rowspan="4">平台方（甲方）</td><td><b>admin</b></td><td>全局最高权限：全部库可见可改、注册库/批次、分配供应商、账号/供应商管理、审计备份、同步与重排</td></tr>
+      <tr><td><b>viewer</b></td><td>全局只读：能看所有数据与管理页，不能改任何数据（防误删误改）</td></tr>
+      <tr><td><b>dev / test</b></td><td>与供应商开发/测试同操作，但<b>只能改未分配给供应商的库</b>；已分配的库只读</td></tr>
+      <tr><td colspan="2" class="muted">平台方账号由 admin 在「账号管理」创建，或登录页申请（组织选平台方）由 admin 审批</td></tr>
+      <tr><td rowspan="3">供应商（乙方，可多家）</td><td><b>管理员</b></td><td>本方库的开发+测试全部操作；建/停本方账号、审批本方申请、指派责任人、维护本方人员名册</td></tr>
+      <tr><td><b>开发</b></td><td>本方库：确认白盒问题、用例开发确认、转出问题、填修复轮次、关联修复组、录入 PR</td></tr>
+      <tr><td><b>测试</b></td><td>本方库：用例测试执行（现象+图片）、转出问题、修复轮次复核、验证测试集点选</td></tr>
+    </table>
+    <div class="hint blue">隔离规则：供应商之间库互不可见；一库只归属一家供应商，可改派/收回（收回即不可见，数据保留）；
+    开发和测试可以互相查看对方填写的内容，但不能代填对方角色字段。</div>
+  </div>
+
+  ${H('g-flow', '操作主流程（问题旅程）')}
+    <table>
+      <tr><th>步骤</th><th>谁</th><th>在哪操作</th><th>说明</th></tr>
+      <tr><td>1. 等数据</td><td>平台方</td><td>库与批次·同步</td><td>注册库与批次后平台定时拉取解析；新扫描分支自动注册+人工确认</td></tr>
+      <tr><td>2. 确认问题</td><td>开发</td><td>批次 → 白盒问题</td><td>逐条判定是/非问题，填类型/等级/根因/修复方案/相关资料（鸿蒙官方文档等证据）</td></tr>
+      <tr><td>3. 执行用例</td><td>测试→开发</td><td>批次 → 白盒Demo/黑盒/灰盒</td><td>测试填执行结果与现象（可传图片）；开发确认「库问题/用例问题/非问题」；不通过可转出/关联问题</td></tr>
+      <tr><td>4. 修复</td><td>开发</td><td>详情页 → 修复轮次</td><td>每轮修复登记方案/结果/关联 issue 与 PR 链接；修复分支推扫描仓后平台聚合修复组</td></tr>
+      <tr><td>5. 复核闭环</td><td>测试</td><td>修复轮次复核</td><td>测试复核最新一轮（成功/失败+意见+图片）；成功抬「修复完成」，失败压回「修复中」</td></tr>
+      <tr><td>6. 验证</td><td>开发/测试</td><td>验证测试集</td><td>开发提交 fix_verify 测试集，测试逐条点选验证</td></tr>
+      <tr><td>7. PR 落地</td><td>开发</td><td>目标库 PR</td><td>白名单作者的 PR 自动拉取，也可人工录入；合并即闭环</td></tr>
+    </table>
+  </div>
+
+  ${H('g-vendor', '供应商使用指南（详细）')}
+    <div class="subttl">① 账号从哪来（两种方式）</div>
+    <table>
+      <tr><th>方式</th><th>流程</th></tr>
+      <tr><td>申请制</td><td>登录页「申请账号」→ 选阵营「供应商」→ 填<b>组织 ID</b>（一串数字，平台方分配时告知，不暴露公司名）→ 供应商管理员或平台 admin 审批通过即可登录</td></tr>
+      <tr><td>直接建号</td><td>供应商管理员在「账号管理 → 新建本方账号」直接创建开发/测试账号；可留空自动生成临时密码（首登强制改密）</td></tr>
+    </table>
+    <div class="subttl">② 库怎么到我们手上</div>
+    <p>平台 admin 在工作台按标签/类型筛选后勾选（表头复选框=全选筛选结果）→「分配给供应商」。分配后你们立即可见这些库的<b>全部数据</b>（含历史确认）。
+    一库一家；平台方可改派或收回，<b>收回后你们立即不可见，数据保留在平台</b>。</p>
+    <div class="subttl">③ 供应商管理员日常</div>
+    <table>
+      <tr><th>事项</th><th>位置</th></tr>
+      <tr><td>建号 / 停用 / 重置密码 / 审批申请</td><td>账号管理（本方）</td></tr>
+      <tr><td>指派开发与测试责任人（支持表头全选批量）</td><td>账号管理 → 责任人指派（本方库）</td></tr>
+      <tr><td>登记本方人员名册</td><td>账号管理 → 本方人员名册</td></tr>
+    </table>
+    <div class="hint">人员名册 = 「收不收」的过滤器：把你们开发/测试的 <b>GitCode 登录名</b>（PR 作者口径）和 <b>git author</b>（commit 口径）登记进来，
+    平台只收取名册人员的修复 commit 和 PR。<b>开始修复前务必先登记名册</b>，否则推的修复不会被平台跟踪。</div>
+    <div class="subttl">④ 开发日常</div>
+    <table>
+      <tr><th>事项</th><th>说明</th></tr>
+      <tr><td>确认白盒问题</td><td>问题详情右侧面板：判定（是/非问题）、问题类型、等级、根因/影响/优先级分析、修复方案、相关资料（填鸿蒙官方文档等证据链接；issue/PR 链接放修复轮次）</td></tr>
+      <tr><td>用例开发确认</td><td>测试执行后开发判「库问题/用例问题/非问题」；不通过的用例可<b>转出问题</b>（编辑后进入确认问题）或<b>关联既有问题</b>（一用例可挂多问题）</td></tr>
+      <tr><td>修复轮次</td><td>详情页「修复轮次」卡：每轮填修复类别/方案/结果 + <b>关联 issue 链接、关联 PR 链接</b>（可手填 URL）；编辑后轮次回到「待测试复核」</td></tr>
+      <tr><td>修复 commit / PR</td><td>修复提交推到<b>扫描仓的修复分支</b>即可，平台定时拉取并聚合修复组；PR 对白名单作者自动拉取，漏了可在「目标库 PR」人工录入</td></tr>
+      <tr><td>修复组确认</td><td>修复组列表：AI 预审会建议关联的问题，组级四个下拉一次确认；也可在问题详情反向挂到修复组</td></tr>
+    </table>
+    <div class="subttl">⑤ 测试日常</div>
+    <table>
+      <tr><th>事项</th><th>说明</th></tr>
+      <tr><td>用例执行</td><td>三类用例详情右侧：执行结果（通过/不通过/阻塞/未测）+ 测试现象 + <b>图片附件</b>（真机截图，≤10MB）；开发确认节默认折叠避免干扰</td></tr>
+      <tr><td>转出问题</td><td>不通过的用例：转出新问题（可编辑标题/描述/等级）或关联到已有问题；解除关联在「关联」卡里操作</td></tr>
+      <tr><td>修复复核</td><td>开发填了轮次后出现「复核」按钮（仅最新一轮）：判修复成功/失败，<b>失败必填意见</b>，可传图片；复核结果直接改问题综合状态</td></tr>
+      <tr><td>验证测试集</td><td>「验证测试集」页按库/批次点选逐条验证</td></tr>
+    </table>
+    <div class="subttl">⑥ 你们看不到 / 不能做的</div>
+    <p>别家供应商的库与数据；平台方的账号、供应商列表、审计日志；注册/删除库与批次；问题类型枚举的删除（可在确认面板快捷新增）。
+    批次推送人在你们视角显示 git 原名（不做平台别名映射）。</p>
+  </div>
+
+  ${H('g-api', 'API 用法（自动化 / 脚本集成）')}
+    <div class="subttl">认证（三选一）</div>
+    <table>
+      <tr><th>方式</th><th>用法</th><th>适用</th></tr>
+      <tr><td>Cookie 会话</td><td>POST /api/auth/login 拿 cookie，后续请求带 -b</td><td>临时脚本、个人账号权限</td></tr>
+      <tr><td>Bearer Token</td><td>请求头 <span class="mono">Authorization: Bearer &lt;token&gt;</span></td><td rowspan="2">CI / 定时任务；token 由平台方在服务器 config.json 的 tokens 段签发（role=admin，不走用户体系）</td></tr>
+      <tr><td>X-API-Token</td><td>请求头 <span class="mono">X-API-Token: &lt;token&gt;</span></td></tr>
+    </table>
+    <div class="subttl">通用约定</div>
+    <p>请求/响应均为 JSON；错误统一 <span class="mono">{"error":"..."}</span>；列表分页 <span class="mono">?page=1&page_size=50</span>（默认 50）；
+    写操作按账号角色与库归属校验，越权返回 403。</p>
+    <div class="subttl">常用示例（BASE 换成平台地址，如 https://203.0.113.10:8081）</div>
+    <pre class="raw"># 登录（cookie 会话）
+curl -k -c cj.txt -X POST "$BASE/api/auth/login" -H 'Content-Type: application/json' \
+  -d '{"username":"gs1_dev","password":"****"}'
+
+# 查：筛选待确认白盒问题（分页）
+curl -k -b cj.txt "$BASE/api/findings?verdict=%E5%BE%85%E7%A1%AE%E8%AE%A4&page=1&page_size=50"
+
+# 查：某库全部批次 / 某批次用例
+curl -k -b cj.txt "$BASE/api/libraries/<库ID>/batches"
+curl -k -b cj.txt "$BASE/api/batches/<批次ID>/cases?type=blackbox"
+
+# 改（开发确认一条问题）
+curl -k -b cj.txt -X PUT "$BASE/api/findings/<问题ID>/dev-confirm" -H 'Content-Type: application/json' \
+  -d '{"verdict":"是问题","problem_type":"崩溃","severity":"L1","root_cause":"...","fix_plan":"..."}'
+
+# 增（登记修复轮次，带关联 issue / PR 链接）
+curl -k -b cj.txt -X POST "$BASE/api/rounds" -H 'Content-Type: application/json' \
+  -d '{"owner_type":"whitebox_finding","owner_id":"<问题ID>","fix_type":"lib","fix_plan":"...","pr_url":"https://gitcode.com/.../pulls/12"}'
+
+# 增（人工录入目标库 PR）
+curl -k -b cj.txt -X POST "$BASE/api/upstream-prs" -H 'Content-Type: application/json' \
+  -d '{"library_id":"<库ID>","pr_url":"https://gitcode.com/.../pulls/12","title":"fix: ..."}'
+
+# 删（软删一条轮次 / 一条 PR）
+curl -k -b cj.txt -X DELETE "$BASE/api/rounds/<轮次ID>"
+curl -k -b cj.txt -X DELETE "$BASE/api/upstream-prs/<PR ID>"
+
+# 导出（批次全量 5 sheet；或按筛选导白盒/黑盒/Demo/灰盒）
+curl -k -b cj.txt "$BASE/api/export/batch.xlsx?batch_id=<批次ID>" -o batch.xlsx
+
+# 运维 token 直连（免登录，admin 权限）
+curl -k -H "Authorization: Bearer <token>" "$BASE/api/stats"</pre>
+    <p class="muted" style="font-size:12px">全部 89 个端点的参数与响应见下方内嵌文档；机器可读规范：
+    <a href="/api/openapi.yaml" target="_blank">/api/openapi.yaml</a>　独立页：<a href="/api/docs" target="_blank">/api/docs</a></p>
+  </div>
+
+  ${H('g-apidoc', '完整 API 文档（Swagger UI，实时同源）')}
+    <iframe src="/api/docs" style="width:100%;height:860px;border:1px solid var(--line);border-radius:8px;background:#fff" title="scanfix API 文档"></iframe>
+    <div class="muted" style="font-size:12px;margin-top:6px">Swagger UI 已本地化同源服务，无外部 CDN 依赖；也可用上方直链独立打开。</div>
+  </div>`);
+}
+
 // ---------- 初始化：已登录则直接进主界面 ----------
+
 initSide(); // 恢复侧栏收缩状态
 (async () => {
   try {

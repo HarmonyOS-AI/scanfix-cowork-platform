@@ -117,10 +117,11 @@ func gzipMiddleware(next http.Handler) http.Handler {
 }
 
 // securityHeaders 基础安全响应头（SPA 内联脚本多，严格 CSP 暂不上）。
+// X-Frame-Options=SAMEORIGIN：允许同源 iframe（使用说明页内嵌 /api/docs Swagger），仍禁跨站嵌套。
 func securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 		w.Header().Set("Referrer-Policy", "same-origin")
 		next.ServeHTTP(w, r)
 	})
