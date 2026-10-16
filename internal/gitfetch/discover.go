@@ -494,7 +494,7 @@ func inferTypeTags(parentOrg, name string) (typ, tags string) {
 		return "sdk", "SDK高优先级"
 	}
 	switch {
-	case strings.HasPrefix(name, "rntpc_"):
+	case strings.HasPrefix(name, "rntpc_") || strings.HasPrefix(name, "react-native-"):
 		return "rn", ""
 	case strings.HasPrefix(name, "fluttertpc_") || strings.HasPrefix(name, "flutter_"):
 		return "flutter", "flutter高优先级"
