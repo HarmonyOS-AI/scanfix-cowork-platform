@@ -121,6 +121,7 @@ function arrangedCols(listKey, columns) {
 function tableHTML(listKey, columns, rows, sortState, rowAttrs) {
   const cols = arrangedCols(listKey, columns);
   const th = (c) => {
+    if (c.thRaw !== undefined) return `<th style="${c.thStyle || ''}">${c.thRaw}</th>`;
     if (!c.sortable || !sortState) return `<th style="${c.thStyle || ''}">${esc(c.label)}</th>`;
     const arrow = sortState.sort === c.key ? (sortState.desc ? ' ▾' : ' ▴') : '';
     return `<th data-sort="${c.key}" style="${c.thStyle || ''}">${esc(c.label)}${arrow}</th>`;
@@ -831,11 +832,21 @@ const DASH_COLUMNS = [
   } },
 ];
 LISTCOLS.dash = { label: '工作台 · 库列表', columns: DASH_COLUMNS };
-// DASH_CHK 勾选列（仅 admin 拼入列首；批量指派/删除用）
+// DASH_CHK 勾选列（仅 admin 拼入列首；批量指派/删除用；表头全选框=勾选当前筛选结果全部行）
 const DASH_CHK = { key: '_chk', label: '', always: true, thStyle: 'width:30px',
+  thRaw: '<input type="checkbox" id="libchkAll" title="全选当前筛选结果">',
   render: (r) => `<input type="checkbox" class="libchk" value="${r.l.id}" onclick="event.stopPropagation()">` };
 // dashCheckedLibs：当前勾选库 id 列表
 function dashCheckedLibs() { return [...document.querySelectorAll('.libchk:checked')].map((c) => c.value); }
+// syncDashChk：刷新表头全选框状态（含半选）与「已选 N / M」计数
+function syncDashChk() {
+  const boxes = [...document.querySelectorAll('.libchk')];
+  const n = boxes.filter((b) => b.checked).length;
+  const cnt = document.getElementById('dashSelCnt');
+  if (cnt) cnt.textContent = `已选 ${n} / ${boxes.length}`;
+  const all = document.getElementById('libchkAll');
+  if (all) { all.checked = n > 0 && n === boxes.length; all.indeterminate = n > 0 && n < boxes.length; }
+}
 // openAssignOwner：勾选后指派（弹窗只填人名，不在弹窗里挑库）
 function openAssignOwner(role) {
   const ids = dashCheckedLibs();
@@ -1016,7 +1027,8 @@ async function pageDash() {
         ${isAdmin() ? `<button class="btn btn-sm" id="assignVendorBtn">分配给供应商…</button>
         <button class="btn btn-sm" id="revokeVendorBtn">收回分配</button>
         <button class="btn btn-sm" id="batchDelLibs" style="color:var(--bad)">批量删除</button>` : ''}
-        <span class="muted" style="font-size:12px">勾选行后批量操作${isAdmin() ? '；批量删除为软删级联，需二次确认' : '（仅本方库）'}</span>
+        <span class="muted" style="font-size:12px">勾选行后批量操作（表头复选框=全选筛选结果）${isAdmin() ? '；批量删除为软删级联，需二次确认' : '（仅本方库）'}</span>
+        <span class="mono" style="font-size:12px" id="dashSelCnt"></span>
       </div>` : ''}
       <div class="card">
         <div class="card-h"><b>库列表</b><span class="mono" style="font-weight:400">${sorted.length} / ${libs.length} 库</span></div>
@@ -1027,6 +1039,14 @@ async function pageDash() {
     if (_s !== PG._seq) return;
     bindMS(document.getElementById('content'));
     bindSort(document.getElementById('dashTableBox'), df, pageDash);
+    // 全选/计数：表头框勾选当前筛选结果全部行；行框变化联动表头半选态与计数
+    const libchkAll = document.getElementById('libchkAll');
+    if (libchkAll) libchkAll.onchange = () => {
+      document.querySelectorAll('.libchk').forEach((b) => { b.checked = libchkAll.checked; });
+      syncDashChk();
+    };
+    document.querySelectorAll('.libchk').forEach((b) => { b.onchange = syncDashChk; });
+    syncDashChk();
     const apply = () => {
       df.type = document.getElementById('d_type').value;
       df.vendor = (document.getElementById('d_vendor') || {}).value || '';
@@ -2038,7 +2058,7 @@ const PH = {
   cause: '故障模式提炼结构：\n1. 故障模式归类：空引用/生命周期时序/并发竞态/资源泄漏/内存异常/API误用/参数边界/版本兼容/状态同步/异常处理缺失/其他\n2. 触发条件：操作路径 + 前置状态 + 数据特征\n3. 故障点：文件:行/函数，错误码或现象\n4. 根因链：直接原因 → 根本原因（设计/契约/时序/分支遗漏）\n5. 调用链：入口 → 关键节点 → 故障点\n6. 同类预防：约束/评审点/静态检查建议',
   priority: '优先级判定依据：\n1. 阻塞面：是否阻塞测试/发布/用户主流程\n2. 影响面与严重度的对应\n3. 修复依赖（前置问题/外部依赖）\n4. 建议修复时点/版本',
   fixplan: '修复方案要点：\n1. 改动点：文件/函数/关键代码\n2. 思路与取舍（为何选此方案）\n3. 兼容性影响（API/行为变化）\n4. 回归风险与验证方式\n5. 同类问题排查建议',
-  links: '链接/资料，每行一条（issue/PR/文档/日志/复现视频）',
+  links: '支撑上述分析结论的参考证据，每行一条：\n1. 鸿蒙官方文档链接（API 行为约束/生命周期/版本差异说明）\n2. 规范条款、源码出处、同类问题分析等其他支撑材料\n（issue/PR 链接请填到「修复轮次」；日志写在「补充说明」）',
   // 说明/备注：与上方结构化字段的分工说明（2026-10-14 用户反馈意图不清）
   devNote: '补充说明：判定理由的补充、与上方字段不便归类的信息。\n（类型/影响/根因/优先级/修复方案请写在对应字段，别堆在这里）',
   testNote: '测试现象：真机上实际看到的现象、复现路径、与预期的差异。\n判「不通过」时请写清实际现象（供开发定位与复核）',
@@ -4131,7 +4151,7 @@ async function pageVendorAcct() {
             <div class="f-actions" style="align-self:flex-end"><button class="btn btn-pri btn-sm" onclick="vaAssignOwners()">保存指派</button></div>
           </div>
           <table>
-            <tr><th style="width:30px"></th><th>库</th><th>当前开发</th><th>当前测试</th></tr>
+            <tr><th style="width:30px"><input type="checkbox" id="vaAll" title="全选本方库"></th><th>库</th><th>当前开发</th><th>当前测试</th></tr>
             ${libs.map((l) => `<tr>
               <td><input type="checkbox" class="va-libchk" value="${l.id}"></td>
               <td><b>${esc(l.name)}</b></td>
@@ -4140,6 +4160,10 @@ async function pageVendorAcct() {
           </table>` : '<div class="empty">暂无分配到本方的库</div>'}
         </div>
       </div>`);
+    // 全选本方库（责任人指派卡）
+    const vaAll = document.getElementById('vaAll');
+    if (vaAll) vaAll.onchange = () =>
+      document.querySelectorAll('.va-libchk').forEach((b) => { b.checked = vaAll.checked; });
   } catch (err) { pageError(err); }
 }
 // vaAssignOwners 供应商管理员指派本方库责任人（assign-owners 已降权：后端逐库校验归属）
