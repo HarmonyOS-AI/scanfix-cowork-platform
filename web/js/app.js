@@ -680,6 +680,19 @@ function showMain() {
   document.getElementById('whoami').textContent = `${disp}（${roleName(me.role)}）`;
   // 头像取姓氏一个字（展示名首字符即姓；ASCII 取首字母大写）
   document.getElementById('avatar').textContent = [...(me.name || me.username)][0].toUpperCase();
+  // 临时密码「建议改密」提示条（非强制；关闭后本次会话不再出现——sessionStorage）
+  const oldBar = document.getElementById('pwHintBar');
+  if (oldBar) oldBar.remove();
+  if (me.suggest_change_pw && !sessionStorage.getItem('pwHintOff')) {
+    const bar = document.createElement('div');
+    bar.id = 'pwHintBar';
+    bar.className = 'hint';
+    bar.style.cssText = 'border-radius:0;margin:0;display:flex;align-items:center;gap:8px';
+    bar.innerHTML = '<span>当前使用的是管理员下发的临时密码，建议尽快在右上角「修改密码」更换。</span><div class="spacer"></div><button class="btn btn-sm">知道了</button>';
+    const topbar = document.querySelector('.topbar');
+    topbar.parentNode.insertBefore(bar, topbar.nextSibling);
+    bar.querySelector('button').onclick = () => { sessionStorage.setItem('pwHintOff', '1'); bar.remove(); };
+  }
   // admin/审计导航：admin 与我方 viewer（全局只读）可见；供应商不可见（权限设计 §9）
   const canSeeAdmin = isAdmin() || isViewer();
   document.getElementById('navAdmin').classList.toggle('hidden', !canSeeAdmin);

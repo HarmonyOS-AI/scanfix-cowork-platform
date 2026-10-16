@@ -473,6 +473,7 @@ CREATE TABLE IF NOT EXISTS users (
   vendor_id      TEXT REFERENCES vendors(id),
   role           TEXT NOT NULL CHECK (role IN ('admin','viewer','dev','test','vendor_admin')),
   must_change_pw INTEGER NOT NULL DEFAULT 0, -- 1=首登强制改密
+  suggest_change_pw INTEGER NOT NULL DEFAULT 0, -- 1=临时密码建议改密（登录后提示条，不强制；改密成功自动清）
   created_by     TEXT,
   created_at     INTEGER NOT NULL DEFAULT (strftime('%s','now')),
   updated_at     INTEGER NOT NULL DEFAULT (strftime('%s','now')),

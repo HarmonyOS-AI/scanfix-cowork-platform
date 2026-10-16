@@ -645,6 +645,16 @@ var migrations = []migration{
 			return nil
 		},
 	},
+	{
+		// 临时密码「建议改密」标记：登录后顶部提示条（非强制，区别于 must_change_pw 的首登拦截），改密成功自动清。
+		ID: "0030_suggest_change_pw",
+		Up: func(ctx context.Context, d *sql.DB) error {
+			if _, err := d.ExecContext(ctx, `ALTER TABLE users ADD COLUMN suggest_change_pw INTEGER NOT NULL DEFAULT 0`); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+				return err
+			}
+			return nil
+		},
+	},
 }
 
 // runMigrations 按 schema_migrations 台账幂等重放未应用的迁移；迁移前对当前库做 VACUUM INTO 快照。

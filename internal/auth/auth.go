@@ -20,12 +20,13 @@ const CookieName = "sfx_session"
 
 // Identity 当前请求身份。
 type Identity struct {
-	Username     string
-	Role         string // admin | viewer | dev | test | vendor_admin
-	Org          string // ours | vendor
-	VendorID     string // org=vendor 时的供应商公司 id
-	MustChangePw bool   // 首登强制改密（仅放行改密接口）
-	IsToken      bool   // true=API Token（config 运维 token），false=UI 会话
+	Username        string
+	Role            string // admin | viewer | dev | test | vendor_admin
+	Org             string // ours | vendor
+	VendorID        string // org=vendor 时的供应商公司 id
+	MustChangePw    bool   // 首登强制改密（仅放行改密接口）
+	SuggestChangePw bool   // 临时密码建议改密（登录后提示条，不强制）
+	IsToken         bool   // true=API Token（config 运维 token），false=UI 会话
 }
 
 func (i *Identity) IsAdmin() bool       { return i != nil && i.Role == "admin" }
@@ -144,12 +145,13 @@ func (m *Manager) resolveSession(ctx context.Context, token string) (*Identity, 
 		return nil, false
 	}
 	return &Identity{
-		Username:     u.Username,
-		Role:         u.Role,
-		Org:          u.Org,
-		VendorID:     u.VendorID,
-		MustChangePw: u.MustChangePw,
-		IsToken:      false,
+		Username:        u.Username,
+		Role:            u.Role,
+		Org:             u.Org,
+		VendorID:        u.VendorID,
+		MustChangePw:    u.MustChangePw,
+		SuggestChangePw: u.SuggestChangePw,
+		IsToken:         false,
 	}, true
 }
 

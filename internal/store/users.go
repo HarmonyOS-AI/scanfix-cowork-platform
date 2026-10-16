@@ -16,17 +16,18 @@ const OursOrgCode = "0"
 
 // DBUser 一个登录账号。
 type DBUser struct {
-	ID           string `json:"id"`
-	Username     string `json:"username"`
-	PasswordHash string `json:"-"`
-	Org          string `json:"org"` // ours | vendor
-	VendorID     string `json:"vendor_id,omitempty"`
-	VendorName   string `json:"vendor_name,omitempty"` // 列表联表带出
-	Role         string `json:"role"`                  // admin|viewer|dev|test|vendor_admin
-	MustChangePw bool   `json:"must_change_pw"`
-	CreatedBy    string `json:"created_by"`
-	CreatedAt    int64  `json:"created_at"`
-	DisabledAt   *int64 `json:"disabled_at,omitempty"`
+	ID              string `json:"id"`
+	Username        string `json:"username"`
+	PasswordHash    string `json:"-"`
+	Org             string `json:"org"` // ours | vendor
+	VendorID        string `json:"vendor_id,omitempty"`
+	VendorName      string `json:"vendor_name,omitempty"` // 列表联表带出
+	Role            string `json:"role"`                  // admin|viewer|dev|test|vendor_admin
+	MustChangePw    bool   `json:"must_change_pw"`
+	SuggestChangePw bool   `json:"suggest_change_pw"`
+	CreatedBy       string `json:"created_by"`
+	CreatedAt       int64  `json:"created_at"`
+	DisabledAt      *int64 `json:"disabled_at,omitempty"`
 }
 
 // ValidOrgRole org×role 联动校验（应用层，DB CHECK 尽力而为同款规则）：
@@ -54,11 +55,11 @@ func (s *Store) CountUsers(ctx context.Context) (int, error) {
 func (s *Store) GetUserByUsername(ctx context.Context, username string) (*DBUser, error) {
 	var u DBUser
 	var vendorID sql.NullString
-	var mustChange int
+	var mustChange, suggestChange int
 	err := s.DB.QueryRowContext(ctx, `
-		SELECT id,username,password_hash,org,vendor_id,role,must_change_pw,COALESCE(created_by,''),created_at,disabled_at
+		SELECT id,username,password_hash,org,vendor_id,role,must_change_pw,suggest_change_pw,COALESCE(created_by,''),created_at,disabled_at
 		FROM users WHERE username=? AND deleted_at IS NULL`, username).
-		Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Org, &vendorID, &u.Role, &mustChange, &u.CreatedBy, &u.CreatedAt, &u.DisabledAt)
+		Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Org, &vendorID, &u.Role, &mustChange, &suggestChange, &u.CreatedBy, &u.CreatedAt, &u.DisabledAt)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -67,6 +68,7 @@ func (s *Store) GetUserByUsername(ctx context.Context, username string) (*DBUser
 	}
 	u.VendorID = vendorID.String
 	u.MustChangePw = mustChange != 0
+	u.SuggestChangePw = suggestChange != 0
 	return &u, nil
 }
 
@@ -201,7 +203,7 @@ func (s *Store) SetUserPassword(ctx context.Context, id, hash string, mustChange
 		mc = 1
 	}
 	res, err := s.DB.ExecContext(ctx,
-		`UPDATE users SET password_hash=?,must_change_pw=? WHERE id=? AND deleted_at IS NULL`, hash, mc, id)
+		`UPDATE users SET password_hash=?,must_change_pw=?,suggest_change_pw=0 WHERE id=? AND deleted_at IS NULL`, hash, mc, id)
 	if err != nil {
 		return false, err
 	}
