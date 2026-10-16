@@ -4511,7 +4511,7 @@ function pageGuide() {
       <tr><td>修复轮次</td><td>问题/用例上的多轮修复记录（方案/结果/关联 issue、PR 链接），测试复核定论</td></tr>
       <tr><td>验证测试集</td><td>开发在扫描仓分支提交 fix_verify/test-cases.json，平台解析、测试点选验证</td></tr>
     </table>
-  </div>
+  </div></div>
 
   ${H('g-role', '角色与权限速查')}
     <table>
@@ -4526,7 +4526,7 @@ function pageGuide() {
     </table>
     <div class="hint blue">隔离规则：供应商之间库互不可见；一库只归属一家供应商，可改派/收回（收回即不可见，数据保留）；
     开发和测试可以互相查看对方填写的内容，但不能代填对方角色字段。</div>
-  </div>
+  </div></div>
 
   ${H('g-flow', '操作主流程（问题旅程）')}
     <table>
@@ -4539,7 +4539,7 @@ function pageGuide() {
       <tr><td>6. 验证</td><td>开发/测试</td><td>验证测试集</td><td>开发提交 fix_verify 测试集，测试逐条点选验证</td></tr>
       <tr><td>7. PR 落地</td><td>开发</td><td>目标库 PR</td><td>白名单作者的 PR 自动拉取，也可人工录入；合并即闭环</td></tr>
     </table>
-  </div>
+  </div></div>
 
   ${H('g-vendor', '供应商使用指南（详细）')}
     <div class="subttl">① 账号从哪来（两种方式）</div>
@@ -4580,7 +4580,7 @@ function pageGuide() {
     <div class="subttl">⑥ 你们看不到 / 不能做的</div>
     <p>别家供应商的库与数据；平台方的账号、供应商列表、审计日志；注册/删除库与批次；问题类型枚举的删除（可在确认面板快捷新增）。
     批次推送人在你们视角显示 git 原名（不做平台别名映射）。</p>
-  </div>
+  </div></div>
 
   ${H('g-api', 'API 用法（自动化 / 脚本集成）')}
     <div class="subttl">认证（三选一）</div>
@@ -4628,12 +4628,22 @@ curl -k -b cj.txt "$BASE/api/export/batch.xlsx?batch_id=<批次ID>" -o batch.xls
 curl -k -H "Authorization: Bearer <token>" "$BASE/api/stats"</pre>
     <p class="muted" style="font-size:12px">全部 89 个端点的参数与响应见下方内嵌文档；机器可读规范：
     <a href="/api/openapi.yaml" target="_blank">/api/openapi.yaml</a>　独立页：<a href="/api/docs" target="_blank">/api/docs</a></p>
-  </div>
+  </div></div>
 
   ${H('g-apidoc', '完整 API 文档（Swagger UI，实时同源）')}
-    <iframe src="/api/docs" style="width:100%;height:860px;border:1px solid var(--line);border-radius:8px;background:#fff" title="scanfix API 文档"></iframe>
+    <iframe id="apiDocFrame" src="/api/docs" style="width:100%;height:1200px;border:none;background:#fff" title="scanfix API 文档" onload="fitApiDocFrame()"></iframe>
     <div class="muted" style="font-size:12px;margin-top:6px">Swagger UI 已本地化同源服务，无外部 CDN 依赖；也可用上方直链独立打开。</div>
-  </div>`);
+  </div></div>`);
+}
+// fitApiDocFrame：同源 iframe 按内容撑高（去掉内层滚动条，避免与页面滚动嵌套）；
+// Swagger 展开/折叠端点会改内容高度，用 MutationObserver 跟随。
+function fitApiDocFrame() {
+  const f = document.getElementById('apiDocFrame');
+  if (!f || !f.contentDocument) return;
+  const doc = f.contentDocument;
+  const fit = () => { f.style.height = (doc.documentElement.scrollHeight + 20) + 'px'; };
+  fit();
+  new MutationObserver(fit).observe(doc.body, { childList: true, subtree: true, attributes: true });
 }
 
 // ---------- 初始化：已登录则直接进主界面 ----------
