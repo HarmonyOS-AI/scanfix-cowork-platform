@@ -497,7 +497,7 @@ func (l *ipRateLimiter) allow(ip string, limit int, window time.Duration) bool {
 
 var applyLimiter, applyStatusLimiter ipRateLimiter
 
-// applyAccount POST /api/auth/apply（免登录）：填 用户名/姓名/组织 ID(数字)/角色(dev|test)/理由/自填密码(≥8)。
+// applyAccount POST /api/auth/apply（免登录）：填 用户名(=姓名)/组织 ID(数字)/角色(dev|test)/理由/自填密码(≥8)。name 字段已废弃（2026-10-16 起用户名即姓名），传了也只存申请记录。
 // 组织 ID：0=我方；其余=供应商数字组织 ID（vendors.seq；不存在或已删除→模糊拒绝不回显）。
 func (s *Server) applyAccount(w http.ResponseWriter, r *http.Request) {
 	// 限流按真实客户端 IP（clientIP 读 X-Forwarded-For，nginx 反代下不退化为全站共享桶）

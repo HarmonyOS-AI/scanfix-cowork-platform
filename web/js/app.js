@@ -609,7 +609,7 @@ async function applySubmit(e) {
   const v = (x) => document.getElementById(x).value.trim();
   try {
     const r = await apiPost('/api/auth/apply', {
-      username: v('ap_user'), name: v('ap_name'), org_id: v('ap_org'),
+      username: v('ap_user'), org_id: v('ap_org'), // 用户名即姓名（2026-10-16 起不再单列姓名字段）
       role: document.getElementById('ap_role').value, reason: v('ap_reason'), password: document.getElementById('ap_pw').value,
     });
     const box = document.getElementById('ap_result');
@@ -869,7 +869,7 @@ function openAssignOwner(role) {
     <div class="modal-b">
       <div class="f-row"><label>已选 ${ids.length} 个库</label>
         <div class="mono" style="font-size:12px;max-height:120px;overflow:auto">${names.map(esc).join('<br>')}</div></div>
-      <div class="f-row"><label>${role === 'dev' ? '开发' : '测试'}负责人（留空=取消指派）</label><input type="text" id="as_name"></div>
+      <div class="f-row"><label>${role === 'dev' ? '开发' : '测试'}负责人（留空=取消指派）</label><input type="text" id="as_name" placeholder="姓名（登录用户名）"></div>
     </div>
     <div class="modal-f"><button class="btn" onclick="closeModal()">取消</button>
       <button class="btn btn-pri" onclick="submitAssignOwner('${role}')">指派</button></div>`);
@@ -969,7 +969,14 @@ async function pageDash() {
         if (!matchVendor(l, df.vendor)) return false;
         if (df.owner) {
           const o = df.owner.toLowerCase();
-          if (!((l.dev_owner || '').toLowerCase().includes(o) || (l.test_owner || '').toLowerCase().includes(o))) return false;
+          // 兼容匹配：原值（用户名）/别名映射后的中文名/反向展开（筛 login 命中中文名责任人）任一即可
+          const hit = (v) => {
+            if (!v) return false;
+            if (v.toLowerCase().includes(o) || aliasName(v).toLowerCase().includes(o)) return true;
+            const a = (PG.aliases || []).find((x) => x.platform_username === v);
+            return !!a && ((a.gitcode_login || '').toLowerCase().includes(o) || (a.git_author || '').toLowerCase().includes(o));
+          };
+          if (!hit(l.dev_owner) && !hit(l.test_owner)) return false;
         }
         if (df.tags.length && !df.tags.some((t) => (l.tags || '').split(',').map((x) => x.trim()).includes(t))) return false;
         if (df.todo.includes('有待确认修复组') && !(exMap[l.id]?.prog?.pending_groups > 0)) return false;
@@ -3953,11 +3960,10 @@ function renderAccounts(_s) {
         ${pendingReqs.length ? tag('t-warn', `${pendingReqs.length} 待审批`) : ''}</div>
       <div class="card-b" style="padding:0">
       <table>
-        <tr><th>用户名</th><th>归属</th><th>姓名</th><th>角色</th><th>理由</th><th>申请时间</th><th>状态</th><th></th></tr>
+        <tr><th>用户名</th><th>归属</th><th>角色</th><th>理由</th><th>申请时间</th><th>状态</th><th></th></tr>
         ${admReqs.map((q) => `<tr>
           <td><b>${esc(q.username)}</b></td>
           <td>${q.org === 'vendor' ? tag('t-purple', esc(q.vendor_name || '供应商')) : tag('t-pri', '平台方')}</td>
-          <td>${esc(q.name || '—')}</td>
           <td>${esc(roleName(q.role))}</td>
           <td class="desc-cell" title="${esc(q.reason || '')}">${esc(q.reason || '—')}</td>
           <td class="mono">${fmtTime(q.created_at)}</td>
@@ -3966,7 +3972,7 @@ function renderAccounts(_s) {
             ? (ro ? '<span class="mono">—</span>' : `<button class="btn btn-sm btn-pri" onclick="admApprove('${q.id}')">通过</button>
                <button class="btn btn-sm" onclick="admReject('${q.id}')">驳回</button>`)
             : `<span class="mono">${esc(q.reviewer || '—')}</span>`}</td>
-        </tr>`).join('') || emptyRow(8)}
+        </tr>`).join('') || emptyRow(7)}
       </table>
       </div>
     </div>
@@ -4017,7 +4023,7 @@ function openCreateUser() {
   openModal(`
     <div class="modal-h"><b>新建账号</b><div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
     <div class="modal-b">
-      <div class="f-row"><label>用户名</label><input type="text" id="cu_user"></div>
+      <div class="f-row"><label>用户名</label><input type="text" id="cu_user" placeholder="姓名（登录用）"></div>
       <div class="f-row"><label>归属</label><select id="cu_org" onchange="cuOrgChange()">
         <option value="ours">平台方</option><option value="vendor">供应商</option></select></div>
       <div class="f-row hidden" id="cu_vendor_row"><label>供应商公司</label><select id="cu_vendor">
@@ -4098,10 +4104,9 @@ async function pageVendorAcct() {
         <div class="card-h"><b>账号审批（本方）</b>${pending ? tag('t-warn', `${pending} 待审批`) : ''}</div>
         <div class="card-b" style="padding:0">
         <table>
-          <tr><th>用户名</th><th>姓名</th><th>角色</th><th>理由</th><th>申请时间</th><th>状态</th><th></th></tr>
+          <tr><th>用户名</th><th>角色</th><th>理由</th><th>申请时间</th><th>状态</th><th></th></tr>
           ${reqs.map((q) => `<tr>
             <td><b>${esc(q.username)}</b></td>
-            <td>${esc(q.name || '—')}</td>
             <td>${esc(roleName(q.role))}</td>
             <td class="desc-cell" title="${esc(q.reason || '')}">${esc(q.reason || '—')}</td>
             <td class="mono">${fmtTime(q.created_at)}</td>
@@ -4110,7 +4115,7 @@ async function pageVendorAcct() {
               ? `<button class="btn btn-sm btn-pri" onclick="admApprove('${q.id}','vendor')">通过</button>
                  <button class="btn btn-sm" onclick="admReject('${q.id}','vendor')">驳回</button>`
               : `<span class="mono">${esc(q.reviewer || '—')}</span>`}</td>
-          </tr>`).join('') || emptyRow(7)}
+          </tr>`).join('') || emptyRow(6)}
         </table>
         </div>
       </div>
@@ -4195,7 +4200,7 @@ function openVaCreateUser() {
   openModal(`
     <div class="modal-h"><b>新建本方账号</b><div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
     <div class="modal-b">
-      <div class="f-row"><label>用户名</label><input type="text" id="vu_user"></div>
+      <div class="f-row"><label>用户名</label><input type="text" id="vu_user" placeholder="姓名（登录用）"></div>
       <div class="f-row"><label>角色</label><select id="vu_role">
         <option value="dev">开发</option><option value="test">测试</option></select></div>
       <div class="f-row"><label>密码（留空=生成临时密码）</label><input type="text" id="vu_pw" placeholder="至少 8 位；首登强制改密"></div>

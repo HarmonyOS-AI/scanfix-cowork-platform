@@ -98,8 +98,8 @@ paths:
               type: object
               required: [username, org_id, role, password]
               properties:
-                username: { type: string }
-                name: { type: string, description: 姓名 }
+                username: { type: string, description: 姓名（将作为登录用户名） }
+                name: { type: string, description: 已废弃（2026-10-16 起用户名即姓名）；传了只存申请记录 }
                 org_id: { type: string, description: 数字组织 ID（0=我方；无效组织模糊拒绝不回显） }
                 role: { type: string, enum: [dev, test] }
                 reason: { type: string }
