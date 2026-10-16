@@ -355,6 +355,17 @@ function refLinksHTML(s) {
   return s.split('\n').map((l) => l.trim()).filter(Boolean).map((l) =>
     safeUrl(l) ? `<a href="${esc(l)}" target="_blank" rel="noopener noreferrer">${esc(l)}</a>` : esc(l)).join('<br>');
 }
+// repoBranchLink：仓地址 + 批次分支 + 包路径拼成可点链接（批次详情扫描仓/目标仓用）；
+// 链接落到 /tree/<branch>[/<product_path>]，文本同步展示完整路径，空仓地址降级纯文本。
+function repoBranchLink(repo, branch, pkg) {
+  if (!repo) return '—';
+  const base = repo.replace(/\/+$/, '');
+  let p = base;
+  if (branch) p += '/tree/' + branch;
+  if (pkg) p += '/' + pkg.replace(/^\/+|\/+$/g, '');
+  const text = p.replace(/^https?:\/\//, '');
+  return `<a href="${esc(p)}" target="_blank" rel="noopener noreferrer" title="${esc(p)}">${esc(text)}</a>`;
+}
 // applyClientSort：客户端排序（列需带 sortVal(row)；sortState={sort,desc}）
 function applyClientSort(rows, columns, st) {
   if (!st || !st.sort) return rows;
@@ -1191,8 +1202,8 @@ async function pageBatch(batchId) {
           ${isAdmin() ? `<button class="btn btn-sm" style="color:var(--bad)" onclick="delBatch('${b.id}','${jsStr(b.branch_name)}')">删除批次</button>` : ''}
         </div>
         <div class="kv" style="grid-template-columns:130px 1fr 130px 1fr">
-          <div class="k">扫描仓（私仓）</div><div class="mono">${esc(lib.private_repo_url)}</div>
-          <div class="k">目标仓</div><div class="mono">${esc(lib.upstream_repo_url)}</div>
+          <div class="k">扫描仓（私仓）</div><div class="mono">${repoBranchLink(lib.private_repo_url, b.branch_name, b.product_path)}</div>
+          <div class="k">目标仓</div><div class="mono">${repoBranchLink(lib.upstream_repo_url, b.branch_name, b.product_path)}</div>
           <div class="k">开发 / 测试</div><div>${esc(lib.dev_owner || '—')} / ${esc(lib.test_owner || '—')}</div>
           <div class="k">基础分支 / 产物路径</div><div class="mono">${esc(b.base_branch || '—')} / ${esc(b.product_path || '仓根')}</div>
           <div class="k">推送人</div><div>${b.pushed_by ? esc(aliasName(b.pushed_by)) : '—'}</div>
