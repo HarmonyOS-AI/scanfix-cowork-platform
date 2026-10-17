@@ -147,8 +147,8 @@ func (s *Server) assignOwners(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "library_ids 不能为空")
 		return
 	}
-	if in.DevOwner == "" && in.TestOwner == "" {
-		writeErr(w, 400, "至少填一个负责人")
+	if in.DevOwner == "" && in.TestOwner == "" && in.Reviewer == "" {
+		writeErr(w, 400, "至少填一个负责人/评审人")
 		return
 	}
 	// vendor_admin 每个目标库都必须是本方库（任一不符 403 + authz_deny）

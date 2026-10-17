@@ -353,6 +353,7 @@ paths:
                 tags: { type: string, description: 库标签（逗号分隔，迁移 0007 起） }
                 dev_owner: { type: string }
                 test_owner: { type: string }
+                reviewer: { type: string, description: 评审人（迁移 0031 起；仅 admin 指派） }
       responses:
         '201': { description: 已创建 }
   /api/libraries/{id}:
@@ -765,7 +766,7 @@ paths:
   /api/libraries/assign-owners:
     post:
       tags: [库与批次]
-      summary: 批量统一委派开发/测试负责人（G3 降权：admin 全库可派、vendor_admin 仅本方库可派；body {library_ids[],dev_owner?,test_owner?}，留空不改；越库 403 + authz_deny 审计）
+      summary: 批量统一委派开发/测试负责人/评审人（G3 降权：admin 全库可派、vendor_admin 仅本方库可派负责人；body {library_ids[],dev_owner?,test_owner?,reviewer?}，留空不改；reviewer 评审人仅 admin 可派，非 admin 携带 403；越库 403 + authz_deny 审计）
       responses:
         '200': { description: '{assigned}' }
         '403': { description: 无权操作该库 }
