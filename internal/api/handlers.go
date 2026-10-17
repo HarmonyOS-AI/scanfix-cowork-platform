@@ -133,9 +133,14 @@ func (s *Server) assignOwners(w http.ResponseWriter, r *http.Request) {
 		LibraryIDs []string `json:"library_ids"`
 		DevOwner   string   `json:"dev_owner"`
 		TestOwner  string   `json:"test_owner"`
+		Reviewer   string   `json:"reviewer"` // 评审人（仅 admin 可派；评审是平台方动作）
 	}
 	if err := decode(r, &in); err != nil {
 		writeErr(w, 400, "请求体格式错误")
+		return
+	}
+	if in.Reviewer != "" && !id.IsAdmin() {
+		writeErr(w, 403, "评审人仅平台方管理员可指派")
 		return
 	}
 	if len(in.LibraryIDs) == 0 {
@@ -161,7 +166,7 @@ func (s *Server) assignOwners(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	n, err := s.st.BulkAssignOwners(r.Context(), in.LibraryIDs, in.DevOwner, in.TestOwner)
+	n, err := s.st.BulkAssignOwners(r.Context(), in.LibraryIDs, in.DevOwner, in.TestOwner, in.Reviewer)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return

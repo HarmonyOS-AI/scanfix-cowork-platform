@@ -847,6 +847,7 @@ const DASH_COLUMNS = [
   { key: 'vendor', label: '归属方', sortable: true, sortVal: (r) => r.l.vendor_name || '', render: (r) => r.l.vendor_name ? tag('t-purple', r.l.vendor_name) : tag('t-gray', '平台方') },
   { key: 'tags', label: '标签', render: (r) => tagsHTML(r.l.tags) },
   { key: 'owners', label: '责任人', sortable: true, sortVal: (r) => r.l.dev_owner || '', render: (r) => ownerCell(r.l.dev_owner, r.l.test_owner) },
+  { key: 'reviewer', label: '评审人', sortable: true, sortVal: (r) => r.l.reviewer || '', render: (r) => r.l.reviewer ? esc(r.l.reviewer) : '<span class="mono">—</span>' },
   { key: 'batches', label: '扫描批次', thStyle: 'min-width:180px', render: (r) => r.batchTags },
   { key: 'pusher', label: '推送人', thStyle: 'white-space:nowrap', render: (r) => r.pushers || '<span class="mono">—</span>' },
   { key: 'findings', label: '白盒问题确认', sortable: true, sortVal: (r) => r.pct, render: (r) => `<span class="mono">${r.done}/${r.total}</span>` },
@@ -878,17 +879,18 @@ function syncDashChk() {
   const all = document.getElementById('libchkAll');
   if (all) { all.checked = n > 0 && n === boxes.length; all.indeterminate = n > 0 && n < boxes.length; }
 }
-// openAssignOwner：勾选后指派（弹窗只填人名，不在弹窗里挑库）
+// openAssignOwner：勾选后指派（弹窗只填人名，不在弹窗里挑库）；role=dev/test/reviewer（评审人仅 admin）
 function openAssignOwner(role) {
   const ids = dashCheckedLibs();
   if (!ids.length) return alert('先勾选要指派的库');
+  const roleName = role === 'dev' ? '开发' : role === 'test' ? '测试' : '评审人';
   const names = (PG.libs || []).filter((l) => ids.includes(l.id)).map((l) => l.name);
   openModal(`
-    <div class="modal-h"><b>指派${role === 'dev' ? '开发' : '测试'}责任人</b><div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
+    <div class="modal-h"><b>指派${roleName}</b><div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
     <div class="modal-b">
       <div class="f-row"><label>已选 ${ids.length} 个库</label>
         <div class="mono" style="font-size:12px;max-height:120px;overflow:auto">${names.map(esc).join('<br>')}</div></div>
-      <div class="f-row"><label>${role === 'dev' ? '开发' : '测试'}负责人（留空=取消指派）</label><input type="text" id="as_name" placeholder="姓名（登录用户名）"></div>
+      <div class="f-row"><label>${roleName}（留空=不动）</label><input type="text" id="as_name" placeholder="姓名（登录用户名）"></div>
     </div>
     <div class="modal-f"><button class="btn" onclick="closeModal()">取消</button>
       <button class="btn btn-pri" onclick="submitAssignOwner('${role}')">指派</button></div>`);
@@ -897,7 +899,7 @@ function openAssignOwner(role) {
 async function submitAssignOwner(role) {
   try {
     const body = { library_ids: PG._assignIds || [] };
-    body[role === 'dev' ? 'dev_owner' : 'test_owner'] = document.getElementById('as_name').value.trim();
+    body[role === 'dev' ? 'dev_owner' : role === 'test' ? 'test_owner' : 'reviewer'] = document.getElementById('as_name').value.trim();
     const r = await apiPost('/api/libraries/assign-owners', body);
     closeModal(); alert(`已委派 ${r.assigned} 个库`); pageDash();
   } catch (err) { alert(err.message); }
@@ -995,7 +997,7 @@ async function pageDash() {
             const a = (PG.aliases || []).find((x) => x.platform_username === v);
             return !!a && ((a.gitcode_login || '').toLowerCase().includes(o) || (a.git_author || '').toLowerCase().includes(o));
           };
-          if (!hit(l.dev_owner) && !hit(l.test_owner)) return false;
+          if (!hit(l.dev_owner) && !hit(l.test_owner) && !hit(l.reviewer)) return false;
         }
         if (df.tags.length && !df.tags.some((t) => (l.tags || '').split(',').map((x) => x.trim()).includes(t))) return false;
         if (df.todo.includes('有待确认修复组') && !(exMap[l.id]?.prog?.pending_groups > 0)) return false;
@@ -1015,7 +1017,7 @@ async function pageDash() {
         }
         if (df.q) {
           const q = df.q.toLowerCase();
-          if (!((l.name || '') + (l.private_repo_url || '') + (l.dev_owner || '') + (l.test_owner || '')).toLowerCase().includes(q)) return false;
+          if (!((l.name || '') + (l.private_repo_url || '') + (l.dev_owner || '') + (l.test_owner || '') + (l.reviewer || '')).toLowerCase().includes(q)) return false;
         }
         return true;
       })
@@ -1062,7 +1064,8 @@ async function pageDash() {
       ${isAdmin() || isVendorAdmin() ? `<div style="display:flex;gap:8px;margin-bottom:10px;align-items:center">
         <button class="btn btn-sm" id="assignDevBtn">指派开发责任人</button>
         <button class="btn btn-sm" id="assignTestBtn">指派测试责任人</button>
-        ${isAdmin() ? `<button class="btn btn-sm" id="assignVendorBtn">分配给供应商…</button>
+        ${isAdmin() ? `<button class="btn btn-sm" id="assignReviewerBtn">指派评审人</button>
+        <button class="btn btn-sm" id="assignVendorBtn">分配给供应商…</button>
         <button class="btn btn-sm" id="revokeVendorBtn">收回分配</button>
         <button class="btn btn-sm" id="batchDelLibs" style="color:var(--bad)">批量删除</button>` : ''}
         <span class="muted" style="font-size:12px">勾选行后批量操作（表头复选框=全选筛选结果）${isAdmin() ? '；批量删除为软删级联，需二次确认' : '（仅本方库）'}</span>
@@ -1101,6 +1104,7 @@ async function pageDash() {
       document.getElementById('assignDevBtn').onclick = () => openAssignOwner('dev');
       document.getElementById('assignTestBtn').onclick = () => openAssignOwner('test');
       if (isAdmin()) {
+        document.getElementById('assignReviewerBtn').onclick = () => openAssignOwner('reviewer');
         document.getElementById('assignVendorBtn').onclick = openAssignVendor;
         document.getElementById('revokeVendorBtn').onclick = revokeVendor;
         document.getElementById('batchDelLibs').onclick = batchDelLibs;
@@ -1135,6 +1139,7 @@ function openAddLib() {
         <div class="f-row"><label>标签（逗号分隔，如 高优,第三批）</label><input type="text" id="al_tags"></div>
         <div class="f-row"><label>开发负责人</label><input type="text" id="al_dev" placeholder="dev1"></div>
         <div class="f-row"><label>测试负责人</label><input type="text" id="al_test" placeholder="test1"></div>
+        <div class="f-row"><label>评审人</label><input type="text" id="al_reviewer" placeholder="PR/修复评审责任人"></div>
       </div>
     </div>
     <div class="modal-f"><button class="btn" onclick="closeModal()">取消</button><button class="btn btn-pri" onclick="submitAddLib()">保存</button></div>`);
@@ -1144,7 +1149,7 @@ async function submitAddLib() {
   try {
     await apiPost('/api/libraries', {
       name: v('al_name'), private_repo_url: v('al_private'), upstream_repo_url: v('al_upstream'),
-      project_type: v('al_type'), tags: v('al_tags'), dev_owner: v('al_dev'), test_owner: v('al_test'),
+      project_type: v('al_type'), tags: v('al_tags'), dev_owner: v('al_dev'), test_owner: v('al_test'), reviewer: v('al_reviewer'),
     });
     closeModal();
     route(); // 刷新当前页
@@ -3784,6 +3789,7 @@ const ADM_COLUMNS = [
   { key: 'type', label: '类型', sortable: true, sortVal: (l) => l.project_type || '', render: (l) => l.project_type ? tag('t-pri', l.project_type.toUpperCase()) : '—' },
   { key: 'tags', label: '标签', render: (l) => tagsHTML(l.tags) },
   { key: 'owners', label: '负责人', sortable: true, sortVal: (l) => l.dev_owner || '', render: (l) => ownerCell(l.dev_owner, l.test_owner) },
+  { key: 'reviewer', label: '评审人', sortable: true, sortVal: (l) => l.reviewer || '', render: (l) => l.reviewer ? esc(l.reviewer) : '<span class="mono">—</span>' },
   { key: 'batches', label: '批次（同步）', sortable: true, sortVal: (l) => l._bs.length, render: (l) => l._bs.length
     ? `<span class="mono">${l._bs.length} 批</span> ${l._failed ? tag('t-bad', `失败 ${l._failed}/${l._bs.length}`) : syncStatusTag(l._sync)}` : '<span class="mono">无批次</span>' },
   { key: 'last_sync', label: '上次同步', sortable: true, sortVal: (l) => l._lastSync || 0, cls: 'mono muted', render: (l) => fmtTime(l._lastSync) },
@@ -3869,7 +3875,7 @@ function renderAdmin(_s) {
       (!alf.status || l._bs.some((b) => b.sync_status === alf.status)) &&
       (!alf.tags.length || alf.tags.some((t) => (l.tags || '').split(',').map((x) => x.trim()).includes(t))) &&
       (!alf.auto || (alf.auto === 'yes' ? !!l.auto_registered : !l.auto_registered)) &&
-      (!alf.q || (l.name + ' ' + (l.private_repo_url || '') + ' ' + (l.dev_owner || '') + ' ' + (l.test_owner || '') +
+      (!alf.q || (l.name + ' ' + (l.private_repo_url || '') + ' ' + (l.dev_owner || '') + ' ' + (l.test_owner || '') + ' ' + (l.reviewer || '') +
         ' ' + l._bs.map((b) => b.branch_name).join(' ')).toLowerCase().includes(alf.q.toLowerCase())));
     // 库行渲染（含展开批次子行）
     const cols = arrangedCols('admin_libs', ADM_COLUMNS);
@@ -4343,6 +4349,7 @@ async function openEditLib(id) {
         <div class="f-row"><label>标签（逗号分隔）</label><input type="text" id="el_tags" value="${esc(l.tags || '')}"></div>
         <div class="f-row"><label>开发负责人</label><input type="text" id="el_dev" value="${esc(l.dev_owner || '')}"></div>
         <div class="f-row"><label>测试负责人</label><input type="text" id="el_test" value="${esc(l.test_owner || '')}"></div>
+        <div class="f-row"><label>评审人</label><input type="text" id="el_reviewer" value="${esc(l.reviewer || '')}"></div>
       </div>
     </div>
     <div class="modal-f"><button class="btn" onclick="closeModal()">取消</button>
@@ -4353,7 +4360,7 @@ async function submitEditLib(id) {
   try {
     await apiPut(`/api/libraries/${id}`, {
       name: v('el_name'), private_repo_url: v('el_private'), upstream_repo_url: v('el_upstream'),
-      project_type: document.getElementById('el_type').value, tags: v('el_tags'), dev_owner: v('el_dev'), test_owner: v('el_test'),
+      project_type: document.getElementById('el_type').value, tags: v('el_tags'), dev_owner: v('el_dev'), test_owner: v('el_test'), reviewer: v('el_reviewer'),
     });
     closeModal(); pageAdmin();
   } catch (err) { alert(err.message); }

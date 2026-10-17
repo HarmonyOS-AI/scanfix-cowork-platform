@@ -655,6 +655,16 @@ var migrations = []migration{
 			return nil
 		},
 	},
+	{
+		// 库评审人（2026-10-17）：PR/修复评审责任人，admin 指派/批量委派。
+		ID: "0031_library_reviewer",
+		Up: func(ctx context.Context, d *sql.DB) error {
+			if _, err := d.ExecContext(ctx, `ALTER TABLE libraries ADD COLUMN reviewer TEXT`); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+				return err
+			}
+			return nil
+		},
+	},
 }
 
 // runMigrations 按 schema_migrations 台账幂等重放未应用的迁移；迁移前对当前库做 VACUUM INTO 快照。

@@ -63,6 +63,7 @@ type Library struct {
 	VendorName      string `json:"vendor_name"` // 归属供应商名（联表带出，展示用）
 	DevOwner        string `json:"dev_owner"`
 	TestOwner       string `json:"test_owner"`
+	Reviewer        string `json:"reviewer"` // 评审人（admin 指派）
 	CreatedBy       string `json:"created_by"`
 	CreatedAt       int64  `json:"created_at"`
 	UpdatedAt       int64  `json:"updated_at"`
@@ -96,6 +97,7 @@ type LibraryInput struct {
 	Pkg             *string `json:"pkg"`  // 多包仓子库包名（空=整仓单库）
 	DevOwner        *string `json:"dev_owner"`
 	TestOwner       *string `json:"test_owner"`
+	Reviewer        *string `json:"reviewer"` // 评审人；空串=清空
 }
 
 // ListLibraries 库列表（含归属供应商；sc 为可见库集合过滤，权限 G4——内部引擎传 LibScope{} 不过滤）。
@@ -104,7 +106,7 @@ func (s *Store) ListLibraries(ctx context.Context, sc LibScope) ([]Library, erro
 	cond := `l.deleted_at IS NULL` + sc.SQL("l.id", &args)
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT l.id,l.name,l.private_repo_url,l.upstream_repo_url,COALESCE(l.project_type,''),
-		       COALESCE(l.tags,''),COALESCE(l.dev_owner,''),COALESCE(l.test_owner,''),COALESCE(l.created_by,''),
+		       COALESCE(l.tags,''),COALESCE(l.dev_owner,''),COALESCE(l.test_owner,''),COALESCE(l.reviewer,''),COALESCE(l.created_by,''),
 		       l.created_at,l.updated_at,COALESCE(l.auto_registered,0),COALESCE(l.pkg,''),
 		       COALESCE(l.vendor_id,''),COALESCE((SELECT v.name FROM vendors v WHERE v.id=l.vendor_id AND v.deleted_at IS NULL),''),
 		       (SELECT COUNT(*) FROM scan_batches b WHERE b.library_id=l.id AND b.deleted_at IS NULL)
@@ -118,7 +120,7 @@ func (s *Store) ListLibraries(ctx context.Context, sc LibScope) ([]Library, erro
 		var l Library
 		var autoReg int
 		if err := rows.Scan(&l.ID, &l.Name, &l.PrivateRepoURL, &l.UpstreamRepoURL, &l.ProjectType,
-			&l.Tags, &l.DevOwner, &l.TestOwner, &l.CreatedBy, &l.CreatedAt, &l.UpdatedAt, &autoReg, &l.Pkg,
+			&l.Tags, &l.DevOwner, &l.TestOwner, &l.Reviewer, &l.CreatedBy, &l.CreatedAt, &l.UpdatedAt, &autoReg, &l.Pkg,
 			&l.VendorID, &l.VendorName, &l.BatchCount); err != nil {
 			return nil, err
 		}
@@ -133,12 +135,12 @@ func (s *Store) GetLibrary(ctx context.Context, id string) (*Library, error) {
 	var autoReg int
 	err := s.DB.QueryRowContext(ctx, `
 		SELECT l.id,l.name,l.private_repo_url,l.upstream_repo_url,COALESCE(l.project_type,''),
-		       COALESCE(l.tags,''),COALESCE(l.dev_owner,''),COALESCE(l.test_owner,''),COALESCE(l.created_by,''),
+		       COALESCE(l.tags,''),COALESCE(l.dev_owner,''),COALESCE(l.test_owner,''),COALESCE(l.reviewer,''),COALESCE(l.created_by,''),
 		       l.created_at,l.updated_at,COALESCE(l.auto_registered,0),COALESCE(l.pkg,''),
 		       COALESCE(l.vendor_id,''),COALESCE((SELECT v.name FROM vendors v WHERE v.id=l.vendor_id AND v.deleted_at IS NULL),''),0
 		FROM libraries l WHERE l.id=? AND l.deleted_at IS NULL`, id).
 		Scan(&l.ID, &l.Name, &l.PrivateRepoURL, &l.UpstreamRepoURL, &l.ProjectType,
-			&l.Tags, &l.DevOwner, &l.TestOwner, &l.CreatedBy, &l.CreatedAt, &l.UpdatedAt, &autoReg, &l.Pkg,
+			&l.Tags, &l.DevOwner, &l.TestOwner, &l.Reviewer, &l.CreatedBy, &l.CreatedAt, &l.UpdatedAt, &autoReg, &l.Pkg,
 			&l.VendorID, &l.VendorName, &l.BatchCount)
 	l.AutoRegistered = autoReg != 0
 	if err == sql.ErrNoRows {
@@ -166,10 +168,10 @@ func (s *Store) CreateLibrary(ctx context.Context, in LibraryInput, createdBy st
 	}
 	id := newID()
 	if _, err := s.DB.ExecContext(ctx, `
-		INSERT INTO libraries(id,name,private_repo_url,upstream_repo_url,project_type,tags,pkg,dev_owner,test_owner,created_by)
-		VALUES(?,?,?,?,?,?,?,?,?,?)`,
+		INSERT INTO libraries(id,name,private_repo_url,upstream_repo_url,project_type,tags,pkg,dev_owner,test_owner,reviewer,created_by)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
 		id, *in.Name, *in.PrivateRepoURL, *in.UpstreamRepoURL,
-		nz(deref(in.ProjectType)), nz(deref(in.Tags)), nz(deref(in.Pkg)), nz(deref(in.DevOwner)), nz(deref(in.TestOwner)), nz(createdBy)); err != nil {
+		nz(deref(in.ProjectType)), nz(deref(in.Tags)), nz(deref(in.Pkg)), nz(deref(in.DevOwner)), nz(deref(in.TestOwner)), nz(deref(in.Reviewer)), nz(createdBy)); err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
 			return nil, fmt.Errorf("已存在同仓同包的库")
 		}
@@ -204,6 +206,9 @@ func (s *Store) UpdateLibrary(ctx context.Context, id string, in LibraryInput) (
 	if in.TestOwner != nil {
 		cur.TestOwner = *in.TestOwner
 	}
+	if in.Reviewer != nil {
+		cur.Reviewer = *in.Reviewer
+	}
 	if in.Tags != nil {
 		cur.Tags = *in.Tags
 	}
@@ -211,8 +216,8 @@ func (s *Store) UpdateLibrary(ctx context.Context, id string, in LibraryInput) (
 		cur.Pkg = *in.Pkg
 	}
 	if _, err := s.DB.ExecContext(ctx, `
-		UPDATE libraries SET name=?,private_repo_url=?,upstream_repo_url=?,project_type=?,tags=?,pkg=?,dev_owner=?,test_owner=?,auto_registered=0 WHERE id=?`,
-		cur.Name, cur.PrivateRepoURL, cur.UpstreamRepoURL, nz(cur.ProjectType), nz(cur.Tags), nz(cur.Pkg), nz(cur.DevOwner), nz(cur.TestOwner), id); err != nil {
+		UPDATE libraries SET name=?,private_repo_url=?,upstream_repo_url=?,project_type=?,tags=?,pkg=?,dev_owner=?,test_owner=?,reviewer=?,auto_registered=0 WHERE id=?`,
+		cur.Name, cur.PrivateRepoURL, cur.UpstreamRepoURL, nz(cur.ProjectType), nz(cur.Tags), nz(cur.Pkg), nz(cur.DevOwner), nz(cur.TestOwner), nz(cur.Reviewer), id); err != nil {
 		return nil, err
 	}
 	return s.GetLibrary(ctx, id)
@@ -240,14 +245,15 @@ func (s *Store) DeleteLibrary(ctx context.Context, id string) (bool, error) {
 	})
 }
 
-// BulkAssignOwners 批量指派开发/测试负责人（统一委派）。
-func (s *Store) BulkAssignOwners(ctx context.Context, ids []string, devOwner, testOwner string) (int, error) {
+// BulkAssignOwners 批量指派开发/测试负责人/评审人（统一委派；空串=该列不动）。
+func (s *Store) BulkAssignOwners(ctx context.Context, ids []string, devOwner, testOwner, reviewer string) (int, error) {
 	n := 0
 	for _, id := range ids {
 		res, err := s.DB.ExecContext(ctx, `
 			UPDATE libraries SET dev_owner=COALESCE(NULLIF(?,''),dev_owner),
-			       test_owner=COALESCE(NULLIF(?,''),test_owner)
-			WHERE id=? AND deleted_at IS NULL`, devOwner, testOwner, id)
+			       test_owner=COALESCE(NULLIF(?,''),test_owner),
+			       reviewer=COALESCE(NULLIF(?,''),reviewer)
+			WHERE id=? AND deleted_at IS NULL`, devOwner, testOwner, reviewer, id)
 		if err != nil {
 			return n, err
 		}

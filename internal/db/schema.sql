@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS libraries (
   tags              TEXT,                   -- 库标签（逗号分隔，pill 展示/筛选）
   dev_owner         TEXT,
   test_owner        TEXT,
+  reviewer          TEXT,                   -- 评审人（PR/修复评审责任人；admin 指派，批量委派走 assign-owners）
   pkg               TEXT,                   -- 多包仓子库包名（samples 型：master_<包>_<日期> 分支每包一库）
   vendor_id         TEXT REFERENCES vendors(id), -- 归属供应商（权限 G2；NULL=未分配我方直管，一库一家）
   created_by        TEXT,

@@ -847,7 +847,7 @@ func (s *Store) ExportLibraryRows(ctx context.Context, filter LibExportFilter, s
 		out = append(out, []string{
 			l.Name, strings.ToUpper(l.ProjectType), l.PrivateRepoURL,
 			vendorDisp(l.VendorName), l.Tags,
-			l.DevOwner, l.TestOwner,
+			l.DevOwner, l.TestOwner, l.Reviewer,
 			strings.Join(branches, "\n"), strings.Join(pushers, "、"),
 			numPct(p.FindingsConfirmed, p.FindingsTotal),
 			numPct(p.DemoTest, p.DemoTotal) + " / " + numPct(p.DemoDev, p.DemoTotal),
