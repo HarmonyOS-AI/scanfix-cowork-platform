@@ -812,6 +812,13 @@ paths:
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
       responses:
         '200': { description: '[{sha,message,author,date,html_url}]' }
+  /api/admin/ai-merge-groups:
+    post:
+      tags: [配置与管理]
+      summary: AI 同修复并组（admin；异步。对全部未完成 PR 组两两弱相似召回 → pi 判定 same_fix → 判同自动 MergeGroupInto 并组，审计 ai_merge 可查）
+      responses:
+        '202': { description: 已开始 }
+        '503': { description: 预审器未启用 }
   /api/admin/regroup-prs:
     post:
       tags: [配置与管理]

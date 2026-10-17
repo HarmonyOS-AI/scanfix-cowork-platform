@@ -176,6 +176,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/admin/reaggregate", s.auth(s.reaggregate, true))
 	mux.HandleFunc("POST /api/admin/regroup-prs", s.auth(s.regroupPRs, true))
 	mux.HandleFunc("POST /api/admin/precheck-retry-failed", s.auth(s.precheckRetryFailed, true))
+	mux.HandleFunc("POST /api/admin/ai-merge-groups", s.auth(s.aiMergeGroups, true)) // AI 同修复并组（手动触发）
 	mux.HandleFunc("GET /api/sync/status", s.auth(s.syncStatus, false))
 
 	// 人员别名映射（G4 归属口径：admin 全表写；vendor_admin 本方人员 CRUD；登录可读按归属过滤）

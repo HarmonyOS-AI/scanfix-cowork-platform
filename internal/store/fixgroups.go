@@ -618,8 +618,35 @@ func (s *Store) SetGroupStatusFromPR(ctx context.Context, groupID, prStatus stri
 	return err
 }
 
-// MergeGroupInto 把 source 组并入 target 组（PR 组重排用）：
-// 组级 links 随迁（按 target_type+target_id 去重，保留先到的）；upstream_prs 改挂 target；
+// PRGroupBrief AI 并组判定的最小信息。
+type PRGroupBrief struct {
+	ID       string
+	Title    string
+	PRURL    string
+	PRNumber int
+}
+
+// ListOpenPRGroups 库下未完成的 PR 驱动组（AI 同修复并组候选池），按创建时间升序。
+func (s *Store) ListOpenPRGroups(ctx context.Context, libID string) ([]PRGroupBrief, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT id,title,COALESCE(pr_url,''),COALESCE(pr_number,0) FROM fix_groups
+		WHERE library_id=? AND source='pr' AND deleted_at IS NULL AND status<>'修复完成' ORDER BY created_at`, libID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []PRGroupBrief{}
+	for rows.Next() {
+		var g PRGroupBrief
+		if err := rows.Scan(&g.ID, &g.Title, &g.PRURL, &g.PRNumber); err != nil {
+			return nil, err
+		}
+		out = append(out, g)
+	}
+	return out, rows.Err()
+}
+
+// MergeGroupInto 把 source 组并入 target 组（PR 组重排用）：// 组级 links 随迁（按 target_type+target_id 去重，保留先到的）；upstream_prs 改挂 target；
 // 代表 PR 信息刷新为 target 最新；source 组软删。人工确认/AI 预审结果保留在 target 上。
 // 返回是否成功（target/source 不存在或跨库返回 false）。
 func (s *Store) MergeGroupInto(ctx context.Context, targetID, sourceID string) (bool, error) {

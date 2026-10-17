@@ -145,6 +145,14 @@ func main() {
 			for _, ev := range newGroups {
 				pc.Enqueue(ev.Lib, "", ev.GroupID)
 			}
+			// AI 同修复并组：脚本弱相似召回候选对，pi 判定 same_fix 后自动并组（2026-10-17 拍板）
+			if cfg.SyncPRGrouping() {
+				if n, err := pc.AIMergeGroups(ctx, "ai"); err != nil {
+					slog.Error("AI 并组失败", "err", err.Error())
+				} else if n > 0 {
+					slog.Info("AI 并组完成", "merged", n)
+				}
+			}
 		})
 	}
 	if len(afterSync) > 0 {

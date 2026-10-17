@@ -2878,6 +2878,7 @@ async function pageFixGroups() {
         <div class="f-actions">
           <button class="btn btn-pri btn-sm" id="fgApply">筛选</button>
           <button class="btn btn-sm" id="fgClear">清空</button>
+          ${isAdmin() ? '<button class="btn btn-sm" id="fgAiMerge" title="对全部未完成的 PR 组跑一轮 AI 同修复判定，判同自动并组">AI 并组</button>' : ''}
         </div>
       </div>
       <div class="card">
@@ -2901,6 +2902,14 @@ async function pageFixGroups() {
       pageFixGroups();
     };
     document.getElementById('fgApply').onclick = apply;
+    const aiMergeBtn = document.getElementById('fgAiMerge');
+    if (aiMergeBtn) aiMergeBtn.onclick = async () => {
+      if (!confirm('对全部未完成 PR 组跑一轮 AI 同修复判定？判同的组会自动合并（审计可查），过程约几分钟。')) return;
+      try {
+        await apiPost('/api/admin/ai-merge-groups');
+        alert('已开始后台 AI 并组，稍后刷新查看');
+      } catch (err) { alert(err.message); }
+    };
     document.getElementById('fgClear').onclick = () => {
       PG.fgFilter = { library_id: '', lib_type: '', vendor: '', tags: [], status: [], ai: [], source: [], q: '', author: '', batch: '', sort: ff.sort, desc: ff.desc };
       pageFixGroups();

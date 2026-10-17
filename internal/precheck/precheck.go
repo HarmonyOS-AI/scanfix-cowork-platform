@@ -371,9 +371,37 @@ func (p *Prechecker) run(ctx context.Context, prompt string) (*Result, string, e
 	return nil, raw, fmt.Errorf("全部后端失败: %s", strings.Join(errs, " | "))
 }
 
+// RunJSON 通用 AI JSON 判定（预审之外的复用点：PR 组同修复并组判定）。
+// 与预审同策略（fallback/roundrobin 降级），任一后端输出可解析为 v 即成功；全失败返回组合错误。
+func (p *Prechecker) RunJSON(ctx context.Context, prompt string, v any) error {
+	start := 0
+	if p.strategy == "roundrobin" && len(p.backends) > 1 {
+		start = int(p.rrCounter.Add(1)-1) % len(p.backends)
+	}
+	var errs []string
+	for i := 0; i < len(p.backends); i++ {
+		b := p.backends[(start+i)%len(p.backends)]
+		ctxB, cancel := context.WithTimeout(ctx, p.timeout)
+		args := append(append([]string{}, b.Args...), prompt)
+		out, err := exec.CommandContext(ctxB, b.Bin, args...).CombinedOutput()
+		cancel()
+		if err != nil {
+			slog.Error("AI 判定后端失败，尝试降级", "backend", b.Name, "err", err.Error())
+			errs = append(errs, b.Name+": "+err.Error())
+			continue
+		}
+		if err := ParseJSONOutput(string(out), v); err != nil {
+			slog.Error("AI 判定输出解析失败，尝试降级", "backend", b.Name, "err", err.Error())
+			errs = append(errs, b.Name+": 输出解析失败")
+			continue
+		}
+		return nil
+	}
+	return fmt.Errorf("全部后端失败: %s", strings.Join(errs, " | "))
+}
+
 // ParseJSONOutput 容错解析 AI 输出中的首个完整 JSON 对象（导出供复用）。
-func ParseJSONOutput(raw string, v any) error {
-	s := raw
+func ParseJSONOutput(raw string, v any) error {	s := raw
 	if i := strings.Index(s, "```json"); i >= 0 {
 		s = s[i+7:]
 		if j := strings.Index(s, "```"); j >= 0 {

@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"log/slog"
 	"net/http"
 
 	"scanfix/internal/auth"
@@ -91,6 +93,25 @@ func (s *Server) resetBaseline(w http.ResponseWriter, r *http.Request) {
 	}
 	s.st.Audit(r.Context(), auth.FromContext(r.Context()).Username, "reset_baseline", "scan_batch", r.PathValue("id"), nil)
 	writeJSON(w, 200, map[string]string{"status": "ok"})
+}
+
+// aiMergeGroups POST /api/admin/ai-merge-groups（admin）：异步跑一轮 AI 同修复并组（PR 组语义合并）。
+// 与定时同步末尾的自动并组同逻辑，这里提供人工触发入口（重排验证/紧急收敛）。
+func (s *Server) aiMergeGroups(w http.ResponseWriter, r *http.Request) {
+	if s.pc == nil {
+		writeErr(w, 503, "预审器未启用")
+		return
+	}
+	by := auth.FromContext(r.Context()).Username
+	go func() {
+		n, err := s.pc.AIMergeGroups(context.Background(), by)
+		if err != nil {
+			slog.Error("手动 AI 并组失败", "err", err.Error())
+			return
+		}
+		slog.Info("手动 AI 并组完成", "by", by, "merged", n)
+	}()
+	writeJSON(w, 202, map[string]string{"status": "started"})
 }
 
 // precheckRetryFailed POST /api/admin/precheck-retry-failed（admin）：
