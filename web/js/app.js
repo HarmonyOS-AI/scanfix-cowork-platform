@@ -1237,7 +1237,7 @@ async function pageBatch(batchId) {
           <div class="k">目标仓</div><div class="mono">${repoBranchLink(lib.upstream_repo_url, b.branch_name, b.product_path)}</div>
           <div class="k">开发 / 测试</div><div>${esc(lib.dev_owner || '—')} / ${esc(lib.test_owner || '—')}</div>
           <div class="k">基础分支 / 产物路径</div><div class="mono">${esc(b.base_branch || '—')} / ${esc(b.product_path || '仓根')}</div>
-          <div class="k">推送人</div><div>${b.pushed_by ? esc(aliasName(b.pushed_by)) : '—'}</div>
+          <div class="k">评审人</div><div>${lib.reviewer ? esc(lib.reviewer) : '—'}</div>
           <div class="k">基线 / 同步状态</div><div class="mono">${sha8(b.baseline_sha)} · ${{ok:'正常',failed:'失败',syncing:'同步中',pending:'待同步'}[b.sync_status] || esc(b.sync_status || '待同步')}</div>
         </div>
       </div></div>
