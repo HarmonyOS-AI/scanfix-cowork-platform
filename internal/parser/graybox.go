@@ -87,7 +87,7 @@ func parseGrayboxMD(r *reader) ([]store.GrayboxIngest, error) {
 	out := []store.GrayboxIngest{}
 	for _, line := range strings.Split(string(raw), "\n") {
 		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, "| GB-") {
+		if !strings.HasPrefix(line, "|") {
 			continue
 		}
 		// "| GB-C01-001 | 标题 | 成员 | 风险路径 |" → ["", "GB-C01-001", "标题", ...]
@@ -95,8 +95,12 @@ func parseGrayboxMD(r *reader) ([]store.GrayboxIngest, error) {
 		if len(cells) < 4 {
 			continue
 		}
-		key := strings.TrimSpace(cells[1])
+		// 新格式把编号包在反引号里（| `GB-C01-001` | ...），统一去反引号再判
+		key := strings.Trim(strings.TrimSpace(cells[1]), "`")
 		if key == "" || seen[key] {
+			continue
+		}
+		if !strings.HasPrefix(key, "GB-") {
 			continue
 		}
 		seen[key] = true
