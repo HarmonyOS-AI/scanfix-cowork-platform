@@ -5,7 +5,7 @@
 // 多包仓拆分（结构驱动，不认任何命名模式）：
 // 日期分支名（剥掉结尾日期段）里出现的 token 与仓内真实包目录名匹配，且该目录在分支上含 .ohos-scan 产物
 // → 每包一个子库（libraries.pkg）。包目录候选：packages/ 子目录优先，无 packages/ 则顶层目录。
-// upstream 取 fork 父仓；类型按上游组织定（EXAMPLE-RN→rn、EXAMPLE-Flutter→flutter、EXAMPLE-Application*→sdk，父仓未知退回仓名前缀）；
+// upstream 统一=扫描仓（fork 父仓仅用于类型推断；存量 A 地址备份见 <removed-business-file>）；
 // 基础分支按「剥日期段→逐级剥尾段→验证真实存在」推断；框架版本按类型规则解析；
 // 自动登记均标记待人工确认（admin 编辑保存即确认），数据照常同步解析；未确认的自动批次每轮回填修正 版本/基础分支。
 package gitfetch
@@ -135,11 +135,10 @@ func Discover(ctx context.Context, st *store.Store, gm *Manager, token, org, exc
 		if len(brs) == 0 {
 			return
 		}
-		upstream := ""
-		if r.Parent != nil && r.Parent.FullName != "" {
-			upstream = "https://gitcode.com/" + r.Parent.FullName
-		}
+		// fork 父仓仅用于类型推断（inferTypeTags 的 parentOrg），不再写入 upstream：
+		// 2026-10-16 起平台约定 目标仓=扫描仓（存量已全部覆盖，A 地址备份于 <removed-business-file>）。
 		privateURL := "https://gitcode.com/" + org + "/" + r.Path
+		upstream := privateURL
 		id, created, err := st.AutoRegisterLibrary(ctx, name, privateURL, upstream, typ, tags, pkg)
 		if err != nil {
 			slog.Error("自动登记库失败", "repo", r.Path, "pkg", pkg, "err", err.Error())

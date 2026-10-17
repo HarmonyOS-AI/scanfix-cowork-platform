@@ -3519,7 +3519,7 @@ async function openAddPR() {
   openModal(`
     <div class="modal-h"><b>录入目标库 PR</b><div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
     <div class="modal-b">
-      <div class="f-row"><label><b>*</b> PR 链接</label><input type="text" id="pr_url" placeholder="https://gitcode.com/EXAMPLE-RN/.../pulls/24"></div>
+      <div class="f-row"><label><b>*</b> PR 链接</label><input type="text" id="pr_url" placeholder="https://gitcode.com/example-scan/.../pulls/24"></div>
       <div class="f-row"><label>PR 标题</label><input type="text" id="pr_title"></div>
       <div class="f-row"><label>目标分支</label><input type="text" id="pr_branch" placeholder="如 br_rnoh0.72 / master / br_3.27-0909"></div>
       <div class="f-row"><label><b>*</b> 所属库</label>
@@ -4538,7 +4538,7 @@ function pageGuide() {
     开发/测试在网页上确认问题与执行用例，跟踪修复 commit 与 PR，直至修复闭环。</p>
     <table>
       <tr><th>名词</th><th>含义</th></tr>
-      <tr><td>目标仓（A）</td><td>原始开源仓（EXAMPLE-RN / EXAMPLE-Flutter / EXAMPLE-Application 等组织），修复最终以 PR 合入这里</td></tr>
+      <tr><td>目标仓</td><td>修复 PR 的落点仓。<b>平台字段已与扫描仓一致</b>（2026-10-16 起，原 A 仓地址已备份）；修复组 PR 拉取、AI 预审、PR commits 均走扫描仓</td></tr>
       <tr><td>扫描仓（B）</td><td>gitcode.com/example-scan 组织下的私仓副本，扫描输入与修复 commit 的落点，平台只拉 B</td></tr>
       <tr><td>扫描批次</td><td>库 × 扫描分支（如 br_rnoh0.72_0923），框架版本/批次日期人工标注</td></tr>
       <tr><td>四类发现</td><td>白盒问题、白盒 Demo、黑盒用例、灰盒用例——都是「候选」，确认后才成为正式问题</td></tr>

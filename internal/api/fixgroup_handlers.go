@@ -389,7 +389,7 @@ func (s *Server) groupPRCommits(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "库不存在")
 		return
 	}
-	owner, repo, err := prsync.RepoCoords(lib.UpstreamRepoURL)
+	owner, repo, err := prsync.RepoCoords(lib.PrivateRepoURL) // 扫描仓（目标仓字段已统一=扫描仓）
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return

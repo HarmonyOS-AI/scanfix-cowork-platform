@@ -290,15 +290,16 @@ func SyncAll(ctx context.Context, st *store.Store, token, authorWhitelist string
 	}
 	var added, updated, skipped int
 	var events []GroupEvent
-	seenUpstream := map[string]bool{} // 同上游仓的多包子库只拉一次（PR 归属到先处理的库）
+	seenRepo := map[string]bool{} // 同扫描仓的多包子库只拉一次（PR 归属到先处理的库）
 	for _, lib := range libs {
-		if !strings.Contains(lib.UpstreamRepoURL, "gitcode.com") {
+		// PR 拉取一律走扫描仓（私仓 B；2026-10-16 起目标仓字段统一=扫描仓）
+		if !strings.Contains(lib.PrivateRepoURL, "gitcode.com") {
 			continue
 		}
-		if seenUpstream[lib.UpstreamRepoURL] {
+		if seenRepo[lib.PrivateRepoURL] {
 			continue
 		}
-		seenUpstream[lib.UpstreamRepoURL] = true
+		seenRepo[lib.PrivateRepoURL] = true
 		a, u, s, ev, err := syncLibrary(ctx, c, st, lib, wlByLib[lib.ID], sinceDays, grouping)
 		if err != nil {
 			slog.Error("PR 拉取失败", "library", lib.Name, "err", err.Error())
@@ -314,7 +315,7 @@ func SyncAll(ctx context.Context, st *store.Store, token, authorWhitelist string
 }
 
 func syncLibrary(ctx context.Context, c *Client, st *store.Store, lib store.Library, wl map[string]bool, sinceDays int, grouping bool) (int, int, int, []GroupEvent, error) {
-	owner, repo, err := RepoCoords(lib.UpstreamRepoURL)
+	owner, repo, err := RepoCoords(lib.PrivateRepoURL) // 扫描仓（目标仓字段已统一=扫描仓）
 	if err != nil {
 		return 0, 0, 0, nil, err
 	}

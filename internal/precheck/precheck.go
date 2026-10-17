@@ -245,7 +245,7 @@ func (p *Prechecker) precheckGroup(ctx context.Context, lib store.Library, g que
 // precheckPRGroup PR 驱动组预审（spec 4.4）：输入 = PR 标题/body + files API patch diff（截断）+
 // 四类条目候选清单；links 落预选态。
 func (p *Prechecker) precheckPRGroup(ctx context.Context, lib store.Library, grp *store.FixGroup) error {
-	owner, repo, err := prsync.RepoCoords(lib.UpstreamRepoURL)
+	owner, repo, err := prsync.RepoCoords(lib.PrivateRepoURL) // 扫描仓（目标仓字段已统一=扫描仓）
 	if err != nil {
 		return p.fail(ctx, grp.ID, err)
 	}
