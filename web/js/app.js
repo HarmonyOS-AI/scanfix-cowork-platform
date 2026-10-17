@@ -1263,14 +1263,16 @@ function switchBatchTab(tab) {
 }
 
 // ---------- 批次页：白盒问题 tab ----------
-PG.wbFilter = { status: '', ptype: '', sev: '', q: '', sort: '', desc: false };
+PG.wbFilter = { status: '', ptype: '', sev: '', verdict: '', cby: '', q: '', sort: '', desc: false };
 // 列表筛选（详情页上一条/下一条沿用同口径）
 function filteredFindings() {
-  const f = PG.wbFilter || { status: '', ptype: '', sev: '', q: '' };
+  const f = PG.wbFilter || { status: '', ptype: '', sev: '', verdict: '', cby: '', q: '' };
   return (PG.findings || []).filter((x) => {
     if (f.status && (x.derived_status || '待确认') !== f.status) return false;
     if (f.ptype && x.problem_type !== f.ptype) return false;
     if (f.sev && x.dev_severity !== f.sev) return false;
+    if (f.verdict && (x.dev_verdict || '待确认') !== f.verdict) return false;
+    if (f.cby && !(x.dev_confirmed_by || '').toLowerCase().includes(f.cby.toLowerCase())) return false;
     if (f.q) {
       const q = f.q.toLowerCase();
       const hay = `${x.finding_key} ${x.title} ${x.file}`.toLowerCase();
@@ -1317,9 +1319,12 @@ function wbListHTML(base, tabName, hint, total) {
       ${fItem('综合状态', `<select style="width:auto" onchange="PG.wbFilter.status=this.value;${rerender}">${sel(f.status, statuses, '全部')}</select>`)}
       ${fItem('扫描类型', `<select style="width:auto" onchange="PG.wbFilter.ptype=this.value;${rerender}">${sel(f.ptype, ptypes, '全部')}</select>`)}
       ${fItem('等级', `<select style="width:auto" onchange="PG.wbFilter.sev=this.value;${rerender}">${sel(f.sev, ['L0', 'L1', 'L2'], '全部')}</select>`)}
+      ${fItem('开发判定', `<select style="width:auto" onchange="PG.wbFilter.verdict=this.value;${rerender}">${sel(f.verdict, ['是问题', '非问题', '待确认'], '全部')}</select>`)}
+      ${fItem('确认人', `<input type="text" placeholder="开发确认人" style="width:100px" value="${esc(f.cby || '')}"
+        onkeydown="if(event.key==='Enter'){PG.wbFilter.cby=this.value;${rerender}}">`)}
       ${fItem('关键字', `<input type="text" id="wbSearch" placeholder="标题/文件/编号" style="width:200px" value="${esc(f.q)}"
         onkeydown="if(event.key==='Enter'){PG.wbFilter.q=this.value;${rerender}}">`)}
-      <div class="f-actions"><button class="btn btn-sm" onclick="PG.wbFilter={status:'',ptype:'',sev:'',q:'',sort:'',desc:false};${rerender}">清空</button>
+      <div class="f-actions"><button class="btn btn-sm" onclick="PG.wbFilter={status:'',ptype:'',sev:'',verdict:'',cby:'',q:'',sort:'',desc:false};${rerender}">清空</button>
       ${hint || ''}
       <span class="mono">${list.length} / ${total} 条</span></div>
     </div>
@@ -1510,13 +1515,21 @@ async function saveSuiteEditor(caseId, role) {
 }
 
 // ---------- 批次页：白盒 Demo tab ----------
-PG.demoFilter = PG.demoFilter || { compile: '', dev: '', test: '', q: '', sort: '', desc: false };
+PG.demoFilter = PG.demoFilter || { compile: '', dev: '', test: '', link: '', q: '', sort: '', desc: false };
+// caseLinkState 用例关联状态（中文值直通 sel 下拉）：已转出问题 / 已关联问题 / 未关联（demo 产物直关联不算操作关联）
+function caseLinkState(c) {
+  const ls = c.linked_issues || [];
+  if (ls.some((l) => l.role === 'source')) return '已转出问题';
+  if (ls.length) return '已关联问题';
+  return '未关联';
+}
 function filteredDemos() {
   const f = PG.demoFilter;
   return PG.demos.filter((c) => {
     if (f.compile && (c.compile_status || '') !== f.compile) return false;
     if (f.dev && (c.dev_result || '待测试') !== f.dev) return false;
     if (f.test && (c.test_result || '待测试') !== f.test) return false;
+    if (f.link && caseLinkState(c) !== f.link) return false;
     if (f.q) {
       const q = f.q.toLowerCase();
       if (!(`${c.case_key} ${c.title || ''} ${c.finding_key || ''}`.toLowerCase().includes(q))) return false;
@@ -1550,9 +1563,10 @@ function demoTabHTML() {
       ${fItem('编译', `<select style="width:auto" onchange="PG.demoFilter.compile=this.value;switchBatchTab('demo')">${sel(f.compile, compiles, '全部')}</select>`)}
       ${fItem('开发结果', `<select style="width:auto" onchange="PG.demoFilter.dev=this.value;switchBatchTab('demo')">${sel(f.dev, ['通过', '不通过', '待测试'], '全部')}</select>`)}
       ${fItem('测试结果', `<select style="width:auto" onchange="PG.demoFilter.test=this.value;switchBatchTab('demo')">${sel(f.test, ['通过', '不通过', '待测试'], '全部')}</select>`)}
+      ${fItem('关联状态', `<select style="width:auto" onchange="PG.demoFilter.link=this.value;switchBatchTab('demo')">${sel(f.link, ['已转出问题', '已关联问题', '未关联'], '全部')}</select>`)}
       ${fItem('关键字', `<input type="text" id="demoSearch" placeholder="用例/标题/关联问题" style="width:200px" value="${esc(f.q)}"
         onkeydown="if(event.key==='Enter'){PG.demoFilter.q=this.value;switchBatchTab('demo')}">`)}
-      <div class="f-actions"><button class="btn btn-sm" onclick="PG.demoFilter={compile:'',dev:'',test:'',q:'',sort:'',desc:false};switchBatchTab('demo')">清空</button>
+      <div class="f-actions"><button class="btn btn-sm" onclick="PG.demoFilter={compile:'',dev:'',test:'',link:'',q:'',sort:'',desc:false};switchBatchTab('demo')">清空</button>
       <span class="mono">${list.length} / ${PG.demos.length} 条</span></div>
     </div>
     <div class="card"><div class="card-b" style="padding:0">
@@ -1653,7 +1667,7 @@ function mdToHTML(src) {
 }
 
 // ---------- 批次页：黑盒用例 tab（按模块分组） ----------
-PG.bbFilter = PG.bbFilter || { module: '', level: '', dev: '', test: '', q: '', sort: '', desc: false };
+PG.bbFilter = PG.bbFilter || { module: '', level: '', dev: '', test: '', link: '', q: '', sort: '', desc: false };
 // 列表筛选（用例详情上一条/下一条沿用同口径）
 function filteredBbs() {
   const f = PG.bbFilter;
@@ -1663,6 +1677,7 @@ function filteredBbs() {
     if (f.level && (c.level || '') !== f.level) return false;
     if (f.dev && (c.dev_result || '待测试') !== f.dev) return false;
     if (f.test && (c.test_result || '待测试') !== f.test) return false;
+    if (f.link && caseLinkState(c) !== f.link) return false;
     if (f.q) {
       const q = f.q.toLowerCase();
       if (!(`${c.case_key} ${c.title || ''}`.toLowerCase().includes(q))) return false;
@@ -1707,16 +1722,17 @@ function bbTabHTML() {
       ${fItem('等级', `<select style="width:auto" onchange="PG.bbFilter.level=this.value;switchBatchTab('bb')">${sel(f.level, levels, '全部')}</select>`)}
       ${fItem('开发结果', `<select style="width:auto" onchange="PG.bbFilter.dev=this.value;switchBatchTab('bb')">${sel(f.dev, ['通过', '不通过', '待测试'], '全部')}</select>`)}
       ${fItem('测试结果', `<select style="width:auto" onchange="PG.bbFilter.test=this.value;switchBatchTab('bb')">${sel(f.test, ['通过', '不通过', '待测试'], '全部')}</select>`)}
+      ${fItem('关联状态', `<select style="width:auto" onchange="PG.bbFilter.link=this.value;switchBatchTab('bb')">${sel(f.link, ['已转出问题', '已关联问题', '未关联'], '全部')}</select>`)}
       ${fItem('关键字', `<input type="text" id="bbSearch" placeholder="用例/标题" style="width:180px" value="${esc(f.q)}"
         onkeydown="if(event.key==='Enter'){PG.bbFilter.q=this.value;switchBatchTab('bb')}">`)}
-      <div class="f-actions" style="align-self:flex-end"><button class="btn btn-sm" onclick="PG.bbFilter={module:'',level:'',dev:'',test:'',q:'',sort:'',desc:false};switchBatchTab('bb')">清空</button>
+      <div class="f-actions" style="align-self:flex-end"><button class="btn btn-sm" onclick="PG.bbFilter={module:'',level:'',dev:'',test:'',link:'',q:'',sort:'',desc:false};switchBatchTab('bb')">清空</button>
       <span class="mono">${list.length} / ${PG.bbs.length} 条</span></div>
     </div>
     ${blocks || '<div class="card"><div class="empty">暂无数据</div></div>'}`;
 }
 
 // ---------- 批次页：灰盒用例 tab（按类分组） ----------
-PG.gbFilter = PG.gbFilter || { cls: '', dev: '', test: '', q: '', sort: '', desc: false };
+PG.gbFilter = PG.gbFilter || { cls: '', dev: '', test: '', link: '', q: '', sort: '', desc: false };
 // 列表筛选（用例详情上一条/下一条沿用同口径）
 function filteredGbs() {
   const f = PG.gbFilter;
@@ -1724,6 +1740,7 @@ function filteredGbs() {
     if (f.cls && (c.class_code || '未分组') !== f.cls) return false;
     if (f.dev && (c.dev_result || '待测试') !== f.dev) return false;
     if (f.test && (c.test_result || '待测试') !== f.test) return false;
+    if (f.link && caseLinkState(c) !== f.link) return false;
     if (f.q) {
       const q = f.q.toLowerCase();
       if (!(`${c.case_key} ${c.title || ''}`.toLowerCase().includes(q))) return false;
@@ -1765,9 +1782,10 @@ function gbTabHTML() {
       ${fItem('类', `<select style="width:auto" onchange="PG.gbFilter.cls=this.value;switchBatchTab('gb')">${sel(f.cls, classes, '全部')}</select>`)}
       ${fItem('开发结果', `<select style="width:auto" onchange="PG.gbFilter.dev=this.value;switchBatchTab('gb')">${sel(f.dev, ['通过', '不通过', '待测试'], '全部')}</select>`)}
       ${fItem('测试结果', `<select style="width:auto" onchange="PG.gbFilter.test=this.value;switchBatchTab('gb')">${sel(f.test, ['通过', '不通过', '待测试'], '全部')}</select>`)}
+      ${fItem('关联状态', `<select style="width:auto" onchange="PG.gbFilter.link=this.value;switchBatchTab('gb')">${sel(f.link, ['已转出问题', '已关联问题', '未关联'], '全部')}</select>`)}
       ${fItem('关键字', `<input type="text" id="gbSearch" placeholder="用例/场景" style="width:180px" value="${esc(f.q)}"
         onkeydown="if(event.key==='Enter'){PG.gbFilter.q=this.value;switchBatchTab('gb')}">`)}
-      <div class="f-actions" style="align-self:flex-end"><button class="btn btn-sm" onclick="PG.gbFilter={cls:'',dev:'',test:'',q:'',sort:'',desc:false};switchBatchTab('gb')">清空</button>
+      <div class="f-actions" style="align-self:flex-end"><button class="btn btn-sm" onclick="PG.gbFilter={cls:'',dev:'',test:'',link:'',q:'',sort:'',desc:false};switchBatchTab('gb')">清空</button>
       <span class="mono">${list.length} / ${PG.gbs.length} 条</span></div>
     </div>
     ${blocks || '<div class="card"><div class="empty">暂无数据</div></div>'}`;
@@ -2806,7 +2824,7 @@ async function deleteCaseFoundIssue(id, key) {
 }
 
 // ==================== 6. 修复组列表 #/fixgroups ====================
-PG.fgFilter = PG.fgFilter || { library_id: '', lib_type: '', vendor: '', tags: [], status: [], ai: [], source: [], q: '', author: '', batch: '', sort: 'created_at', desc: true };
+PG.fgFilter = PG.fgFilter || { library_id: '', lib_type: '', vendor: '', tags: [], status: [], ai: [], source: [], prst: [], q: '', author: '', batch: '', sort: 'created_at', desc: true };
 const FG_AI_OPTS = [['done', '已预审'], ['pending', '预审中'], ['failed', '预审失败'], ['none', '未预审']];
 // FG_COLUMNS 修复组列定义
 const FG_COLUMNS = [
@@ -2852,6 +2870,7 @@ async function pageFixGroups() {
       libHasTag(libById[g.library_id] || {}, ff.tags) &&
       (!ff.status.length || ff.status.includes(g.status)) &&
       (!ff.source.length || ff.source.includes(g.source || 'commit')) &&
+      (!ff.prst || !ff.prst.length || ff.prst.includes(g.pr_status || '')) &&
       (!ff.ai.length || ff.ai.some((v) => v === 'none' ? !g.ai_precheck_status : g.ai_precheck_status === v)) &&
       (!ff.library_id || g.library_id === ff.library_id) &&
       (!ff.lib_type || lt[g.library_id] === ff.lib_type) &&
@@ -2872,6 +2891,7 @@ async function pageFixGroups() {
         ${fItem('修复状态', msHTML('fg_status', ['待确认', '修复中', '修复完成'], ff.status))}
         ${fItem('AI 预审', msHTML('fg_ai', FG_AI_OPTS, ff.ai))}
         ${fItem('来源', msHTML('fg_source', [['pr', 'PR 驱动'], ['commit', '扫描']], ff.source))}
+        ${fItem('PR 状态', msHTML('fg_prst', ['评审中', '已合入', '已关闭'], ff.prst || []))}
         ${fItem('作者', `<input type="text" id="fg_author" style="width:110px" value="${esc(ff.author || '')}">`)}
         ${fItem('批次分支', `<input type="text" id="fg_batch" style="width:120px" value="${esc(ff.batch || '')}">`)}
         ${fItem('关键字', `<input type="text" id="fg_q" placeholder="组标题" style="width:150px" value="${esc(ff.q || '')}">`)}
@@ -2896,6 +2916,7 @@ async function pageFixGroups() {
       ff.vendor = (document.getElementById('fg_vendor') || {}).value || '';
       ff.tags = msValue(null, 'fg_tags');
       ff.status = msValue(null, 'fg_status'); ff.ai = msValue(null, 'fg_ai'); ff.source = msValue(null, 'fg_source');
+      ff.prst = msValue(null, 'fg_prst');
       ff.author = document.getElementById('fg_author').value.trim();
       ff.batch = document.getElementById('fg_batch').value.trim();
       ff.q = document.getElementById('fg_q').value.trim();
@@ -2911,7 +2932,7 @@ async function pageFixGroups() {
       } catch (err) { alert(err.message); }
     };
     document.getElementById('fgClear').onclick = () => {
-      PG.fgFilter = { library_id: '', lib_type: '', vendor: '', tags: [], status: [], ai: [], source: [], q: '', author: '', batch: '', sort: ff.sort, desc: ff.desc };
+      PG.fgFilter = { library_id: '', lib_type: '', vendor: '', tags: [], status: [], ai: [], source: [], prst: [], q: '', author: '', batch: '', sort: ff.sort, desc: ff.desc };
       pageFixGroups();
     };
     bindEnter(['fg_author', 'fg_batch', 'fg_q'], apply);
@@ -3215,7 +3236,7 @@ async function reopenGroup(id) {
 
 // ==================== 7.2 问题总表 #/allfindings（跨库检索，姊妹工程 viewTotal 对应物） ====================
 // 筛选为应用制：控件改动只写暂存区，点「筛选」（或输入框回车）统一生效；枚举类为多选下拉。
-PG.afFilter = PG.afFilter || { library_id: '', lib_type: '', vendor: '', tags: [], derived: [], severity: [], verdict: [], owner: '', q: '', confirmed_by: '', confirmed: 'yes', from: '', to: '', page: 1, page_size: 50, sort: 'updated_at', desc: true };
+PG.afFilter = PG.afFilter || { library_id: '', lib_type: '', vendor: '', tags: [], derived: [], severity: [], verdict: [], ptype: [], source: '', owner: '', q: '', confirmed_by: '', confirmed: 'yes', from: '', to: '', page: 1, page_size: 50, sort: 'updated_at', desc: true };
 // AF_COLUMNS 列定义（key 与后端排序白名单 findingSorts 对应才标 sortable）
 const AF_COLUMNS = [
   { key: 'finding_key', label: '编号', sortable: true, cls: 'mono', thStyle: 'white-space:nowrap;min-width:150px', render: (x) => `<span class="link mono" onclick="go('#/issue/${x.id}')"><b>${esc(x.finding_key)}</b></span>` },
@@ -3245,6 +3266,7 @@ function afQS(f) {
   p.set('vendor', f.vendor || ''); // 归属方：'' / '_ours' / 供应商 ID
   p.set('derived_status', (f.derived || []).join(',')); p.set('severity', (f.severity || []).join(','));
   p.set('verdict', (f.verdict || []).join(','));
+  p.set('problem_type', (f.ptype || []).join(',')); p.set('source', f.source || '');
   p.set('owner', f.owner || ''); p.set('q', f.q || ''); p.set('confirmed_by', f.confirmed_by || '');
   p.set('confirmed', f.confirmed || '');
   p.set('from', dayEpoch(f.from, false)); p.set('to', dayEpoch(f.to, true));
@@ -3258,8 +3280,8 @@ async function pageAllFindings() {
   renderIntoS(_s, '<div class="empty">加载中…</div>');
   try {
     const f = PG.afFilter;
-    const [d, libs, meta] = await Promise.all([
-      api(`/api/findings?${afQS(f)}`), api('/api/libraries'), api('/api/meta/filters'),
+    const [d, libs, meta, ptypes] = await Promise.all([
+      api(`/api/findings?${afQS(f)}`), api('/api/libraries'), api('/api/meta/filters'), api('/api/meta/problem-types'),
     ]);
     const lt = libTypeMap(libs);
     PG._afVendor = {}; libs.forEach((l) => { PG._afVendor[l.id] = l.vendor_name || ''; }); // 归属方列数据
@@ -3277,6 +3299,8 @@ async function pageAllFindings() {
         ${fItem('标签', msHTML('af_tags', afTagOpts, f.tags || []))}
         ${fItem('综合状态', msHTML('af_derived', meta.derived_statuses || [], f.derived))}
         ${fItem('等级', msHTML('af_sev', meta.severities || [], f.severity))}
+        ${fItem('问题类型', msHTML('af_ptype', ptypes || [], f.ptype || []))}
+        ${fItem('来源', `<select id="af_source" style="width:auto">${[['', '全部'], ['scan', '扫描发现'], ['case_found', '用例转出']].map(([v, t]) => `<option value="${v}" ${(f.source || '') === v ? 'selected' : ''}>${t}</option>`).join('')}</select>`)}
         ${fItem('判定', msHTML('af_verdict', meta.verdicts || [], f.verdict))}
         ${fItem('负责人', `<input type="text" id="af_owner" placeholder="开发/测试" style="width:110px" value="${esc(f.owner || '')}">`)}
         ${fItem('确认人', `<input type="text" id="af_cby" placeholder="开发/测试" style="width:110px" value="${esc(f.confirmed_by || '')}">`)}
@@ -3306,6 +3330,7 @@ async function pageAllFindings() {
       f.vendor = (document.getElementById('af_vendor') || {}).value || '';
       f.tags = msValue(null, 'af_tags');
       f.derived = msValue(null, 'af_derived'); f.severity = msValue(null, 'af_sev'); f.verdict = msValue(null, 'af_verdict');
+      f.ptype = msValue(null, 'af_ptype'); f.source = document.getElementById('af_source').value;
       f.owner = document.getElementById('af_owner').value.trim();
       f.confirmed_by = document.getElementById('af_cby').value.trim();
       f.q = document.getElementById('af_q').value.trim();
@@ -3314,7 +3339,7 @@ async function pageAllFindings() {
     };
     document.getElementById('afApply').onclick = apply;
     document.getElementById('afClear').onclick = () => {
-      PG.afFilter = { library_id: '', lib_type: '', vendor: '', tags: [], derived: [], severity: [], verdict: [], owner: '', q: '', confirmed_by: '', confirmed: 'yes', from: '', to: '', page: 1, page_size: f.page_size, sort: 'updated_at', desc: true };
+      PG.afFilter = { library_id: '', lib_type: '', vendor: '', tags: [], derived: [], severity: [], verdict: [], ptype: [], source: '', owner: '', q: '', confirmed_by: '', confirmed: 'yes', from: '', to: '', page: 1, page_size: f.page_size, sort: 'updated_at', desc: true };
       pageAllFindings();
     };
     document.getElementById('afExport').onclick = () => { location.href = '/api/export/whitebox.xlsx?' + afQS(f); };
@@ -3368,7 +3393,7 @@ async function pageTestSuites() {
     const tsLibById = {}; tsLibs.forEach((l) => { tsLibById[l.id] = l; });
     PG.tsType = PG.tsType ?? '';
     PG.tsVendor = PG.tsVendor ?? '';
-    const viewBatches = batches.filter((b) => (!PG.tsType || b.library_type === PG.tsType) && matchVendor(tsLibById[b.library_id] || {}, PG.tsVendor));
+    const viewBatches = batches.filter((b) => (!PG.tsType || b.library_type === PG.tsType) && (!PG.tsLibId || b.library_id === PG.tsLibId) && matchVendor(tsLibById[b.library_id] || {}, PG.tsVendor));
     if (!PG.tsBatch || !viewBatches.some((b) => b.id === PG.tsBatch)) {
       const withData = viewBatches.find((b) => counts[b.id] > 0);
       PG.tsBatch = withData ? withData.id : (viewBatches[0] && viewBatches[0].id);
@@ -3381,9 +3406,11 @@ async function pageTestSuites() {
     PG.suiteCases = suites.flatMap((s) => s.cases || []);
     const tf = PG.tsFilter;
     if (!Array.isArray(tf.result)) tf.result = tf.result ? [tf.result] : []; // 兼容旧单值
-    const filtering = !!(tf.result.length || tf.q);
+    if (!Array.isArray(tf.devResult)) tf.devResult = tf.devResult ? [tf.devResult] : [];
+    const filtering = !!(tf.result.length || tf.devResult.length || tf.q);
     const matchCase = (c) => {
       if (tf.result.length && !tf.result.includes(c.test_result || '待测试') && !tf.result.includes(c.dev_result || '待测试')) return false;
+      if (tf.devResult.length && !tf.devResult.includes(c.dev_result || '待测试')) return false; // 开发验证单列（与验证结果 AND）
       if (tf.q) {
         const q = tf.q.toLowerCase();
         if (!(`${c.case_key} ${c.title || ''} ${c.path || ''}`.toLowerCase().includes(q))) return false;
@@ -3407,9 +3434,12 @@ async function pageTestSuites() {
         ${fItem('批次', batches.length
           ? pickHTML('tsBatch', viewBatches.map((b) => ({ id: b.id, name: `${b.library_name} · ${b.branch_name}（${counts[b.id] || 0} 条）` })), PG.tsBatch, '', (id) => { PG.tsBatch = id; pageTestSuites(); })
           : '<span class="mono">暂无批次</span>')}
+        ${fItem('库', pickHTML('tsLib', [...new Map(batches.map((b) => [b.library_id, b.library_name])).entries()]
+          .filter(([, nm]) => nm).map(([id, nm]) => ({ id, name: nm })), PG.tsLibId || '', '全部', (id) => { PG.tsLibId = id; PG.tsBatch = ''; pageTestSuites(); }))}
         ${fItem('库类型', `<select id="ts_type" style="width:auto">${libTypeOpts(PG.tsType)}</select>`)}
         ${vendorFilterHTML('ts_vendor', tsLibs, PG.tsVendor)}
         ${fItem('验证结果', msHTML('ts_result', ['通过', '不通过', '待测试'], tf.result))}
+        ${fItem('开发验证', msHTML('ts_devresult', ['通过', '不通过', '待测试'], tf.devResult))}
         ${fItem('关键字', `<input type="text" id="tsSearch" placeholder="用例/标题" style="width:170px" value="${esc(tf.q || '')}">`)}
         <div class="f-actions">
           <button class="btn btn-pri btn-sm" id="tsApply">筛选</button>
@@ -3425,11 +3455,12 @@ async function pageTestSuites() {
       PG.tsType = document.getElementById('ts_type').value;
       PG.tsVendor = (document.getElementById('ts_vendor') || {}).value || '';
       tf.result = msValue(null, 'ts_result');
+      tf.devResult = msValue(null, 'ts_devresult');
       tf.q = document.getElementById('tsSearch').value.trim();
       pageTestSuites();
     };
     document.getElementById('tsApply').onclick = apply;
-    document.getElementById('tsClear').onclick = () => { PG.tsType = ''; PG.tsVendor = ''; PG.tsFilter = { result: [], q: '', sort: tf.sort, desc: tf.desc }; pageTestSuites(); };
+    document.getElementById('tsClear').onclick = () => { PG.tsType = ''; PG.tsVendor = ''; PG.tsLibId = ''; PG.tsFilter = { result: [], devResult: [], q: '', sort: tf.sort, desc: tf.desc }; pageTestSuites(); };
     bindEnter(['tsSearch'], apply);
     document.getElementById('ts_type').onchange = apply;
   } catch (err) { pageError(err); }
@@ -3659,7 +3690,17 @@ async function pageStats() {
     const green = 'linear-gradient(90deg,var(--ok),#4ade80)';
     const purple = 'linear-gradient(90deg,var(--purple),#a78bfa)';
     const red = 'linear-gradient(90deg,var(--bad),#f87171)';
-    const matrixRows = (f.matrix || []).map((m) => `<tr>
+    const stType = PG.statsType ?? ''; PG.statsType = stType;
+    const stTag = PG.statsTag ?? ''; PG.statsTag = stTag;
+    // 矩阵行过滤：按库类型/标签（库的维度信息从 stLibs 按名取；漏斗卡为全局合计不受影响）
+    const stLibByName = {}; (stLibs || []).forEach((l) => { stLibByName[l.name] = l; });
+    const matrixFiltered = (f.matrix || []).filter((m) => {
+      const l = stLibByName[m.library] || {};
+      if (stType && l.project_type !== stType) return false;
+      if (stTag && !(l.tags || '').split(',').map((x) => x.trim()).includes(stTag)) return false;
+      return true;
+    });
+    const matrixRows = matrixFiltered.map((m) => `<tr>
       <td>${esc(m.library)}</td><td class="mono">${esc(m.batch_label)}</td>
       <td>${m.found}</td><td class="mono">${m.demo_total}</td><td class="mono">${m.bb_total}</td><td class="mono">${m.gb_total}</td>
       <td>${m.valid}</td>
@@ -3712,7 +3753,10 @@ async function pageStats() {
         </div></div>
       </div>
       <div class="card" style="grid-column:1/3"><div class="card-h"><b>成员产出</b><span class="mono">双角色确认/执行/验证/录入归因</span></div><div class="card-b" style="padding:0" id="memberStats"><div class="empty">加载中…</div></div></div>
-      <div class="card"><div class="card-h"><b>按库过程矩阵</b><span class="mono">发现 → 确认 → 用例执行 → 修复 → 验证 → 合入 → 原库通过；前四列为各类型条目数（0=上游该阶段无产物）</span></div><div class="card-b" style="padding:0">
+      <div class="card"><div class="card-h"><b>按库过程矩阵</b><span class="mono">发现 → 确认 → 用例执行 → 修复 → 验证 → 合入 → 原库通过；前四列为各类型条目数（0=上游该阶段无产物）</span><div class="spacer"></div>
+        <select id="st_type" style="width:auto" onchange="PG.statsType=this.value;pageStats()">${libTypeOpts(stType)}</select>
+        <select id="st_tag" style="width:auto" onchange="PG.statsTag=this.value;pageStats()"><option value="">全部标签</option>${libTagOptions(stLibs).map((t) => `<option value="${esc(t)}" ${stTag === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
+      </div><div class="card-b" style="padding:0">
       <table>
         <tr><th>库</th><th>批次</th><th>白盒问题</th><th>白盒Demo</th><th>黑盒</th><th>灰盒</th><th>确认有效</th><th>用例通过(测/开)</th><th>修复完成</th><th>验证通过</th><th>PR/合入</th><th>原库通过</th></tr>
         ${matrixRows || emptyRow(12)}
@@ -3793,13 +3837,16 @@ function renderAdmin(_s) {
     PG.admCards = PG.admCards || { libs: true, batches: true };
     const cardToggle = (key) => `<span style="cursor:pointer;color:var(--sub);margin-right:6px;user-select:none"
       onclick="PG.admCards.${key}=!PG.admCards.${key};renderAdmin()">${PG.admCards[key] ? '▾' : '▸'}</span>`;
-    // 批次平铺视图数据：挂库信息 + 筛选
-    const abf = PG.admBatchFilter || (PG.admBatchFilter = { vendor: '', status: '', q: '', sort: '', desc: false });
+    // 批次平铺视图数据：挂库信息 + 筛选（归属方/库类型/框架版本/同步状态/待确认/关键字）
+    const abf = PG.admBatchFilter || (PG.admBatchFilter = { vendor: '', type: '', ver: '', status: '', auto: '', q: '', sort: '', desc: false });
     const libById = {}; libs.forEach((l) => { libById[l.id] = l; });
     batches.forEach((b) => { b._lib = libById[b.library_id] || {}; });
     const viewBatches = batches.filter((b) =>
       matchVendor(b._lib, abf.vendor) &&
+      (!abf.type || b._lib.project_type === abf.type) &&
+      (!abf.ver || (b.framework_version || '') === abf.ver) &&
       (!abf.status || b.sync_status === abf.status) &&
+      (!abf.auto || (abf.auto === 'yes' ? !!b.auto_registered : !b.auto_registered)) &&
       (!abf.q || ((b._lib.name || '') + ' ' + (b.branch_name || '') + ' ' + (b.pushed_by || '')).toLowerCase().includes(abf.q.toLowerCase())));
     // 自动发现待确认计数（库 + 批次）
     // 库维度聚合批次同步信息
@@ -3813,12 +3860,15 @@ function renderAdmin(_s) {
       l._failed = l._bs.filter((b) => b.sync_status === 'failed').length;
     });
     const pendingAuto = libs.filter((l) => l.auto_registered).length + libs.reduce((n, l) => n + l._bs.filter((b) => b.auto_registered).length, 0);
-    // 筛选（类型 + 同步状态 + 关键字）
-    const alf = PG.admLibFilter || (PG.admLibFilter = { type: '', vendor: '', status: '', q: '', sort: '', desc: false });
+    // 筛选（类型 + 归属方 + 同步状态 + 标签 + 待确认 + 关键字）
+    const alf = PG.admLibFilter || (PG.admLibFilter = { type: '', vendor: '', status: '', tags: [], auto: '', q: '', sort: '', desc: false });
+    if (!Array.isArray(alf.tags)) alf.tags = [];
     const viewLibs = libs.filter((l) =>
       (!alf.type || l.project_type === alf.type) &&
       (!alf.vendor || (alf.vendor === '_ours' ? !l.vendor_name : (l.vendor_name || '') === alf.vendor)) &&
       (!alf.status || l._bs.some((b) => b.sync_status === alf.status)) &&
+      (!alf.tags.length || alf.tags.some((t) => (l.tags || '').split(',').map((x) => x.trim()).includes(t))) &&
+      (!alf.auto || (alf.auto === 'yes' ? !!l.auto_registered : !l.auto_registered)) &&
       (!alf.q || (l.name + ' ' + (l.private_repo_url || '') + ' ' + (l.dev_owner || '') + ' ' + (l.test_owner || '') +
         ' ' + l._bs.map((b) => b.branch_name).join(' ')).toLowerCase().includes(alf.q.toLowerCase())));
     // 库行渲染（含展开批次子行）
@@ -3872,8 +3922,12 @@ function renderAdmin(_s) {
                 <option value="">全部</option><option value="_ours" ${alf.vendor === '_ours' ? 'selected' : ''}>平台方</option>${[...new Set(libs.map((l) => l.vendor_name).filter(Boolean))].map((v) => `<option value="${esc(v)}" ${alf.vendor === v ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>`)}
               ${fItem('同步状态', `<select style="width:auto" onchange="PG.admLibFilter.status=this.value;renderAdmin()">
                 <option value="">全部</option>${[['ok', '正常'], ['syncing', '同步中'], ['failed', '失败'], ['pending', '待同步']].map(([v, t]) => `<option value="${v}" ${v === alf.status ? 'selected' : ''}>${t}</option>`).join('')}</select>`)}
+              ${fItem('标签', `<select style="width:auto" onchange="PG.admLibFilter.tags=this.value?[this.value]:[];renderAdmin()">
+                <option value="">全部</option>${libTagOptions(libs).map((t) => `<option value="${esc(t)}" ${alf.tags[0] === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>`)}
+              ${fItem('登记来源', `<select style="width:auto" onchange="PG.admLibFilter.auto=this.value;renderAdmin()">
+                <option value="">全部</option><option value="yes" ${alf.auto === 'yes' ? 'selected' : ''}>自动发现·待确认</option><option value="no" ${alf.auto === 'no' ? 'selected' : ''}>人工登记</option></select>`)}
               ${fItem('关键字', `<input type="text" placeholder="库名/地址/负责人/分支" style="width:180px" value="${esc(alf.q)}" id="admLibQ">`)}
-              <div class="f-actions"><button class="btn btn-sm" onclick="PG.admLibFilter={type:'',vendor:'',status:'',q:'',sort:'',desc:false};renderAdmin()">清空</button></div>
+              <div class="f-actions"><button class="btn btn-sm" onclick="PG.admLibFilter={type:'',vendor:'',status:'',tags:[],auto:'',q:'',sort:'',desc:false};renderAdmin()">清空</button></div>
             </div>
           </div>
           <div id="admLibBox"><table><tr>${thRow}</tr>${rows || `<tr><td colspan="${cols.length}" class="empty">暂无数据</td></tr>`}</table></div>
@@ -3887,10 +3941,15 @@ function renderAdmin(_s) {
             <div class="filter-bar">
               ${fItem('归属方', `<select id="ab_vendor" style="width:auto" onchange="PG.admBatchFilter.vendor=this.value;renderAdmin()">
                 <option value="">全部</option><option value="_ours" ${abf.vendor === '_ours' ? 'selected' : ''}>平台方</option>${[...new Set(libs.map((l) => l.vendor_name).filter(Boolean))].map((v) => `<option value="${esc(v)}" ${abf.vendor === v ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>`)}
+              ${fItem('库类型', `<select style="width:auto" onchange="PG.admBatchFilter.type=this.value;renderAdmin()">${libTypeOpts(abf.type)}</select>`)}
+              ${fItem('框架版本', `<select style="width:auto" onchange="PG.admBatchFilter.ver=this.value;renderAdmin()">
+                <option value="">全部</option>${[...new Set(batches.map((b) => b.framework_version).filter(Boolean))].sort().map((v) => `<option value="${esc(v)}" ${abf.ver === v ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>`)}
               ${fItem('同步状态', `<select id="ab_status" style="width:auto" onchange="PG.admBatchFilter.status=this.value;renderAdmin()">
                 <option value="">全部</option>${[['ok', '正常'], ['syncing', '同步中'], ['failed', '失败'], ['pending', '待同步']].map(([v, t]) => `<option value="${v}" ${abf.status === v ? 'selected' : ''}>${t}</option>`).join('')}</select>`)}
+              ${fItem('登记来源', `<select style="width:auto" onchange="PG.admBatchFilter.auto=this.value;renderAdmin()">
+                <option value="">全部</option><option value="yes" ${abf.auto === 'yes' ? 'selected' : ''}>自动登记·待确认</option><option value="no" ${abf.auto === 'no' ? 'selected' : ''}>人工登记</option></select>`)}
               ${fItem('关键字', `<input type="text" placeholder="库名/分支/推送人" style="width:170px" value="${esc(abf.q)}" id="admBatchQ">`)}
-              <div class="f-actions"><button class="btn btn-sm" onclick="PG.admBatchFilter={vendor:'',status:'',q:'',sort:'',desc:false};renderAdmin()">清空</button></div>
+              <div class="f-actions"><button class="btn btn-sm" onclick="PG.admBatchFilter={vendor:'',type:'',ver:'',status:'',auto:'',q:'',sort:'',desc:false};renderAdmin()">清空</button></div>
             </div>
           </div>
           <div id="admBatchBox">${tableHTML('admin_batches', ADM_BATCH_COLUMNS, applyClientSort(viewBatches, ADM_BATCH_COLUMNS, abf), abf)}</div>
@@ -3930,7 +3989,12 @@ async function pageAccounts() {
 function renderAccounts(_s) {
   _s = _s || PG._seq;
   const ro = !isAdmin(); // viewer 只读
-  const admUsers = PG.admUsers || [], admVendors = PG.admVendors || [], admReqs = PG.admReqs || [];
+  const admUsers0 = PG.admUsers || [], admVendors = PG.admVendors || [], admReqs = PG.admReqs || [];
+  // 账号关键字筛选（用户名/归属公司/角色；组计数同步收敛）
+  const aq = (PG.acctQ || '').toLowerCase();
+  const roleText = { admin: '管理员 admin', viewer: '只读 viewer', dev: '开发 dev', test: '测试 test', vendor_admin: '供应商管理员 vendor_admin' };
+  const admUsers = !aq ? admUsers0 : admUsers0.filter((u) =>
+    ((u.username || '') + ' ' + (u.vendor_name || '') + ' ' + (roleText[u.role] || u.role || '') + ' ' + (u.created_by || '')).toLowerCase().includes(aq));
   const pendingReqs = admReqs.filter((x) => x.status === 'pending');
   // 角色下拉候选按归属区分（vendor_admin 仅供应商；admin/viewer 仅平台方）
   const roleOptsHTML = (org, cur) => (org === 'vendor' ? ['vendor_admin', 'dev', 'test'] : ['admin', 'viewer', 'dev', 'test'])
@@ -3956,7 +4020,7 @@ function renderAccounts(_s) {
           : `<button class="btn btn-sm" onclick="admSetDisabled('${u.id}',true)">停用</button>`) : ''}`}</td>
     </tr>`;
   const groupHTML = (g) => {
-    const open = !!PG.acctExpand[g.key];
+    const open = !!PG.acctExpand[g.key] || !!PG.acctQ; // 筛选时自动展开组让命中可见
     return `<div style="border-bottom:1px solid var(--line)">
       <div style="display:flex;align-items:center;gap:8px;padding:10px 12px;cursor:pointer;user-select:none" onclick="PG.acctExpand['${g.key}']=!PG.acctExpand['${g.key}'];renderAccounts()">
         <span class="mono" style="width:14px">${open ? '▾' : '▸'}</span>
@@ -3974,6 +4038,7 @@ function renderAccounts(_s) {
   renderIntoS(_s, `
     <div class="card">
       <div class="card-h"><b>账号管理</b><span class="mono" style="font-weight:400">按归属分组，点击组头展开；新建账号首登强制改密；停用即时断连</span><div class="spacer"></div>
+        <input type="text" id="acctQ" placeholder="筛用户名/归属/角色" style="width:170px" value="${esc(PG.acctQ || '')}">
         ${ro ? '' : `<button class="btn btn-sm" onclick="openCreateVendor()">+ 供应商公司</button>
         <button class="btn btn-sm" onclick="openCreateUser()">+ 新建账号</button>`}</div>
       <div class="card-b" style="padding:0">
@@ -4024,6 +4089,9 @@ function renderAccounts(_s) {
       <div style="padding:8px 12px;font-size:12px;color:var(--sub)">映射只影响展示与统计口径；PR 白名单仍在 config（sync.pr_author_whitelist），不在此配置。</div>
       </div>
     </div>`);
+  // 账号关键字筛选（回车生效；筛选时组自动展开）
+  const acctQ = document.getElementById('acctQ');
+  if (acctQ) acctQ.onkeydown = (e) => { if (e.key === 'Enter') { PG.acctQ = acctQ.value.trim(); renderAccounts(); } };
 }
 // ---------- 账号管理动作（#/accounts 账号/审批卡 + 供应商管理员页共用） ----------
 // admSetRole 改角色（admin；后端做阵营×角色联动校验）
@@ -4397,20 +4465,40 @@ const AUDIT_COLUMNS = [
   { key: 'detail', label: '内容', cls: 'desc-cell', title: (a) => a.detail || '', render: (a) => `<div class="clamp2" style="font-size:12px;color:var(--sub)">${esc(fmtAuditDetail(a.detail))}</div>` },
 ];
 LISTCOLS.audit_log = { label: '审计日志', columns: AUDIT_COLUMNS };
-PG.auditQ = PG.auditQ || { sort: 'created_at', desc: true };
+PG.auditQ = PG.auditQ || { sort: 'created_at', desc: true, user: '', action: '', entity: '', from: '', to: '' };
 // ---------- 审计与备份 #/audit（admin） ----------
 async function pageAudit() {
   const _s = PG._seq;
   setNav('audit'); setCrumb('审计与备份');
   renderIntoS(_s, '<div class="empty">加载中…</div>');
   try {
+    const aq = PG.auditQ;
+    const dayEpoch = (ds, end) => { if (!ds) return 0; const t = new Date(ds + (end ? 'T23:59:59' : 'T00:00:00')).getTime() / 1000; return isNaN(t) ? 0 : Math.floor(t); };
+    const qs = new URLSearchParams({ limit: '500', sort: aq.sort, desc: aq.desc ? '1' : '0' });
+    if (aq.user) qs.set('username', aq.user);
+    if (aq.action) qs.set('action', aq.action);
+    if (aq.entity) qs.set('entity', aq.entity);
+    if (aq.from) qs.set('from', dayEpoch(aq.from, false));
+    if (aq.to) qs.set('to', dayEpoch(aq.to, true));
     const [logs, bks] = await Promise.all([
-      api(`/api/admin/audit-log?limit=200&sort=${PG.auditQ.sort}&desc=${PG.auditQ.desc ? 1 : 0}`),
+      api(`/api/admin/audit-log?${qs}`),
       api('/api/admin/backups'),
     ]);
+    const entOpts = [...new Set((logs || []).map((a) => a.entity_type).filter(Boolean))].sort();
     renderIntoS(_s, `
+      <div class="filter-bar">
+        ${fItem('操作人', `<input type="text" id="aq_user" style="width:110px" value="${esc(aq.user || '')}">`)}
+        ${fItem('动作', `<input type="text" id="aq_action" placeholder="如 dev_confirm" style="width:130px" value="${esc(aq.action || '')}">`)}
+        ${fItem('实体类型', `<select id="aq_entity" style="width:auto"><option value="">全部</option>${entOpts.map((t) => `<option value="${esc(t)}" ${aq.entity === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>`)}
+        ${fItem('时间起', `<input type="date" id="aq_from" style="width:auto" value="${esc(aq.from || '')}">`)}
+        ${fItem('止', `<input type="date" id="aq_to" style="width:auto" value="${esc(aq.to || '')}">`)}
+        <div class="f-actions">
+          <button class="btn btn-pri btn-sm" id="aqApply">筛选</button>
+          <button class="btn btn-sm" id="aqClear">清空</button>
+        </div>
+      </div>
       <div class="card">
-        <div class="card-h"><b>审计日志（最近 200 条）</b><div class="spacer"></div>
+        <div class="card-h"><b>审计日志（${(logs || []).length} 条${(logs || []).length >= 500 ? '，已达上限 500' : ''}）</b><div class="spacer"></div>
           ${isViewer() ? '' : `<button class="btn btn-sm" style="color:var(--bad)" onclick="purgeAuditPrompt()">清理旧日志…</button>`}</div>
         <div class="card-b" style="padding:0" id="auditBox">${tableHTML('audit_log', AUDIT_COLUMNS, logs || [], PG.auditQ)}</div>
       </div>
@@ -4426,6 +4514,16 @@ async function pageAudit() {
       </div>`);
     if (_s !== PG._seq) return;
     bindSort(document.getElementById('auditBox'), PG.auditQ, pageAudit);
+    const aqApply = () => {
+      aq.user = document.getElementById('aq_user').value.trim();
+      aq.action = document.getElementById('aq_action').value.trim();
+      aq.entity = document.getElementById('aq_entity').value;
+      aq.from = document.getElementById('aq_from').value; aq.to = document.getElementById('aq_to').value;
+      pageAudit();
+    };
+    document.getElementById('aqApply').onclick = aqApply;
+    document.getElementById('aqClear').onclick = () => { PG.auditQ = { sort: aq.sort, desc: aq.desc, user: '', action: '', entity: '', from: '', to: '' }; pageAudit(); };
+    bindEnter(['aq_user', 'aq_action'], aqApply);
   } catch (err) { pageError(err); }
 }
 // purgeAuditPrompt：弹窗输入日期，物理删除该日期之前的全部审计记录（不可恢复；清理动作本身也会写一条审计）

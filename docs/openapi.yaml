@@ -688,7 +688,7 @@ paths:
   /api/admin/audit-log:
     get:
       tags: [配置与管理]
-      summary: 审计日志（admin；?limit= 等筛选）
+      summary: 审计日志（admin；?limit=&username=&action=(模糊)&entity=(实体类型精确)&from=&to=(Unix秒)）
       responses:
         '200': { description: 审计行数组 }
     delete:
@@ -753,7 +753,7 @@ paths:
   /api/findings:
     get:
       tags: [白盒问题]
-      summary: 全局问题总表（跨库检索；?library_id/lib_type/derived_status/severity/verdict/owner/q/confirmed_by/confirmed/from/to/sort/desc/page/page_size；derived_status/severity/verdict 支持逗号分隔多值（IN，verdict 只查开发列，待确认含 NULL）；confirmed=确认口径 yes=确认问题（dev=是问题）/candidate=候选/空=全部；lib_type=库类型 rn/flutter/sdk；owner=库负责人模糊；sort 白名单 updated_at/finding_key/title/library/severity/dev_verdict；from/to 为 updated_at 的 Unix 秒）
+      summary: 全局问题总表（跨库检索；?library_id/lib_type/derived_status/severity/verdict/problem_type/source/owner/q/confirmed_by/confirmed/from/to/sort/desc/page/page_size；枚举支持逗号分隔多值（IN，verdict 只查开发列，待确认含 NULL）；problem_type=开发判定类型枚举；source=来源 scan=扫描发现/case_found=用例转出；confirmed=确认口径 yes=确认问题（dev=是问题）/candidate=候选/空=全部；lib_type=库类型 rn/flutter/sdk；owner=库负责人模糊；sort 白名单 updated_at/finding_key/title/library/severity/dev_verdict；from/to 为 updated_at 的 Unix 秒）
       responses:
         '200': { description: '{total, items}' }
   /api/stats/members:

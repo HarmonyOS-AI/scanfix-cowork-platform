@@ -344,6 +344,7 @@ func parseFindingFilter(r *http.Request) store.FindingFilter {
 		LibraryID: q.Get("library_id"), BatchID: q.Get("batch_id"),
 		LibType: q.Get("lib_type"), Tags: csv("tags"), Vendor: q.Get("vendor"),
 		Derived: csv("derived_status"), Severity: csv("severity"), Verdict: csv("verdict"),
+		PType: csv("problem_type"), Source: q.Get("source"),
 		Owner: q.Get("owner"), Keyword: q.Get("q"), ConfirmedBy: q.Get("confirmed_by"),
 		Confirmed: q.Get("confirmed"),
 		From: int64(intQuery(r, "from", 0)), To: int64(intQuery(r, "to", 0)),
@@ -452,7 +453,11 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 
 // auditLog GET /api/admin/audit-log?limit=&sort=&desc=（admin）。
 func (s *Server) auditLog(w http.ResponseWriter, r *http.Request) {
-	out, err := s.st.AuditLog(r.Context(), intQuery(r, "limit", 200), r.URL.Query().Get("sort"), r.URL.Query().Get("desc") != "0")
+	q := r.URL.Query()
+	out, err := s.st.AuditLog(r.Context(), intQuery(r, "limit", 200), q.Get("sort"), q.Get("desc") != "0", store.AuditFilter{
+		Username: q.Get("username"), Action: q.Get("action"), Entity: q.Get("entity"),
+		From: int64(intQuery(r, "from", 0)), To: int64(intQuery(r, "to", 0)),
+	})
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return

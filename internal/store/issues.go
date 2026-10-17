@@ -576,6 +576,8 @@ type FindingFilter struct {
 	Derived     []string // 综合状态（派生值，查询后内存过滤）
 	Severity    []string
 	Verdict     []string // 开发判定值（终版单一口径：只查 dev_verdict）
+	PType       []string // 问题类型（开发判定枚举 dev_problem_type，多值 IN）
+	Source      string   // 来源：''=全部 / scan=扫描发现 / case_found=用例转出
 	Owner       string   // 负责人（库上 dev_owner/test_owner 任一，模糊）
 	Vendor      string   // 归属方：''=全部 / '_ours'=平台方（vendor_id 为空）/ 其余=供应商 ID
 	Keyword     string
@@ -671,6 +673,13 @@ func findingCond(f FindingFilter) (string, []any) {
 		cond += ` AND COALESCE(f.dev_verdict,'')<>'是问题'`
 	}
 	cond += inClause("f.dev_severity", f.Severity, &args)
+	cond += inClause("f.dev_problem_type", f.PType, &args)
+	// 来源：scan=扫描发现（白盒产物）/ case_found=用例转出
+	if f.Source == "scan" {
+		cond += ` AND COALESCE(f.problem_type,'')<>'case_found'`
+	} else if f.Source == "case_found" {
+		cond += ` AND f.problem_type='case_found'`
+	}
 	if f.Owner != "" {
 		cond += ` AND (l.dev_owner LIKE ? OR l.test_owner LIKE ?)`
 		kw := "%" + f.Owner + "%"

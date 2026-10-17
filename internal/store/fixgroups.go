@@ -62,6 +62,7 @@ type FixGroup struct {
 	PRNumber      int    `json:"pr_number"`
 	PRBaseBranch  string `json:"pr_base_branch"` // 目标分支（并组后为代表值，完整列表经 upstream_prs 反查）
 	PRCommitCount int    `json:"pr_commit_count"`
+	PRStatus      string `json:"pr_status"` // 组内最新 PR 的状态（评审中/已合入/已关闭；无 PR 为空）
 	VendorID      string `json:"-"`        // 归属库供应商（writable 计算用，不下发）
 	Writable      bool   `json:"writable"` // 当前身份对本行可写（权限 G4 下发；api 层按 CanWriteLibrary 填）
 }
@@ -130,7 +131,8 @@ func (s *Store) queryFixGroups(ctx context.Context, cond string, args []any) ([]
 		         (SELECT GROUP_CONCAT(DISTINCT p.pr_author)
 		         FROM upstream_prs p WHERE p.fix_group_id=g.id AND p.deleted_at IS NULL), ''),
 		       COALESCE(g.source,'commit'),COALESCE(g.pr_url,''),COALESCE(g.pr_number,0),
-		       COALESCE(g.pr_base_branch,''),COALESCE(g.pr_commit_count,0),COALESCE(lib.vendor_id,'')
+		       COALESCE(g.pr_base_branch,''),COALESCE(g.pr_commit_count,0),COALESCE(lib.vendor_id,''),
+		       COALESCE((SELECT p.status FROM upstream_prs p WHERE p.fix_group_id=g.id AND p.deleted_at IS NULL ORDER BY p.created_at DESC LIMIT 1),'')
 		FROM fix_groups g LEFT JOIN libraries lib ON lib.id=g.library_id
 		WHERE `+cond+` ORDER BY g.created_at DESC`, args...)
 	if err != nil {
@@ -144,7 +146,7 @@ func (s *Store) queryFixGroups(ctx context.Context, cond string, args []any) ([]
 		if err := rows.Scan(&g.ID, &g.LibraryID, &g.LibraryName, &g.Title, &g.Status,
 			&g.DevConfirmedBy, &g.DevConfirmedAt, &g.AIPrecheckStatus, &g.AIPrecheckResult,
 			&g.CreatedAt, &g.CommitCount, &labels, &authors,
-			&g.Source, &g.PRURL, &g.PRNumber, &g.PRBaseBranch, &g.PRCommitCount, &g.VendorID); err != nil {
+			&g.Source, &g.PRURL, &g.PRNumber, &g.PRBaseBranch, &g.PRCommitCount, &g.VendorID, &g.PRStatus); err != nil {
 			return nil, err
 		}
 		g.BatchLabels = splitNonEmpty(labels)

@@ -687,8 +687,16 @@ var auditSortable = map[string]string{
 	"entity_type": "entity_type", "entity_id": "entity_id",
 }
 
-// AuditLog 审计列表（排序白名单，默认 created_at DESC）。
-func (s *Store) AuditLog(ctx context.Context, limit int, sort string, desc bool) ([]AuditRow, error) {
+// AuditFilter 审计筛选（用户名/动作/实体类型模糊匹配 + 时间范围 Unix 秒）。
+type AuditFilter struct {
+	Username string
+	Action   string
+	Entity   string // entity_type
+	From, To int64
+}
+
+// AuditLog 审计列表（筛选 + 排序白名单，默认 created_at DESC）。
+func (s *Store) AuditLog(ctx context.Context, limit int, sort string, desc bool, f AuditFilter) ([]AuditRow, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 200
 	}
@@ -701,9 +709,31 @@ func (s *Store) AuditLog(ctx context.Context, limit int, sort string, desc bool)
 	if desc {
 		dir = "DESC"
 	}
+	cond := `1=1`
+	args := []any{}
+	if f.Username != "" {
+		cond += ` AND username LIKE ?`
+		args = append(args, "%"+f.Username+"%")
+	}
+	if f.Action != "" {
+		cond += ` AND action LIKE ?`
+		args = append(args, "%"+f.Action+"%")
+	}
+	if f.Entity != "" {
+		cond += ` AND entity_type = ?`
+		args = append(args, f.Entity)
+	}
+	if f.From > 0 {
+		cond += ` AND created_at >= ?`
+		args = append(args, f.From)
+	}
+	if f.To > 0 {
+		cond += ` AND created_at <= ?`
+		args = append(args, f.To)
+	}
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT id,COALESCE(username,''),COALESCE(action,''),COALESCE(entity_type,''),COALESCE(entity_id,''),COALESCE(detail,''),created_at
-		FROM audit_log ORDER BY `+col+` `+dir+`, id DESC LIMIT ?`, limit)
+		FROM audit_log WHERE `+cond+` ORDER BY `+col+` `+dir+`, id DESC LIMIT ?`, append(args, limit)...)
 	if err != nil {
 		return nil, err
 	}
