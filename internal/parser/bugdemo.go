@@ -61,6 +61,22 @@ func ParseBugDemo(r *reader) ([]DemoCase, error) {
 		apply(cases)
 		return cases, nil
 	}
+	// ④ src/whiteboxCases.ts（orientation-locker 等新结构：caseId/findingId/title）
+	if raw, ok, err := r.show("bug_demo/src/whiteboxCases.ts"); err != nil {
+		return nil, err
+	} else if ok {
+		cases := parseCaseMetaTS(string(raw))
+		apply(cases)
+		return cases, nil
+	}
+	// ⑤ src/cases/caseMeta.ts（flash-list 等新结构：snake_case 字段 case_id/finding_id/title）
+	if raw, ok, err := r.show("bug_demo/src/cases/caseMeta.ts"); err != nil {
+		return nil, err
+	} else if ok {
+		cases := parseCaseMetaSnakeTS(string(raw))
+		apply(cases)
+		return cases, nil
+	}
 	return nil, nil
 }
 
@@ -275,6 +291,27 @@ func parseCaseMetaTS(src string) []DemoCase {
 		}
 		d := DemoCase{FindingRef: tsStringField(seg, "findingId")}
 		d.CaseKey, d.Title, d.Raw = caseID, title, strings.TrimSpace(seg)
+		out = append(out, d)
+	}
+	return out
+}
+
+// parseCaseMetaSnakeTS 按 case_id: 出现位置切段，段内正则提取 snake_case 字段（flash-list 的 src/cases/caseMeta.ts 用）。
+func parseCaseMetaSnakeTS(src string) []DemoCase {
+	locs := tsFieldLocRe("case_id").FindAllStringIndex(src, -1)
+	out := []DemoCase{}
+	for i, loc := range locs {
+		end := len(src)
+		if i+1 < len(locs) {
+			end = locs[i+1][0]
+		}
+		seg := src[loc[0]:end]
+		caseID := tsStringField(seg, "case_id")
+		if caseID == "" {
+			continue
+		}
+		d := DemoCase{FindingRef: tsStringField(seg, "finding_id")}
+		d.CaseKey, d.Title, d.Raw = caseID, tsStringField(seg, "title"), strings.TrimSpace(seg)
 		out = append(out, d)
 	}
 	return out
