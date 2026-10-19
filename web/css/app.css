@@ -91,6 +91,7 @@ textarea{resize:vertical;min-height:64px}
 .ms{position:relative}
 .ms-panel{position:absolute;top:110%;left:0;background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.1);min-width:320px;max-height:260px;overflow:auto;z-index:20;display:none;padding:6px}
 .ms-panel.show{display:block}
+.ms-search{width:100%;box-sizing:border-box;margin-bottom:4px;padding:5px 8px;font-size:12px;position:sticky;top:0;background:#fff;z-index:1}
 .ms-item{display:flex;gap:8px;align-items:flex-start;padding:7px 8px;border-radius:6px;cursor:pointer}
 .ms-item:hover{background:#f5f6f8}
 .ms-item input{margin-top:3px}

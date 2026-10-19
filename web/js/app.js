@@ -3117,11 +3117,12 @@ async function pageFixGroup(id) {
             <div class="f-row"><label>${label}</label>
               <div class="ms">
                 <div class="ms-chips" id="ms-${t}">
-                  ${(PG.fgLinks[t] || []).map((l) => `<span class="chip ${l.source === 'ai' ? 'ai' : ''}"${l.source === 'ai' ? ` title="AI 置信度 ${l.confidence || '—'}${PG.fgAiReasons[l.target_type + ':' + l.target_key] ? '：' + esc(PG.fgAiReasons[l.target_type + ':' + l.target_key]) : ''}"` : ''}>${esc(l.target_key)}${l.source === 'ai' && l.confidence ? `<span style="opacity:.75;font-size:11px"> ${l.confidence}</span>` : ''}
+                  ${(PG.fgLinks[t] || []).map((l) => `<span class="chip ${l.source === 'ai' ? 'ai' : ''}"${l.source === 'ai' ? ` title="AI 置信度 ${l.confidence || '—'}${PG.fgAiReasons[l.target_type + ':' + l.target_key] ? '：' + esc(PG.fgAiReasons[l.target_type + ':' + l.target_key]) : ''}"` : ''}>${esc(l.target_key)}${l.target_deleted ? ' ' + tag('t-warn', '已下架') : ''}${l.source === 'ai' && l.confidence ? `<span style="opacity:.75;font-size:11px"> ${l.confidence}</span>` : ''}
                     ${editable ? `<span class="x" onclick="rmLink('${t}','${l.target_id}')">×</span>` : ''}</span>`).join('')}
                   ${editable ? `<span class="chip add" onclick="toggleMsPanel('${t}')">+ 添加关联</span>` : ''}
                 </div>
                 ${editable ? `<div class="ms-panel" id="msp-${t}">
+                  <input class="ms-search" type="text" placeholder="搜索编号/标题" oninput="filterCand(this,'${t}')">
                   ${(cand[t] || []).map((cd) => `<label class="ms-item"><input type="checkbox" data-t="${t}" value="${cd.id}"
                       ${(PG.fgLinks[t] || []).some((l) => l.target_id === cd.id) ? 'checked' : ''} data-key="${esc(cd.key)}" onchange="toggleLinkEl(this)">
                     <span class="k">${esc(cd.key)}</span><span class="t">${esc(cd.title || '')}</span></label>`).join('') || '<div class="empty">无候选</div>'}
@@ -3230,9 +3231,23 @@ function redrawChips(t) {
   (PG.fgLinks[t] || []).forEach((l) => {
     const s = document.createElement('span');
     s.className = 'chip' + (l.source === 'ai' ? ' ai' : '');
-    s.innerHTML = `${esc(l.target_key)} <span class="x">×</span>`;
+    // 与初始渲染同口径：AI 置信度/理由 tooltip、已下架标记，重绘不丢信息
+    if (l.source === 'ai') {
+      const reason = PG.fgAiReasons[l.target_type + ':' + l.target_key];
+      s.title = `AI 置信度 ${l.confidence || '—'}${reason ? '：' + reason : ''}`;
+    }
+    s.innerHTML = `${esc(l.target_key)}${l.target_deleted ? ' ' + tag('t-warn', '已下架') : ''}${l.source === 'ai' && l.confidence ? `<span style="opacity:.75;font-size:11px"> ${l.confidence}</span>` : ''} <span class="x">×</span>`;
     s.querySelector('.x').onclick = () => rmLink(t, l.target_id);
     wrap.insertBefore(s, add);
+  });
+}
+// filterCand：添加关联面板的文字过滤（编号/标题模糊匹配）
+function filterCand(input, t) {
+  const q = input.value.trim().toLowerCase();
+  const panel = document.getElementById('msp-' + t);
+  if (!panel) return;
+  panel.querySelectorAll('.ms-item').forEach((el) => {
+    el.style.display = !q || el.textContent.toLowerCase().includes(q) ? '' : 'none';
   });
 }
 async function saveFixGroup(id) {

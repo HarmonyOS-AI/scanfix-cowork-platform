@@ -12,14 +12,15 @@ import (
 
 // FixLink 一条关联（组级或 commit 级）。
 type FixLink struct {
-	ID         string  `json:"id"`
-	OwnerType  string  `json:"owner_type"` // group|commit
-	OwnerID    string  `json:"owner_id"`
-	TargetType string  `json:"target_type"` // whitebox_finding|whitebox_demo|blackbox_case|graybox_case
-	TargetID   string  `json:"target_id"`
-	TargetKey  string  `json:"target_key"` // 展示用：finding_key / case_key
-	Source     string  `json:"source"`     // ai|dev
-	Confidence float64 `json:"confidence"`
+	ID            string  `json:"id"`
+	OwnerType     string  `json:"owner_type"` // group|commit
+	OwnerID       string  `json:"owner_id"`
+	TargetType    string  `json:"target_type"` // whitebox_finding|whitebox_demo|blackbox_case|graybox_case
+	TargetID      string  `json:"target_id"`
+	TargetKey     string  `json:"target_key"`     // 展示用：finding_key / case_key（已删目标也保留展示）
+	TargetDeleted bool    `json:"target_deleted"` // 目标已软删（收敛/删批；展示标「已下架」）
+	Source        string  `json:"source"`         // ai|dev
+	Confidence    float64 `json:"confidence"`
 }
 
 // FixCommit 组内一条 commit（含批次分支信息）。
@@ -71,17 +72,26 @@ var validTargetTypes = map[string]bool{
 	"whitebox_finding": true, "whitebox_demo": true, "blackbox_case": true, "graybox_case": true,
 }
 
-// targetKeySQL fix_links → 目标条目 key 的关联查询片段（过滤已软删目标，防删批后出空白 chip）。
+// targetKeySQL fix_links → 目标条目 key 的关联查询片段。
+// 不过滤已软删目标（历史关联的 key 仍要可读，否则收敛/删批后 chips 只剩置信度数值或空白）。
 const targetKeySQL = `COALESCE(
-  (SELECT finding_key FROM whitebox_findings w WHERE w.id=l.target_id AND l.target_type='whitebox_finding' AND w.deleted_at IS NULL),
-  (SELECT case_key FROM whitebox_demos d WHERE d.id=l.target_id AND l.target_type='whitebox_demo' AND d.deleted_at IS NULL),
-  (SELECT case_key FROM blackbox_cases b WHERE b.id=l.target_id AND l.target_type='blackbox_case' AND b.deleted_at IS NULL),
-  (SELECT case_key FROM graybox_cases g WHERE g.id=l.target_id AND l.target_type='graybox_case' AND g.deleted_at IS NULL),
+  (SELECT finding_key FROM whitebox_findings w WHERE w.id=l.target_id AND l.target_type='whitebox_finding'),
+  (SELECT case_key FROM whitebox_demos d WHERE d.id=l.target_id AND l.target_type='whitebox_demo'),
+  (SELECT case_key FROM blackbox_cases b WHERE b.id=l.target_id AND l.target_type='blackbox_case'),
+  (SELECT case_key FROM graybox_cases g WHERE g.id=l.target_id AND l.target_type='graybox_case'),
   '')`
+
+// targetDeletedSQL 目标是否已软删（前端标「已下架」用）。
+const targetDeletedSQL = `COALESCE(
+  (SELECT w.deleted_at IS NOT NULL FROM whitebox_findings w WHERE w.id=l.target_id AND l.target_type='whitebox_finding'),
+  (SELECT d.deleted_at IS NOT NULL FROM whitebox_demos d WHERE d.id=l.target_id AND l.target_type='whitebox_demo'),
+  (SELECT b.deleted_at IS NOT NULL FROM blackbox_cases b WHERE b.id=l.target_id AND l.target_type='blackbox_case'),
+  (SELECT g.deleted_at IS NOT NULL FROM graybox_cases g WHERE g.id=l.target_id AND l.target_type='graybox_case'),
+  0)`
 
 func (s *Store) queryLinks(ctx context.Context, cond string, args ...any) ([]FixLink, error) {
 	rows, err := s.DB.QueryContext(ctx, `
-		SELECT l.id,l.owner_type,l.owner_id,l.target_type,l.target_id,`+targetKeySQL+`,
+		SELECT l.id,l.owner_type,l.owner_id,l.target_type,l.target_id,`+targetKeySQL+`,`+targetDeletedSQL+`,
 		       COALESCE(l.source,''),COALESCE(l.confidence,0)
 		FROM fix_links l WHERE `+cond+` ORDER BY l.created_at`, args...)
 	if err != nil {
@@ -91,10 +101,12 @@ func (s *Store) queryLinks(ctx context.Context, cond string, args ...any) ([]Fix
 	out := []FixLink{}
 	for rows.Next() {
 		var l FixLink
+		var deleted int
 		if err := rows.Scan(&l.ID, &l.OwnerType, &l.OwnerID, &l.TargetType, &l.TargetID,
-			&l.TargetKey, &l.Source, &l.Confidence); err != nil {
+			&l.TargetKey, &deleted, &l.Source, &l.Confidence); err != nil {
 			return nil, err
 		}
+		l.TargetDeleted = deleted != 0
 		out = append(out, l)
 	}
 	return out, rows.Err()
