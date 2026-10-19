@@ -2167,6 +2167,7 @@ function issueConfirmPanel(x) {
     <div class="f-row"><label>相关资料</label><textarea id="ic_dev_links" placeholder="${PH.links}">${esc(x.dev_ref_links || '')}</textarea></div>
     <div class="f-row"><label>补充说明</label><textarea id="ic_dev_note" rows="3" placeholder="${PH.devNote}">${esc(x.dev_note || '')}</textarea></div>
     <button class="btn btn-pri btn-sm" onclick="issueConfirmSave()">${done ? '保存修改' : '保存确认'}</button>
+    <div style="font-size:12px;margin-top:8px;color:var(--sub)">${PG.issueSavedNotice ? '✓ 已保存。' : ''}下一步：<span class="link" onclick="switchIssueTab('fix')">到「修复与验证」登记修复轮次 →</span></div>
   </div></div>`;
 }
 
@@ -2187,6 +2188,7 @@ async function issueConfirmSave() {
   };
   try {
     await apiPut(`/api/findings/${x.id}/dev-confirm`, body);
+    PG.issueSavedNotice = true; // 确认面板下方出现「已保存 → 修复与验证」引导
     reloadKeepScroll(() => pageIssue(x.id)); // 重载（PG.issueTab 保留当前 tab，滚动位置保持）
   } catch (err) { alert(err.message); }
 }
@@ -2511,30 +2513,13 @@ async function pageCase(typ, id) {
     }
     const caseBatch = await batchP;
     const caseLib = caseBatch ? await api(`/api/libraries/${caseBatch.library_id}`).catch(() => null) : null;
+    PG._caseBatch = caseBatch; PG._caseLib = caseLib;
     if (listP) PG.caseList = await listP;
     const nav = PG.caseList || [];
     const idx = nav.findIndex((x) => x.id === id);
     const prev = idx > 0 ? nav[idx - 1] : null;
     const next = idx >= 0 && idx < nav.length - 1 ? nav[idx + 1] : null;
     setCrumb(`用例详情 · ${esc(c.case_key)}`);
-    // 主体按类型：黑盒=步骤表；demo=关联问题+编译+HAP；灰盒=raw
-    let main = '';
-    if (typ === 'blackbox') {
-      main = blackboxBodyHTML(c);
-    } else if (typ === 'demo') {
-      main = `
-        <div class="card"><div class="card-h"><b>Demo 信息</b></div><div class="card-b">
-        <div class="kv">
-          <div class="k">关联问题</div><div>${c.finding_id
-            ? `<span class="link mono" onclick="go('#/issue/${c.finding_id}')">${esc(c.finding_key)}</span>`
-            : `<span class="mono">${esc(c.finding_key || '—')}</span>`}</div>
-          <div class="k">编译状态</div><div>${compileTag(c.compile_status)}</div>
-          <div class="k">HAP 产物</div><div class="mono">${esc(c.hap_path || '—')}</div>
-        </div></div></div>
-        ${demoBodyHTML(c)}`;
-    } else {
-      main = grayboxBodyHTML(c);
-    }
     const failed = c.dev_result === '不通过' || c.test_result === '不通过';
     renderIntoS(_s, `
       <div style="display:flex;gap:12px;align-items:center;margin-bottom:14px;flex-wrap:wrap">
@@ -2546,49 +2531,117 @@ async function pageCase(typ, id) {
         ${tag('t-pri', caseTypeName[typ] || typ)}${severityTag(c.level)}${compileTag(c.compile_status)}
         ${failed ? tag('t-bad', '存在不通过') : ''}
       </div>
-      <div class="card"><div class="card-b">
-        <b style="font-size:15px">${esc(c.title || c.case_key)}</b>
-        <div style="margin-top:6px;font-size:13px;color:var(--sub);display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-          归属：<span class="link" onclick="go('#/batch/${c.batch_id}')"><b>${esc(caseLib ? caseLib.name : '')}</b></span>
-          ${caseLib && caseLib.project_type ? tag('t-pri', caseLib.project_type.toUpperCase()) : ''}
-          ${tag('t-gray', { demo: '白盒 Demo', blackbox: '黑盒用例', graybox: '灰盒用例' }[typ] || typ)}
-          <span class="mono">${esc(caseBatch ? [caseBatch.framework_version, caseBatch.branch_name].filter(Boolean).join(' · ') : '')}</span>
-        </div>
-        <div class="mono" style="margin-top:4px">${c.module_code ? `模块 ${esc(c.module_code)} ${esc(c.module_name)}` : ''}${c.class_code ? '类 ' + esc(c.class_code) : ''}</div>
-      </div></div>
-      <div style="display:grid;grid-template-columns:2fr 1fr;gap:16px;align-items:start">
-        <div>
-          ${main}
-          <div class="card"><div class="card-h"><b>执行记录</b></div><div class="card-b" style="padding:0">
+      <div class="tabs">
+        <div class="tab" data-ctab="content" onclick="switchCaseTab('content')">用例内容与确认</div>
+        <div class="tab" data-ctab="fix" onclick="switchCaseTab('fix')">修复与验证</div>
+        <div class="tab" data-ctab="timeline" onclick="switchCaseTab('timeline')">时间线</div>
+      </div>
+      <div id="caseTabBody"></div>`);
+    switchCaseTab(PG.caseTab || 'content');
+  } catch (err) { pageError(err); }
+}
+// switchCaseTab：用例详情三 tab（与白盒问题详情结构对齐）
+function switchCaseTab(tab) {
+  PG.caseTab = tab;
+  document.querySelectorAll('[data-ctab]').forEach((e) => e.classList.toggle('on', e.dataset.ctab === tab));
+  const body = document.getElementById('caseTabBody'); if (!body) return;
+  const c = PG.caseDetail, typ = PG.caseType;
+  if (tab === 'content') {
+    body.innerHTML = caseContentHTML(c, typ);
+    reloadGallery('caseTestAtts', { demo: 'whitebox_demo', blackbox: 'blackbox_case', graybox: 'graybox_case' }[typ], c.id, canTest() && c.writable !== false);
+  } else if (tab === 'fix') {
+    body.innerHTML = caseFixHTML(c, typ);
+    loadRounds();
+  } else {
+    PG.rounds = []; // 防串到上一个用例的轮次
+    body.innerHTML = caseTimelineHTML(c, typ);
+    // 时间线独立补拉轮次事件（不经过 fix tab 的 loadRounds）
+    const rt = { demo: 'whitebox_demo', blackbox: 'blackbox_case', graybox: 'graybox_case' }[typ];
+    api(`/api/rounds?owner_type=${rt}&owner_id=${c.id}`).then((rs) => {
+      PG.rounds = rs;
+      const b2 = document.getElementById('caseTabBody');
+      if (b2 && PG.caseTab === 'timeline') b2.innerHTML = caseTimelineHTML(c, typ);
+    }).catch(() => {});
+  }
+}
+// caseContentHTML：tab1 用例内容与确认（标题/归属 + 左侧内容/执行记录 + 右侧吸顶确认 + 关联 + 底部引导）
+function caseContentHTML(c, typ) {
+  const b = PG._caseBatch, lib = PG._caseLib;
+  const main = caseBodyByType(c, typ);
+  const failed = c.dev_result === '不通过' || c.test_result === '不通过';
+  const demoHead = typ === 'demo' ? `
+    <div class="card"><div class="card-h"><b>Demo 信息</b></div><div class="card-b">
+      <div class="kv">
+        <div class="k">关联问题</div><div>${c.finding_id
+          ? `<span class="link mono" onclick="go('#/issue/${c.finding_id}')">${esc(c.finding_key)}</span>`
+          : `<span class="mono">${esc(c.finding_key || '—')}</span>`}</div>
+        <div class="k">编译状态</div><div>${compileTag(c.compile_status)}</div>
+        <div class="k">HAP 产物</div><div class="mono">${esc(c.hap_path || '—')}</div>
+      </div></div></div>` : '';
+  return `
+    <div class="card"><div class="card-b">
+      <b style="font-size:15px">${esc(c.title || c.case_key)}</b>
+      <div style="margin-top:6px;font-size:13px;color:var(--sub);display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        归属：<span class="link" onclick="go('#/batch/${c.batch_id}')"><b>${esc(lib ? lib.name : '')}</b></span>
+        ${lib && lib.project_type ? tag('t-pri', lib.project_type.toUpperCase()) : ''}
+        ${tag('t-gray', { demo: '白盒 Demo', blackbox: '黑盒用例', graybox: '灰盒用例' }[typ] || typ)}
+        <span class="mono">${esc(b ? [b.framework_version, b.branch_name].filter(Boolean).join(' · ') : '')}</span>
+      </div>
+      <div class="mono" style="margin-top:4px">${c.module_code ? `模块 ${esc(c.module_code)} ${esc(c.module_name)}` : ''}${c.class_code ? '类 ' + esc(c.class_code) : ''}</div>
+    </div></div>
+    <div style="display:grid;grid-template-columns:2fr 1fr;gap:16px;align-items:start">
+      <div>
+        ${demoHead}${main}
+        <div class="card"><div class="card-h"><b>执行记录</b></div><div class="card-b" style="padding:0">
           <table><tr><th>环节</th><th>结果</th><th>说明</th><th>操作人</th><th>时间</th></tr>
             <tr><td>开发执行</td><td>${resultTag(c.dev_result)}</td><td>${esc(c.dev_note || '—')}</td><td>${esc(c.dev_by || '—')}</td><td class="mono">${fmtTime(c.dev_at)}</td></tr>
             <tr><td>测试执行</td><td>${resultTag(c.test_result)}</td><td>${esc(c.test_note || '—')}</td><td>${esc(c.test_by || '—')}</td><td class="mono">${fmtTime(c.test_at)}</td></tr>
           </table>
-          </div></div>
-        </div>
-        <div style="position:sticky;top:16px">${caseConfirmPanel(c, typ)}</div>
+        </div></div>
       </div>
-      <div class="card"><div class="card-h"><b>关联</b>
-        <div class="spacer"></div>
-        ${c.writable === false ? '' : (typ === 'demo'
-          // M6：demo 天然关联问题（finding_id），转出/关联只是兜底场景，按钮弱化不加 btn-pri
-          ? `<button class="btn btn-sm" onclick="openToIssue()">转问题 / 关联问题</button>`
-          : (failed ? `<button class="btn btn-sm btn-pri" onclick="openToIssue()">转问题 / 关联问题</button>` : `<button class="btn btn-sm" onclick="openToIssue()">转问题 / 关联问题</button>`))}
-      </div><div class="card-b">
-        ${typ === 'demo' ? `<div class="hint" style="margin-bottom:8px">Demo 复现的问题通常已由开发在白盒问题侧确认；仅当暴露出关联问题之外的新缺陷时才转出。</div>` : ''}
-        ${(c.linked_issues || []).length ? `<div class="kv">
-          ${(c.linked_issues || []).map((l) => `
-          <div class="k">${l.role === 'source' ? '转出问题' : '关联问题'}</div><div>
-            <span class="link mono" onclick="go('#/issue/${l.finding_id}')">${esc(l.finding_key)}</span>
-            ${l.role === 'source' ? tag('t-pri', '转出') : tag('t-gray', '关联')}
-            <span class="mono" style="font-size:12px;color:var(--sub)"> ${esc(l.created_by || '')} · ${fmtTime(l.created_at)}</span>
-            ${c.writable === false ? '' : `<button class="btn btn-sm" style="margin-left:8px" onclick="unlinkCaseIssue('${l.finding_id}','${jsStr(l.finding_key)}')">解除</button>`}</div>`).join('')}
-        </div>` : '<div class="empty" style="padding:8px 0">尚未关联问题</div>'}
-      </div></div>
-      ${roundsCardHTML({ demo: 'whitebox_demo', blackbox: 'blackbox_case', graybox: 'graybox_case' }[typ], c.id, c.batch_id, c.writable)}`);
-    loadRounds();
-    reloadGallery('caseTestAtts', { demo: 'whitebox_demo', blackbox: 'blackbox_case', graybox: 'graybox_case' }[typ], c.id, canTest() && c.writable !== false);
-  } catch (err) { pageError(err); }
+      <div style="position:sticky;top:16px">${caseConfirmPanel(c, typ)}</div>
+    </div>
+    <div class="card"><div class="card-h"><b>关联</b>
+      <div class="spacer"></div>
+      ${c.writable === false ? '' : (typ === 'demo'
+        // M6：demo 天然关联问题（finding_id），转出/关联只是兜底场景，按钮弱化不加 btn-pri
+        ? `<button class="btn btn-sm" onclick="openToIssue()">转问题 / 关联问题</button>`
+        : (failed ? `<button class="btn btn-sm btn-pri" onclick="openToIssue()">转问题 / 关联问题</button>` : `<button class="btn btn-sm" onclick="openToIssue()">转问题 / 关联问题</button>`))}
+    </div><div class="card-b">
+      ${typ === 'demo' ? `<div class="hint" style="margin-bottom:8px">Demo 复现的问题通常已由开发在白盒问题侧确认；仅当暴露出关联问题之外的新缺陷时才转出。</div>` : ''}
+      ${(c.linked_issues || []).length ? `<div class="kv">
+        ${(c.linked_issues || []).map((l) => `
+        <div class="k">${l.role === 'source' ? '转出问题' : '关联问题'}</div><div>
+          <span class="link mono" onclick="go('#/issue/${l.finding_id}')">${esc(l.finding_key)}</span>
+          ${l.role === 'source' ? tag('t-pri', '转出') : tag('t-gray', '关联')}
+          <span class="mono" style="font-size:12px;color:var(--sub)"> ${esc(l.created_by || '')} · ${fmtTime(l.created_at)}</span>
+          ${c.writable === false ? '' : `<button class="btn btn-sm" style="margin-left:8px" onclick="unlinkCaseIssue('${l.finding_id}','${jsStr(l.finding_key)}')">解除</button>`}</div>`).join('')}
+      </div>` : '<div class="empty" style="padding:8px 0">尚未关联问题</div>'}
+    </div></div>
+    <div class="hint blue" style="display:flex;align-items:center;margin-top:14px">
+      <span>${PG.caseSavedNotice ? '✓ 确认已保存。' : ''}下一步：到「修复与验证」登记修复轮次，测试复核最新一轮。</span>
+      <div class="spacer"></div>
+      <button class="btn btn-sm btn-pri" onclick="switchCaseTab('fix')">前往修复与验证 →</button>
+    </div>`;
+}
+// caseFixHTML：tab2 修复与验证（修复轮次；位置与白盒问题详情对齐）
+function caseFixHTML(c, typ) {
+  return `<div class="hint blue">每轮修复登记「方案/结果/关联 issue、PR 链接」；测试复核最新一轮，失败必填意见，结果反哺综合状态。</div>
+    ${roundsCardHTML({ demo: 'whitebox_demo', blackbox: 'blackbox_case', graybox: 'graybox_case' }[typ], c.id, c.batch_id, c.writable)}`;
+}
+// caseTimelineHTML：tab3 时间线（执行/转出关联/轮次复核事件，客户端按时间倒序合成）
+function caseTimelineHTML(c, typ) {
+  const ev = [];
+  if (c.test_at) ev.push({ at: c.test_at, text: `测试执行：${c.test_result || ''}（${c.test_by || '—'}）${c.test_note ? ' — ' + c.test_note : ''}` });
+  if (c.dev_at) ev.push({ at: c.dev_at, text: `开发执行：${c.dev_result || ''}（${c.dev_by || '—'}）${c.dev_note ? ' — ' + c.dev_note : ''}` });
+  (c.linked_issues || []).forEach((l) => ev.push({ at: l.created_at, text: `${l.role === 'source' ? '转出问题' : '关联问题'}：${l.finding_key}（${l.created_by || '—'}）` }));
+  (PG.rounds || []).forEach((r) => {
+    if (r.created_at) ev.push({ at: r.created_at, text: `修复轮次 #${r.round_no}：${r.fix_type || '修复'}（${r.created_by || '—'}）` });
+    if (r.reviewed_at) ev.push({ at: r.reviewed_at, text: `轮次 #${r.round_no} 复核：${r.review_status || ''}（${r.reviewed_by || '—'}）${r.review_note ? ' — ' + r.review_note : ''}` });
+  });
+  ev.sort((a, b) => (b.at || 0) - (a.at || 0));
+  const items = ev.map((t) => `<div class="tl-item"><div class="dt">${fmtTime(t.at)}</div><div class="tx">${esc(t.text)}</div></div>`).join('');
+  return `<div class="card"><div class="card-b"><div class="tl">${items || '<div class="empty">暂无操作记录</div>'}</div></div></div>`;
 }
 // 用例吸顶确认面板：测试在上、开发在下（2026-09-23 用户定），两节均可折叠/展开（details）
 // 默认展开当前角色的区块、折叠另一角色区块（2026-10-14 用户定：避免干扰；admin/vendor_admin/viewer 全开）
@@ -2675,6 +2728,7 @@ async function caseConfirmSave(typ, role) {
       body.confirm_type = document.getElementById('cc_dev_confirm_type').value;
     }
     await apiPut(`/api/cases/${typ}/${c.id}/${role}-confirm`, body);
+    PG.caseSavedNotice = true; // 底部引导条变为「已保存 → 前往修复与验证」
     reloadKeepScroll(() => pageCase(typ, c.id)); // 重载（滚动位置保持，保存后接着转问题不用回滚）
   } catch (err) { alert(err.message); }
 }
