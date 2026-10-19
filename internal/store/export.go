@@ -115,7 +115,7 @@ func (s *Store) ExportWhiteboxRows(ctx context.Context, filter FindingFilter) ([
 		       COALESCE(f.dev_root_cause,''), COALESCE(f.dev_ref_links,''),
 		       COALESCE(f.dev_ptype_analysis,''), COALESCE(f.dev_impact_analysis,''),
 		       COALESCE(f.dev_priority_analysis,''), COALESCE(f.dev_fix_plan,''), COALESCE(f.dev_note,''),
-		       COALESCE(f.dev_confirmed_by,''), COALESCE(f.dev_confirmed_at,0),
+		       COALESCE(f.dev_confirmed_by,''), COALESCE(f.dev_confirmed_at,0), COALESCE(f.needs_review,0),
 		       COALESCE(b.branch_name,''), COALESCE(vn.name,'平台方'),
 		       f.updated_at
 		FROM whitebox_findings f
@@ -130,6 +130,7 @@ func (s *Store) ExportWhiteboxRows(ctx context.Context, filter FindingFilter) ([
 	defer rows.Close()
 	type wbRow struct {
 		id, verdict string
+		needsReview bool
 		updatedAt   int64
 		base        []string // 第 1~26 列（修复轮次列之前）
 		tail        []string // PR 3 列
@@ -142,11 +143,12 @@ func (s *Store) ExportWhiteboxRows(ctx context.Context, filter FindingFilter) ([
 		var devPtype, devSev, devRC, devRL, devPA, devIA, devPRA, devFP, devNote string
 		var devBy, branch, vendor string
 		var devAt, updatedAt int64
+		var needsReview bool
 		if err := rows.Scan(&id, &key, &libName, &libURL, &ptype, &checklist,
 			&title, &desc, &file, &line, &symbol,
 			&devVerdict, &devOwner, &testOwner, &fix,
 			&devPtype, &devSev, &devRC, &devRL, &devPA, &devIA, &devPRA, &devFP, &devNote,
-			&devBy, &devAt,
+			&devBy, &devAt, &needsReview,
 			&branch, &vendor, &updatedAt); err != nil {
 			return nil, err
 		}
@@ -159,7 +161,7 @@ func (s *Store) ExportWhiteboxRows(ctx context.Context, filter FindingFilter) ([
 		}
 		prSub, prLink, prMerged := prColumns(prURL, prStatus, prOK)
 		list = append(list, wbRow{
-			id: id, verdict: devVerdict, updatedAt: updatedAt,
+			id: id, verdict: devVerdict, needsReview: needsReview, updatedAt: updatedAt,
 			base: []string{
 				// 已知信息：来源/编号/库/分支/归属方/责任人/产物字段
 				"VOD-SCAN", key, libName, libURL, branch, vendor, devOwner, testOwner,
@@ -194,6 +196,12 @@ func (s *Store) ExportWhiteboxRows(ctx context.Context, filter FindingFilter) ([
 		return nil, err
 	}
 	out := [][]string{}
+	// 综合状态筛选（与列表 ListAllFindings 同一口径；「需复核」为虚拟状态匹配 needs_review 标记）。
+	// 此前导出静默忽略该筛选，列表与导出结果不一致（2026-10-19 补齐）。
+	derivedSet := map[string]bool{}
+	for _, v := range filter.Derived {
+		derivedSet[v] = true
+	}
 	for _, r := range list {
 		chain := chains[r.id]
 		if chain == nil {
@@ -201,6 +209,9 @@ func (s *Store) ExportWhiteboxRows(ctx context.Context, filter FindingFilter) ([
 		}
 		derived := deriveFindingStatus(r.verdict, chain.GroupStatuses, chain.VerifyTotal, chain.VerifyPass,
 			chain.LatestPRStatus, chain.LatestUpstreamRes, chain.LatestRound)
+		if len(derivedSet) > 0 && !derivedSet[derived] && !(derivedSet["需复核"] && r.needsReview) {
+			continue
+		}
 		lk := links[r.id]
 		row := append(append(append(append([]string{}, r.base...), rounds[r.id]), lk[0], lk[1]), r.tail...)
 		out = append(out, append(row, derived, fmtT(r.updatedAt)))

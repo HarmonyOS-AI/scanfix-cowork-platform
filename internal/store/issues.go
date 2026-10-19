@@ -824,7 +824,8 @@ func (s *Store) ListAllFindings(ctx context.Context, f FindingFilter) (*PagedFin
 	}
 	filtered := []Finding{}
 	for _, x := range out {
-		if set[x.DerivedStatus] {
+		// 「需复核」为虚拟综合状态：匹配 needs_review 标记（产物更新且已有确认），与派生状态并列可同选
+		if set[x.DerivedStatus] || (set["需复核"] && x.NeedsReview) {
 			filtered = append(filtered, x)
 		}
 	}

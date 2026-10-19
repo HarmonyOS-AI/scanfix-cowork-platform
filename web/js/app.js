@@ -268,21 +268,27 @@ function aliasVendorName(vendorID) {
   const v = (PG.admVendors || []).find((x) => x.id === vendorID);
   return v ? v.name : '供应商';
 }
+// PRESET_PTYPES 内置预置问题类型：仅作参考，展示时带「（预置）」标注，值本身不变（2026-10-19 用户定）
+const PRESET_PTYPES = ['崩溃', '功能异常', '性能', '兼容性'];
 // ptypeOptions 问题类型枚举（admin 可配，app_settings；未配置读默认）。cur 不在枚举内时并入（存量值不丢）
 function ptypeOptions(cur) {
-  const types = (PG.problemTypes && PG.problemTypes.length ? PG.problemTypes : ['崩溃', '功能异常', '性能', '兼容性']);
+  const types = (PG.problemTypes && PG.problemTypes.length ? PG.problemTypes : PRESET_PTYPES);
   const all = cur && !types.includes(cur) ? [...types, cur] : types;
   return ['不指定', ...all];
 }
+// ptypeLabel 下拉展示文案：预置类型加「（预置）」标注（仅显示，提交值仍是原类型名）
+function ptypeLabel(o) { return PRESET_PTYPES.includes(o) ? o + '（预置）' : o; }
 // ptypeSelectHTML 问题类型下拉（确认面板共用；dev/admin 旁带「+」快捷新增入口，2026-09-29 用户定）
 function ptypeSelectHTML(id, cur) {
-  const opts = ptypeOptions(cur).map((o) => `<option value="${o === '不指定' ? '' : o}" ${o === cur || (!cur && o === '不指定') ? 'selected' : ''}>${o}</option>`).join('');
+  const opts = ptypeOptions(cur).map((o) => `<option value="${o === '不指定' ? '' : o}" ${o === cur || (!cur && o === '不指定') ? 'selected' : ''}>${ptypeLabel(o)}</option>`).join('');
   const sel = `<select id="${id}" style="flex:1">${opts}</select>`;
-  if (!canDev()) return sel;
+  // 预置类型仅作参考的说明（随字段展示，编辑/只读均可见）
+  const note = '<div class="muted" style="font-size:12px;margin-top:4px">预置类型仅作参考，请按实际情况归纳</div>';
+  if (!canDev()) return `<span style="flex:1">${sel}${note}</span>`;
   // 「不指定」加引导文案（选项里写明新增入口），配合右侧 + 按钮
   const guided = sel.replace('>不指定</option>', '>不指定（新增点右侧 +）</option>');
-  return `<span style="display:flex;gap:6px;align-items:center;flex:1">${guided}
-    <button type="button" class="btn btn-sm" style="padding:2px 8px;flex-shrink:0" title="快捷新增问题类型（全局生效，所有库共用）" onclick="addPtypeQuick('${id}')">+</button></span>`;
+  return `<span style="flex:1"><span style="display:flex;gap:6px;align-items:center">${guided}
+    <button type="button" class="btn btn-sm" style="padding:2px 8px;flex-shrink:0" title="快捷新增问题类型（全局生效，所有库共用）" onclick="addPtypeQuick('${id}')">+</button></span>${note}</span>`;
 }
 // addPtypeQuick 确认面板快捷新增问题类型：输入→追加→下拉选中新值
 async function addPtypeQuick(selId) {
@@ -294,7 +300,7 @@ async function addPtypeQuick(selId) {
     const sel = document.getElementById(selId);
     if (sel) {
       const nv = v.trim();
-      sel.innerHTML = ptypeOptions(nv).map((o) => `<option value="${o === '不指定' ? '' : o}" ${o === nv ? 'selected' : ''}>${o}</option>`).join('');
+      sel.innerHTML = ptypeOptions(nv).map((o) => `<option value="${o === '不指定' ? '' : o}" ${o === nv ? 'selected' : ''}>${ptypeLabel(o)}</option>`).join('');
       sel.value = nv;
     }
   } catch (err) { alert(err.message); }
@@ -389,11 +395,11 @@ function pageListConf() {
   const lists = Object.entries(LISTCOLS);
   renderInto(`
     <div class="card">
-      <div class="card-h"><b>问题类型枚举</b><span class="mono" style="font-weight:400">确认面板的「问题类型」下拉选项（全局配置，全站生效）</span><div class="spacer"></div>
+      <div class="card-h"><b>问题类型枚举</b><span class="mono" style="font-weight:400">确认面板的「问题类型」下拉选项（全局配置，全站生效；预置类型仅作参考，请按实际情况归纳）</span><div class="spacer"></div>
         ${ro ? '' : `<button class="btn btn-sm" onclick="addPtype()">+ 加类型</button>`}</div>
       <div class="card-b">
         <div id="ptypeList">${(PG.problemTypes || []).map((t, i) => `<div style="display:flex;gap:8px;align-items:center;padding:4px 0">
-          <span class="tag t-pri">${esc(t)}</span><div class="spacer"></div>
+          <span class="tag t-pri">${esc(ptypeLabel(t))}</span><div class="spacer"></div>
           ${ro ? '' : `<button class="btn btn-sm" onclick="delPtype(${i})" ${(PG.problemTypes || []).length <= 1 ? 'disabled' : ''}>删除</button>`}</div>`).join('')}</div>
         ${ro ? '' : `<div style="display:flex;gap:8px;margin-top:10px">
           <button class="btn btn-pri btn-sm" onclick="savePtypes()">保存</button>
@@ -1273,7 +1279,9 @@ PG.wbFilter = { status: '', ptype: '', sev: '', verdict: '', cby: '', q: '', sor
 function filteredFindings() {
   const f = PG.wbFilter || { status: '', ptype: '', sev: '', verdict: '', cby: '', q: '' };
   return (PG.findings || []).filter((x) => {
-    if (f.status && (x.derived_status || '待确认') !== f.status) return false;
+    // 「需复核」为虚拟综合状态：匹配 needs_review 标记（与问题总表口径一致）
+    if (f.status === '需复核') { if (!x.needs_review) return false; }
+    else if (f.status && (x.derived_status || '待确认') !== f.status) return false;
     if (f.ptype && x.problem_type !== f.ptype) return false;
     if (f.sev && x.dev_severity !== f.sev) return false;
     if (f.verdict && (x.dev_verdict || '待确认') !== f.verdict) return false;
@@ -1289,7 +1297,7 @@ function filteredFindings() {
 // WB_COLUMNS 批次白盒问题列定义
 const WB_COLUMNS = [
   { key: 'finding_key', label: '编号', sortable: true, sortVal: (x) => x.finding_key, cls: 'mono', thStyle: 'white-space:nowrap;min-width:150px', render: (x) => `<span class="link mono" onclick="go('#/issue/${x.id}')">${esc(x.finding_key)}</span>` },
-  { key: 'title', label: '标题', sortable: true, sortVal: (x) => x.title, cls: 'desc-cell', title: (x) => x.title, render: (x) => `<div class="clamp2"><b>${esc(x.title)}</b></div>${x.needs_review ? ' ' + tag('t-warn', '需复核') : ''}
+  { key: 'title', label: '标题', sortable: true, sortVal: (x) => x.title, cls: 'desc-cell', title: (x) => x.title, render: (x) => `<div class="clamp2"><b>${esc(x.title)}</b></div>
     ${x.checklist_category ? `<div style="font-size:12px;color:var(--sub)">${esc(x.checklist_category)}</div>` : ''}` },
   { key: 'problem_type', label: '扫描类型', sortable: true, sortVal: (x) => x.problem_type, render: (x) => problemTypeTag(x.problem_type) },
   { key: 'severity', label: '等级', sortable: true, sortVal: (x) => x.dev_severity || '', render: (x) => x.dev_severity ? severityTag(x.dev_severity) : '' },
@@ -1298,7 +1306,7 @@ const WB_COLUMNS = [
   { key: 'dev_ptype', label: '判定类型', sortable: true, sortVal: (x) => x.dev_problem_type || '', render: (x) => devTypeText(x) },
   { key: 'dev_by', label: '确认人', sortable: true, sortVal: (x) => x.dev_confirmed_by || '', render: (x) => confirmerText(x.dev_confirmed_by) },
   { key: 'dev_at', label: '确认时间', sortable: true, sortVal: (x) => x.dev_confirmed_at || 0, render: (x) => timeCell(x.dev_confirmed_at) },
-  { key: 'derived_status', label: '综合状态', render: (x) => statusTag(x.derived_status) },
+  { key: 'derived_status', label: '综合状态', render: (x) => statusTag(x.derived_status) + (x.needs_review ? ' ' + tag('t-warn', '需复核') : '') },
 ];
 LISTCOLS.batch_wb = { label: '批次 · 白盒问题', columns: WB_COLUMNS };
 // confirmedFindings 确认问题口径（终版单一规则：dev_verdict='是问题'）。
@@ -1315,7 +1323,7 @@ function wbCandidates() {
 // tabName 决定筛选变更后重渲哪个 tab；hint 为口径提示（确认问题 tab 用）；total 为各 tab 口径的总数（分母）。
 function wbListHTML(base, tabName, hint, total) {
   const f = PG.wbFilter;
-  const statuses = [...new Set(PG.findings.map((x) => x.derived_status || '待确认'))];
+  const statuses = [...new Set(PG.findings.map((x) => x.derived_status || '待确认')), '需复核'];
   const ptypes = [...new Set(PG.findings.map((x) => x.problem_type).filter(Boolean))];
   const list = applyClientSort(base, WB_COLUMNS, f);
   const rerender = `switchBatchTab('${tabName}')`;
@@ -3315,7 +3323,7 @@ PG.afFilter = PG.afFilter || { library_id: '', lib_type: '', vendor: '', tags: [
 // AF_COLUMNS 列定义（key 与后端排序白名单 findingSorts 对应才标 sortable）
 const AF_COLUMNS = [
   { key: 'finding_key', label: '编号', sortable: true, cls: 'mono', thStyle: 'white-space:nowrap;min-width:150px', render: (x) => `<span class="link mono" onclick="go('#/issue/${x.id}')"><b>${esc(x.finding_key)}</b></span>` },
-  { key: 'title', label: '标题', sortable: true, cls: 'desc-cell', title: (x) => x.title, render: (x) => `<div class="clamp2"><b>${esc(x.title)}</b></div>${x.needs_review ? tag('t-warn', '需复核') : ''}` },
+  { key: 'title', label: '标题', sortable: true, cls: 'desc-cell', title: (x) => x.title, render: (x) => `<div class="clamp2"><b>${esc(x.title)}</b></div>` },
   { key: 'library', label: '库 / 分支', sortable: true, render: (x) => `<span style="font-size:12px;font-weight:600">${esc(x.library_name || '')}</span><div style="font-size:11px">${x.framework_version ? `<span class="tag t-gray" style="font-size:10px">${esc(x.framework_version)}</span> ` : ''}<span class="mono btag" style="color:var(--sub)" title="${esc(x.branch_name || '')}">${esc(x.branch_name || '')}</span></div>` },
   { key: 'vendor', label: '归属方', render: (x) => vendorTag((PG._afVendor || {})[x.library_id]) },
   { key: 'problem_type', label: '扫描类型', render: (x) => problemTypeTag(x.problem_type) },
@@ -3325,7 +3333,7 @@ const AF_COLUMNS = [
   { key: 'dev_ptype', label: '判定类型', render: (x) => devTypeText(x) },
   { key: 'dev_by', label: '确认人', render: (x) => confirmerText(x.dev_confirmed_by) },
   { key: 'dev_at', label: '确认时间', render: (x) => timeCell(x.dev_confirmed_at) },
-  { key: 'derived_status', label: '综合状态', render: (x) => statusTag(x.derived_status) },
+  { key: 'derived_status', label: '综合状态', render: (x) => statusTag(x.derived_status) + (x.needs_review ? ' ' + tag('t-warn', '需复核') : '') },
   { key: 'updated_at', label: '更新时间', sortable: true, cls: 'mono muted', render: (x) => fmtTime(x.updated_at) },
 ];
 LISTCOLS.allfindings = { label: '问题总表', columns: AF_COLUMNS };
@@ -3372,7 +3380,7 @@ async function pageAllFindings() {
         ${fItem('库类型', `<select id="af_type" style="width:auto">${libTypeOpts(f.lib_type || '')}</select>`)}
         ${!isVendor() ? fItem('归属方', `<select id="af_vendor" style="width:auto"><option value="">全部</option><option value="_ours" ${f.vendor === '_ours' ? 'selected' : ''}>平台方</option>${[...new Map(libs.filter((l) => l.vendor_id).map((l) => [l.vendor_id, l.vendor_name]))].map(([id, nm]) => `<option value="${id}" ${f.vendor === id ? 'selected' : ''}>${esc(nm)}</option>`).join('')}</select>`) : ''}
         ${fItem('标签', msHTML('af_tags', afTagOpts, f.tags || []))}
-        ${fItem('综合状态', msHTML('af_derived', meta.derived_statuses || [], f.derived))}
+        ${fItem('综合状态', msHTML('af_derived', [...(meta.derived_statuses || []), '需复核'], f.derived))}
         ${fItem('等级', msHTML('af_sev', meta.severities || [], f.severity))}
         ${fItem('问题类型', msHTML('af_ptype', ptypes || [], f.ptype || []))}
         ${fItem('来源', `<select id="af_source" style="width:auto">${[['', '全部'], ['scan', '扫描发现'], ['case_found', '用例转出']].map(([v, t]) => `<option value="${v}" ${(f.source || '') === v ? 'selected' : ''}>${t}</option>`).join('')}</select>`)}
