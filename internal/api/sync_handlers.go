@@ -95,6 +95,26 @@ func (s *Server) resetBaseline(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]string{"status": "ok"})
 }
 
+// syncLibrary POST /api/libraries/{id}/sync（admin）：异步单库同步（mirror 拉取 + 逐批次解析，不等全量）。
+func (s *Server) syncLibrary(w http.ResponseWriter, r *http.Request) {
+	if s.sync == nil {
+		writeErr(w, 503, "同步器未启用")
+		return
+	}
+	lib, err := s.st.GetLibrary(r.Context(), r.PathValue("id"))
+	if err != nil || lib == nil {
+		writeErr(w, 404, "库不存在")
+		return
+	}
+	go func() {
+		if err := s.sync.SyncLibrary(context.Background(), *lib); err != nil {
+			slog.Error("单库同步失败", "library", lib.Name, "err", err.Error())
+		}
+	}()
+	s.st.Audit(r.Context(), auth.FromContext(r.Context()).Username, "sync_library", "library", lib.ID, nil)
+	writeJSON(w, 202, map[string]string{"status": "started"})
+}
+
 // aiMergeGroups POST /api/admin/ai-merge-groups（admin）：异步跑一轮 AI 同修复并组（PR 组语义合并）。
 // 与定时同步末尾的自动并组同逻辑，这里提供人工触发入口（重排验证/紧急收敛）。
 func (s *Server) aiMergeGroups(w http.ResponseWriter, r *http.Request) {

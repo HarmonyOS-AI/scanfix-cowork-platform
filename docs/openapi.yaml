@@ -422,6 +422,13 @@ paths:
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
       responses:
         '200': { description: 已删除 }
+  /api/libraries/{id}/sync:
+    post:
+      tags: [同步]
+      summary: 单库同步（admin；异步。mirror 拉取 + 逐批次解析，不等全量同步）
+      responses:
+        '202': { description: 已开始 }
+        '404': { description: 库不存在 }
   /api/batches/{id}/reset-baseline:
     post:
       tags: [库与批次]

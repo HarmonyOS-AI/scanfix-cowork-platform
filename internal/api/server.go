@@ -94,6 +94,7 @@ func (s *Server) Handler() http.Handler {
 
 	// 扫描批次
 	mux.HandleFunc("POST /api/libraries/{id}/batches", s.auth(s.createBatch, true))
+	mux.HandleFunc("POST /api/libraries/{id}/sync", s.auth(s.syncLibrary, true)) // 单库同步（admin，异步）
 	mux.HandleFunc("GET /api/batches/{id}", s.auth(s.scopeRead(skBatch, s.getBatch), false))
 	mux.HandleFunc("PUT /api/batches/{id}", s.auth(s.updateBatch, true))
 	mux.HandleFunc("DELETE /api/batches/{id}", s.auth(s.deleteBatch, true))
