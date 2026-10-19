@@ -474,7 +474,7 @@ func (s *Store) ExportBatch(ctx context.Context, batchID string) (*ExportBatchDa
 		return nil, err
 	}
 	// 2) 白盒 Demo：关联问题 = 产物 finding_id 的 key（标注「产物」）+ links（转出/关联）
-	demos, err := s.queryCases(ctx, string(CaseDemo), `t.batch_id=?`, batchID)
+	demos, err := s.queryCases(ctx, string(CaseDemo), `t.batch_id=?`, false, batchID)
 	if err != nil {
 		return nil, err
 	}
@@ -499,7 +499,7 @@ func (s *Store) ExportBatch(ctx context.Context, batchID string) (*ExportBatchDa
 		return nil, err
 	}
 	// 4) 灰盒用例
-	grays, err := s.queryCases(ctx, string(CaseGraybox), `t.batch_id=?`, batchID)
+	grays, err := s.queryCases(ctx, string(CaseGraybox), `t.batch_id=?`, false, batchID)
 	if err != nil {
 		return nil, err
 	}
@@ -578,7 +578,7 @@ func (s *Store) ExportCaseRows(ctx context.Context, typ CaseType, filter ExportF
 	}
 	cases, err := s.queryCases(ctx, string(typ),
 		`t.batch_id IN (SELECT b.id FROM scan_batches b JOIN libraries l ON l.id=b.library_id
-			WHERE b.deleted_at IS NULL AND l.deleted_at IS NULL`+scope+`)`, args...)
+			WHERE b.deleted_at IS NULL AND l.deleted_at IS NULL`+scope+`)`, false, args...)
 	if err != nil {
 		return nil, nil, err
 	}

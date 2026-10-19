@@ -804,10 +804,21 @@ func (s *Store) SetBatchPushedByIfEmpty(ctx context.Context, batchID, pushedBy s
 }
 
 // AutoRegisterBatch 自动发现注册批次（best-effort 标注版本/日期/基础分支，待人工确认）。已存在同分支则跳过。
+// 墓碑守卫：同分支批次曾被管理员删除（软删）时不再自动复活（2026-10-19，防 pr/fix-datetimepicker 类批次删了又回）。
 func (s *Store) AutoRegisterBatch(ctx context.Context, libraryID, branch, frameworkVersion, batchDate, baseBranch, productPath string) (bool, error) {
 	var exist string
 	err := s.DB.QueryRowContext(ctx,
 		`SELECT id FROM scan_batches WHERE library_id=? AND branch_name=? AND deleted_at IS NULL`, libraryID, branch).Scan(&exist)
+	if err == nil {
+		return false, nil
+	}
+	if err != sql.ErrNoRows {
+		return false, err
+	}
+	// 软删墓碑存在 → 保持已删除，不重新注册
+	var tomb string
+	err = s.DB.QueryRowContext(ctx,
+		`SELECT id FROM scan_batches WHERE library_id=? AND branch_name=? AND deleted_at IS NOT NULL LIMIT 1`, libraryID, branch).Scan(&tomb)
 	if err == nil {
 		return false, nil
 	}

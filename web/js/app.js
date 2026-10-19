@@ -1857,7 +1857,8 @@ function issueLinkedCasesHTML(x) {
   return all.map(({ c, typ }, i) => {
     const l = (c.linked_issues || []).find((l) => l.finding_id === x.id);
     const roleTag = l ? (l.role === 'source' ? tag('t-pri', '来源') : tag('t-gray', '关联')) : tag('t-gray', '产物');
-    return `<span class="mono" style="color:var(--sub)">${i + 1}.</span> <span class="link mono" onclick="go('#/case/${typ}/${c.id}')">${esc(c.case_key)}</span> ${roleTag}`;
+    const delTag = c.deleted_at ? ' ' + tag('t-warn', '已下架') : '';
+    return `<span class="mono" style="color:var(--sub)">${i + 1}.</span> <span class="link mono" onclick="go('#/case/${typ}/${c.id}')">${esc(c.case_key)}</span> ${roleTag}${delTag}`;
   }).join('　');
 }
 function switchIssueTab(tab) {
@@ -2613,7 +2614,7 @@ function caseContentHTML(c, typ) {
         ${(c.linked_issues || []).map((l) => `
         <div class="k">${l.role === 'source' ? '转出问题' : '关联问题'}</div><div>
           <span class="link mono" onclick="go('#/issue/${l.finding_id}')">${esc(l.finding_key)}</span>
-          ${l.role === 'source' ? tag('t-pri', '转出') : tag('t-gray', '关联')}
+          ${l.role === 'source' ? tag('t-pri', '转出') : tag('t-gray', '关联')}${l.finding_deleted ? ' ' + tag('t-warn', '已下架') : ''}
           <span class="mono" style="font-size:12px;color:var(--sub)"> ${esc(l.created_by || '')} · ${fmtTime(l.created_at)}</span>
           ${c.writable === false ? '' : `<button class="btn btn-sm" style="margin-left:8px" onclick="unlinkCaseIssue('${l.finding_id}','${jsStr(l.finding_key)}')">解除</button>`}</div>`).join('')}
       </div>` : '<div class="empty" style="padding:8px 0">尚未关联问题</div>'}

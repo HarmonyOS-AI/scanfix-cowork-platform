@@ -34,11 +34,12 @@ func caseTable(typ string) (string, error) {
 
 // CaseIssueLink 用例↔问题关联（case_issue_links 表，todo/20260924.md M8）。
 type CaseIssueLink struct {
-	FindingID  string `json:"finding_id"`
-	FindingKey string `json:"finding_key"`
-	Role       string `json:"role"` // source=转出的问题 / related=关联的既有问题
-	CreatedBy  string `json:"created_by"`
-	CreatedAt  int64  `json:"created_at"`
+	FindingID      string `json:"finding_id"`
+	FindingKey     string `json:"finding_key"`
+	FindingDeleted bool   `json:"finding_deleted"` // 目标问题已软删（展示标「已下架」）
+	Role           string `json:"role"` // source=转出的问题 / related=关联的既有问题
+	CreatedBy      string `json:"created_by"`
+	CreatedAt      int64  `json:"created_at"`
 }
 
 // Case 三类用例的统一视图（列表/详情共用；不适用字段留空）。
@@ -77,6 +78,7 @@ type Case struct {
 	TestNote          string `json:"test_note"`
 	TestBy            string `json:"test_by"`
 	TestAt            int64  `json:"test_at"`
+	DeletedAt         *int64 `json:"deleted_at,omitempty"` // 已软删（关联展示标「已下架」）
 	Writable          bool   `json:"writable"` // 当前身份对本行可写（权限 G4 下发；api 层按 CanWriteLibrary 填）
 }
 
@@ -90,7 +92,7 @@ const caseCols = `t.id,t.batch_id,t.case_key,COALESCE(t.title,''),COALESCE(t.raw
 
 // caseQuery 按类型拼查询：基础列 + 9 个类型特定槽位（demo: compile/hap/finding_key/finding_id；
 // blackbox: module_code/module_name/level/steps/expected/compile；graybox: class_code）。
-func caseQuery(typ, cond string) (string, error) {
+func caseQuery(typ, cond string, includeDeleted bool) (string, error) {
 	if _, err := caseTable(typ); err != nil {
 		return "", err
 	}
@@ -107,11 +109,16 @@ func caseQuery(typ, cond string) (string, error) {
 		slots = `,'','','','','','','','',COALESCE(t.class_code,'')`
 		from = ` FROM graybox_cases t`
 	}
-	return `SELECT ` + caseCols + slots + from + ` WHERE ` + cond + ` AND t.deleted_at IS NULL ORDER BY t.case_key`, nil
+	return `SELECT ` + caseCols + slots + `,t.deleted_at` + from + ` WHERE ` + cond + func() string {
+		if includeDeleted {
+			return "" // 关联展示允许含已删条目（标「已下架」），不静默隐藏
+		}
+		return ` AND t.deleted_at IS NULL`
+	}() + ` ORDER BY t.case_key`, nil
 }
 
-func (s *Store) queryCases(ctx context.Context, typ, cond string, args ...any) ([]Case, error) {
-	q, err := caseQuery(typ, cond)
+func (s *Store) queryCases(ctx context.Context, typ, cond string, includeDeleted bool, args ...any) ([]Case, error) {
+	q, err := caseQuery(typ, cond, includeDeleted)
 	if err != nil {
 		return nil, err
 	}
@@ -130,7 +137,7 @@ func (s *Store) queryCases(ctx context.Context, typ, cond string, args ...any) (
 			&c.DevPtype, &c.DevSeverity, &c.DevRootCause, &c.DevRefLinks,
 			&c.DevPtypeAnalysis, &c.DevImpactAnalysis, &c.DevPriorityAnalysis, &c.DevFixPlan,
 			&c.DevConfirmType,
-			&s1, &s2, &s3, &s4, &s5, &s6, &s7, &s8, &s9); err != nil {
+			&s1, &s2, &s3, &s4, &s5, &s6, &s7, &s8, &s9, &c.DeletedAt); err != nil {
 			return nil, err
 		}
 		switch CaseType(typ) {
@@ -169,7 +176,7 @@ func (s *Store) queryCases(ctx context.Context, typ, cond string, args ...any) (
 // loadCaseLinks 批量取一组用例的关联问题（含 finding_key）。
 func (s *Store) loadCaseLinks(ctx context.Context, typ string, caseIDs []string) (map[string][]CaseIssueLink, error) {
 	rows, err := s.DB.QueryContext(ctx, `
-		SELECT cl.case_id, cl.finding_id, COALESCE(f.finding_key,''), cl.role,
+		SELECT cl.case_id, cl.finding_id, COALESCE(f.finding_key,''), COALESCE(f.deleted_at IS NOT NULL,0), cl.role,
 		       COALESCE(cl.created_by,''), cl.created_at
 		FROM case_issue_links cl LEFT JOIN whitebox_findings f ON f.id=cl.finding_id
 		WHERE cl.case_type=? AND cl.case_id IN (SELECT value FROM json_each(?))
@@ -182,9 +189,11 @@ func (s *Store) loadCaseLinks(ctx context.Context, typ string, caseIDs []string)
 	for rows.Next() {
 		var caseID string
 		var l CaseIssueLink
-		if err := rows.Scan(&caseID, &l.FindingID, &l.FindingKey, &l.Role, &l.CreatedBy, &l.CreatedAt); err != nil {
+		var deleted int
+		if err := rows.Scan(&caseID, &l.FindingID, &l.FindingKey, &deleted, &l.Role, &l.CreatedBy, &l.CreatedAt); err != nil {
 			return nil, err
 		}
+		l.FindingDeleted = deleted != 0
 		out[caseID] = append(out[caseID], l)
 	}
 	return out, rows.Err()
@@ -192,12 +201,12 @@ func (s *Store) loadCaseLinks(ctx context.Context, typ string, caseIDs []string)
 
 // ListCases 批次内某类用例列表。
 func (s *Store) ListCases(ctx context.Context, batchID, typ string) ([]Case, error) {
-	return s.queryCases(ctx, typ, `t.batch_id=?`, batchID)
+	return s.queryCases(ctx, typ, `t.batch_id=?`, false, batchID)
 }
 
 // GetCase 单条用例详情（不存在返回 nil, nil）。
 func (s *Store) GetCase(ctx context.Context, typ, id string) (*Case, error) {
-	list, err := s.queryCases(ctx, typ, `t.id=?`, id)
+	list, err := s.queryCases(ctx, typ, `t.id=?`, false, id)
 	if err != nil {
 		return nil, err
 	}
