@@ -219,20 +219,41 @@ function ownerCell(dev, test) {
   if (test) parts.push(`<div class="own-row"><span class="own-l">测试</span>${esc(test)}</div>`);
   return parts.join('') || '<span class="mono">未指派</span>';
 }
-// openEditAlias 新增/编辑映射弹窗（admin；平台用户名候选 = 库负责人 + 已有映射 + 当前用户）
-function openEditAlias(id) {
+// openMyAlias 我的 GitCode 映射（dev/test 自助入口，顶栏）：已有映射行可编辑/再增，没有则新建；
+// 平台用户名固定为本人（后端同样强校验：非本人 403），只能填自己的不能填别人的。
+function openMyAlias() {
+  const own = (PG.aliases || []).filter((x) => x.platform_username === me.username);
+  const rows = own.map((a) => `<tr>
+    <td class="mono">${esc(a.gitcode_login || '—')}</td>
+    <td class="mono">${esc(a.git_author || '—')}</td>
+    <td class="desc-cell">${esc(a.note || '—')}</td>
+    <td><button class="btn btn-sm" onclick="closeModal();openEditAlias('${a.id}',true)">编辑</button></td>
+  </tr>`).join('');
+  openModal(`
+    <div class="modal-h"><b>我的 GitCode 映射</b><span class="mono" style="font-weight:400">GitCode 登录名 / git author ↔ ${esc(me.username)}（PR 与修复 commit 归属识别用）</span><div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
+    <div class="modal-b">
+      <table style="margin-bottom:10px"><tr><th>GitCode 登录名</th><th>git author</th><th>备注</th><th></th></tr>
+      ${rows || '<tr><td colspan="4" style="text-align:center;color:var(--sub)">还没有映射，点下方「+ 新增」填写</td></tr>'}</table>
+      <button class="btn btn-sm btn-pri" onclick="closeModal();openEditAlias('',true)">+ 新增</button>
+    </div>`);
+}
+// openEditAlias 新增/编辑映射弹窗（admin/vendor_admin 管理入口 + self=本人自助）。
+// self 模式下平台用户名锁定为当前用户（后端同步强校验）。
+function openEditAlias(id, self) {
   const a = (PG.aliases || []).find((x) => x.id === id) || {};
   const cand = [...new Set([
     me.username,
     ...(PG.libs || []).flatMap((l) => [l.dev_owner, l.test_owner]).filter(Boolean),
     ...(PG.aliases || []).map((x) => x.platform_username),
   ])];
+  const userField = self
+    ? `<input type="text" value="${esc(me.username)}" disabled><input type="hidden" id="al_user" value="${esc(me.username)}">`
+    : `<input type="text" id="al_user" list="aliasUsers" value="${esc(a.platform_username || '')}">
+        <datalist id="aliasUsers">${cand.map((u) => `<option value="${esc(u)}">`).join('')}</datalist>`;
   openModal(`
     <div class="modal-h"><b>${id ? '编辑' : '新增'}账户映射</b><div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
     <div class="modal-b">
-      <div class="f-row"><label><b>*</b> 平台用户名（中文名）</label>
-        <input type="text" id="al_user" list="aliasUsers" value="${esc(a.platform_username || '')}">
-        <datalist id="aliasUsers">${cand.map((u) => `<option value="${esc(u)}">`).join('')}</datalist></div>
+      <div class="f-row"><label><b>*</b> 平台用户名（中文名）</label>${userField}</div>
       <div class="f-row"><label>GitCode 登录名（PR 作者口径，如 SailF）</label><input type="text" id="al_login" value="${esc(a.gitcode_login || '')}"></div>
       <div class="f-row"><label>git author（name 或 email，可选）</label><input type="text" id="al_git" value="${esc(a.git_author || '')}"></div>
       <div class="f-row"><label>备注</label><input type="text" id="al_note" value="${esc(a.note || '')}"></div>
@@ -4289,6 +4310,25 @@ async function pageVendorAcct() {
     const ownAliases = (PG.aliases || []).filter((a) => a.org === 'vendor' && a.vendor_id === me.vendor_id);
     renderIntoS(_s, `
       <div class="card">
+        <div class="card-h"><b>本方人员名册</b><span class="mono" style="font-weight:400">GitCode login / git author ↔ 姓名；修复 commit 与 PR 白名单按此归属匹配</span><div class="spacer"></div>
+          <button class="btn btn-sm" onclick="openEditAlias('')">+ 新增人员</button></div>
+        <div class="card-b" style="padding:0">
+        <table>
+          <tr><th>姓名</th><th>GitCode 登录名</th><th>git author</th><th>备注</th><th></th></tr>
+          ${ownAliases.map((a) => `<tr>
+            <td><b>${esc(a.platform_username)}</b></td>
+            <td class="mono">${esc(a.gitcode_login || '—')}</td>
+            <td class="mono">${esc(a.git_author || '—')}</td>
+            <td class="mono">${esc(a.note || '—')}</td>
+            <td style="white-space:nowrap">
+              <button class="btn btn-sm" onclick="openEditAlias('${a.id}')">编辑</button>
+              <button class="btn btn-sm" onclick="delAlias('${a.id}','${jsStr(a.platform_username)}')">删除</button></td>
+          </tr>`).join('') || emptyRow(5)}
+        </table>
+        <div style="padding:8px 12px;font-size:12px;color:var(--sub)">名册是「收不收」的过滤器与归因名册：本方库上非名册人员的修复 commit / PR 不会被平台收取。</div>
+        </div>
+      </div>
+      <div class="card">
         <div class="card-h"><b>账号审批（本方）</b>${pending ? tag('t-warn', `${pending} 待审批`) : ''}</div>
         <div class="card-b" style="padding:0">
         <table>
@@ -4326,25 +4366,6 @@ async function pageVendorAcct() {
                 : `<button class="btn btn-sm" onclick="vaSetDisabled('${u.id}',true)">停用</button>`}</td>
           </tr>`).join('') || emptyRow(6)}
         </table>
-        </div>
-      </div>
-      <div class="card">
-        <div class="card-h"><b>本方人员名册</b><span class="mono" style="font-weight:400">GitCode login / git author ↔ 姓名；修复 commit 与 PR 白名单按此归属匹配</span><div class="spacer"></div>
-          <button class="btn btn-sm" onclick="openEditAlias('')">+ 新增人员</button></div>
-        <div class="card-b" style="padding:0">
-        <table>
-          <tr><th>姓名</th><th>GitCode 登录名</th><th>git author</th><th>备注</th><th></th></tr>
-          ${ownAliases.map((a) => `<tr>
-            <td><b>${esc(a.platform_username)}</b></td>
-            <td class="mono">${esc(a.gitcode_login || '—')}</td>
-            <td class="mono">${esc(a.git_author || '—')}</td>
-            <td class="mono">${esc(a.note || '—')}</td>
-            <td style="white-space:nowrap">
-              <button class="btn btn-sm" onclick="openEditAlias('${a.id}')">编辑</button>
-              <button class="btn btn-sm" onclick="delAlias('${a.id}','${jsStr(a.platform_username)}')">删除</button></td>
-          </tr>`).join('') || emptyRow(5)}
-        </table>
-        <div style="padding:8px 12px;font-size:12px;color:var(--sub)">名册是「收不收」的过滤器与归因名册：本方库上非名册人员的修复 commit / PR 不会被平台收取。</div>
         </div>
       </div>
       <div class="card">

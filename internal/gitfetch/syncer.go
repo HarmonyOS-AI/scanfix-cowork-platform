@@ -18,6 +18,7 @@ type Syncer struct {
 	st              *store.Store
 	gm              *Manager
 	interval        time.Duration
+	roundTimeout    time.Duration // 单轮全量预算（超时未跑完的批次标 context deadline exceeded）
 	concurrency     int
 	excludePrefixes []string
 	excludeAuthors  []string
@@ -44,10 +45,13 @@ type Syncer struct {
 	lastErr   string
 }
 
-// NewSyncer 创建同步调度器。
-func NewSyncer(st *store.Store, gm *Manager, interval time.Duration, concurrency int, excludePrefixes, excludeAuthors, authorWhitelist string, allBranches, commitScan bool) *Syncer {
+// NewSyncer 创建同步调度器。roundTimeout<=0 时默认 2 小时（300+ 库全量一轮远超原 30min）。
+func NewSyncer(st *store.Store, gm *Manager, interval time.Duration, roundTimeout time.Duration, concurrency int, excludePrefixes, excludeAuthors, authorWhitelist string, allBranches, commitScan bool) *Syncer {
 	if concurrency <= 0 {
 		concurrency = 1
+	}
+	if roundTimeout <= 0 {
+		roundTimeout = 2 * time.Hour
 	}
 	prefixes := []string{}
 	for _, p := range strings.Split(excludePrefixes, ",") {
@@ -67,7 +71,7 @@ func NewSyncer(st *store.Store, gm *Manager, interval time.Duration, concurrency
 			whitelist = append(whitelist, w)
 		}
 	}
-	return &Syncer{st: st, gm: gm, interval: interval, concurrency: concurrency,
+	return &Syncer{st: st, gm: gm, interval: interval, roundTimeout: roundTimeout, concurrency: concurrency,
 		excludePrefixes: prefixes, excludeAuthors: authors, authorWhitelist: whitelist, allBranches: allBranches, commitScan: commitScan}
 }
 
@@ -115,7 +119,7 @@ func (s *Syncer) RunAsync() bool {
 	}
 	go func() {
 		defer s.running.Store(false)
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), s.roundTimeout)
 		defer cancel()
 		err := s.RunOnce(ctx)
 		s.mu.Lock()
@@ -150,7 +154,7 @@ func (s *Syncer) RunOnce(ctx context.Context) error {
 		go func(lib store.Library) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			if err := s.SyncLibrary(ctx, lib); err != nil {
+			if err := s.syncLibrary(ctx, lib, false); err != nil {
 				slog.Error("同步库失败", "library", lib.Name, "err", err.Error())
 			}
 		}(lib)
@@ -185,8 +189,15 @@ func (s *Syncer) effectiveAuthorWhitelist(ctx context.Context, lib store.Library
 	return out
 }
 
-// SyncLibrary 同步一个库：确保 mirror、拉取、逐批次处理。
+// SyncLibrary 手动单库同步（API 触发）：force=true——即使 head 未变也强制重解析产物
+//（解析器升级/数据修复后需要全量重刷的场景走这里）。
 func (s *Syncer) SyncLibrary(ctx context.Context, lib store.Library) error {
+	return s.syncLibrary(ctx, lib, true)
+}
+
+// syncLibrary 同步一个库：确保 mirror、拉取、逐批次处理。force=false（定时轮）时
+// head 未变且上次成功的批次跳过重解析——这是全量轮时长的主控开关（300+ 库全量重解析曾超 1h）。
+func (s *Syncer) syncLibrary(ctx context.Context, lib store.Library, force bool) error {
 	batches, err := s.st.ListBatches(ctx, lib.ID)
 	if err != nil {
 		return err
@@ -206,7 +217,7 @@ func (s *Syncer) SyncLibrary(ctx context.Context, lib store.Library) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		s.syncBatch(ctx, lib, m, b, effWl)
+		s.syncBatch(ctx, lib, m, b, effWl, force)
 	}
 	// 全分支增量收集（修复分支 fix_*、版本基分支直推的修复）
 	if s.allBranches && s.commitScan {
@@ -383,7 +394,8 @@ func (s *Syncer) failBatches(ctx context.Context, batches []store.ScanBatch, err
 }
 
 // syncBatch 同步单批次：检测 head 变化、定位产物基线、识别修复 commit、解析产物。
-func (s *Syncer) syncBatch(ctx context.Context, lib store.Library, m *Mirror, b store.ScanBatch, effWl []string) {
+// 快速路径（head 未变且上次 ok）只在 force（手动单库同步）时重解析产物。
+func (s *Syncer) syncBatch(ctx context.Context, lib store.Library, m *Mirror, b store.ScanBatch, effWl []string, force bool) {
 	if err := s.st.SetBatchSyncing(ctx, b.ID); err != nil {
 		slog.Error("标记同步中失败", "batch", b.ID, "err", err.Error())
 		return
@@ -411,10 +423,12 @@ func (s *Syncer) syncBatch(ctx context.Context, lib store.Library, m *Mirror, b 
 	if b.ProductPath != "" {
 		productPrefix = strings.TrimSuffix(b.ProductPath, "/") + "/"
 	}
-	// head 未变且此前成功过：无需重扫 commit（产物解析钩子仍跑，幂等 upsert 由解析器保证）。
+	// head 未变且此前成功过（sync_error 为空才算成功，解析失败会标 failed 下轮重试）：
+	// 定时轮跳过重解析（幂等 upsert 的产物数据与 head 一致，重跑只是烧 CPU）；
+	// force（手动单库同步）仍重解析，用于解析器升级后的全量重刷。
 	if head == b.HeadSHA && b.SyncStatus == "ok" {
 		var parseErr error
-		if s.ParseBatch != nil {
+		if force && s.ParseBatch != nil {
 			if err := s.ParseBatch(ctx, m, b); err != nil {
 				slog.Error("解析产物失败", "batch", b.BranchName, "err", err.Error())
 				parseErr = err // 快速路径的解析失败也要标 failed（否则列表悄悄停在旧数据）

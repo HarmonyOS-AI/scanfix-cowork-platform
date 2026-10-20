@@ -37,6 +37,7 @@ type Git struct {
 // Sync 定时同步参数。
 type Sync struct {
 	IntervalMinutes       int    `json:"interval_minutes"`        // 定时拉取周期（分钟），<=0 关闭
+	RoundTimeoutMinutes   int    `json:"round_timeout_minutes"`   // 单轮全量同步预算（分钟），<=0 默认 120
 	Concurrency           int    `json:"concurrency"`             // 多库并行拉取上限
 	ExcludePrefixes       string `json:"exclude_prefixes"`        // 修复 commit 识别时排除的 message 前缀（逗号分隔）
 	ExcludeAuthors        string `json:"exclude_authors"`         // 排除的作者 email（逗号分隔，如 vodscan@local 工具提交）

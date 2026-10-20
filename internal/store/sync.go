@@ -15,6 +15,16 @@ func (s *Store) SetBatchSyncing(ctx context.Context, id string) error {
 	return err
 }
 
+// ResetStaleSyncing 启动时重置卡死的 syncing（进程重启后这类批次永远等不到收尾，标 failed 待下轮重试）。
+func (s *Store) ResetStaleSyncing(ctx context.Context) (int64, error) {
+	res, err := s.DB.ExecContext(ctx,
+		`UPDATE scan_batches SET sync_status='failed',sync_error='服务重启导致同步中断，待下轮重试' WHERE sync_status='syncing' AND deleted_at IS NULL`)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
 // SetBatchSyncResult 写批次同步结果。baseline 一经记录不前移（仅当前为空时写入）。
 // syncErr 非空时 status=failed 并记录错误，否则 ok。
 func (s *Store) SetBatchSyncResult(ctx context.Context, id, headSHA, baselineSHA string, lastCommitAt int64, syncErr error) error {

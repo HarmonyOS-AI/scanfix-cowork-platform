@@ -56,6 +56,12 @@ func main() {
 	} else if n > 0 {
 		slog.Info("已重置卡死的预审组", "count", n)
 	}
+	// 同步中状态同样卡死（进程重启后 sync_status='syncing' 的批次永远等不到收尾），一并重置。
+	if n, err := st.ResetStaleSyncing(context.Background()); err != nil {
+		slog.Error("重置卡死同步批次失败", "err", err.Error())
+	} else if n > 0 {
+		slog.Info("已重置卡死的同步批次", "count", n)
+	}
 	// 账号种子（权限 G1 §4）：仅当 DB users 表为空时，config.json users 迁为 DB 行
 	// （明文密码当场 bcrypt 哈希，org=ours，must_change_pw=0——现有密码不变、不强制改密）。
 	// DB 有用户后 config users 段不再生效（应从 config 删除该段）。
@@ -95,7 +101,7 @@ func main() {
 	// 同步器：定时拉私仓 mirror、识别修复 commit；产物解析走 parser.ParseBatch。
 	gm := gitfetch.NewManager(cfg.Git.ReposDir, cfg.Git.Username, cfg.Git.Token, cfg.Git.BlobFilter)
 	sy := gitfetch.NewSyncer(st, gm,
-		time.Duration(cfg.Sync.IntervalMinutes)*time.Minute, cfg.Sync.Concurrency,
+		time.Duration(cfg.Sync.IntervalMinutes)*time.Minute, time.Duration(cfg.Sync.RoundTimeoutMinutes)*time.Minute, cfg.Sync.Concurrency,
 		cfg.Sync.ExcludePrefixes, cfg.Sync.ExcludeAuthors, cfg.Sync.CommitAuthorWhitelist, cfg.SyncAllBranches(), cfg.SyncCommitScan())
 	sy.ParseBatch = func(ctx context.Context, m *gitfetch.Mirror, b store.ScanBatch) error {
 		return parser.ParseBatch(ctx, st, gm, m, b)

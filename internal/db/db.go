@@ -37,6 +37,12 @@ func Open(dbPath, preMigrateBackupDir string) (*sql.DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("打开数据库失败: %w", err)
 	}
+	// 单连接串行化：SQLite 写锁只会在「进程内多条连接并发写」时竞争，
+	// busy_timeout 到期即报 database is locked (5)（生产 2026-10-20 同步+AI 并组+API 多写者并发，
+	// 高 CPU 调度挤压下单个写事务排队超 30s，一天 32 次入库失败）。
+	// MaxOpenConns(1) 后进程内不存在连接间锁竞争，SQLITE_BUSY 从根上消除（外部进程锁仍靠 busy_timeout 等）。
+	// 已全量核查无「事务内再取池连接」的嵌套访问（嵌套在单连接下会死锁），读写吞吐对本系统规模足够。
+	d.SetMaxOpenConns(1)
 	if err := d.Ping(); err != nil {
 		d.Close()
 		return nil, fmt.Errorf("连接数据库失败: %w", err)

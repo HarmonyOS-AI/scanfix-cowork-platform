@@ -36,20 +36,28 @@ func aliasWriteScope(id *auth.Identity) *string {
 	return nil
 }
 
-// createUserAlias POST /api/user-aliases（admin 建任意归属；vendor_admin 强制本方人员）。
+// createUserAlias POST /api/user-aliases（admin 建任意归属；vendor_admin 强制本方人员；
+// dev/test 自助：仅能建 platform_username=自己用户名的映射，归属强制本阵营——2026-10-20 用户定）。
 func (s *Server) createUserAlias(w http.ResponseWriter, r *http.Request) {
 	id := auth.FromContext(r.Context())
 	scope := aliasWriteScope(id)
-	if scope == nil {
-		writeErr(w, 403, "需要管理员或供应商管理员权限")
-		return
-	}
 	var in store.UserAlias
 	if err := decode(r, &in); err != nil {
 		writeErr(w, 400, "请求体格式错误")
 		return
 	}
-	if *scope != "" {
+	if scope == nil {
+		// 自助通道：dev/test 填自己的映射（不能填别人的）
+		if !id.IsDev() && !id.IsTest() {
+			writeErr(w, 403, "需要管理员或供应商管理员权限")
+			return
+		}
+		if in.PlatformUsername != id.Username {
+			writeErr(w, 403, "只能填写本人的映射（平台用户名须为本人用户名）")
+			return
+		}
+		in.Org, in.VendorID = ownOrg(id)
+	} else if *scope != "" {
 		in.Org, in.VendorID = "vendor", *scope // vendor_admin 强制本方
 	}
 	aid, err := s.st.CreateUserAlias(r.Context(), in)
@@ -61,21 +69,47 @@ func (s *Server) createUserAlias(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]string{"id": aid})
 }
 
-// updateUserAlias PUT /api/user-aliases/{id}（admin 任意行；vendor_admin 仅本方行；空串=清空该列）。
+// ownOrg 身份的归属（org, vendorID）：我方人员=ours/空；供应商人员=vendor/自己公司。
+func ownOrg(id *auth.Identity) (string, string) {
+	if id.IsVendor() {
+		return "vendor", id.VendorID
+	}
+	return "ours", ""
+}
+
+// updateUserAlias PUT /api/user-aliases/{id}（admin 任意行；vendor_admin 仅本方行；
+// dev/test 仅 platform_username=自己的行；空串=清空该列）。
 func (s *Server) updateUserAlias(w http.ResponseWriter, r *http.Request) {
 	id := auth.FromContext(r.Context())
 	scope := aliasWriteScope(id)
-	if scope == nil {
-		writeErr(w, 403, "需要管理员或供应商管理员权限")
-		return
-	}
 	var in store.UserAlias
 	if err := decode(r, &in); err != nil {
 		writeErr(w, 400, "请求体格式错误")
 		return
 	}
 	in.ID = r.PathValue("id")
-	if *scope != "" {
+	if scope == nil {
+		// 自助通道：dev/test 只能改自己的行（行用户名=本人 且 归属本阵营；用户名不可改）
+		if !id.IsDev() && !id.IsTest() {
+			writeErr(w, 403, "需要管理员或供应商管理员权限")
+			return
+		}
+		cur, err := s.st.GetUserAlias(r.Context(), in.ID)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		org, vid := ownOrg(id)
+		if cur == nil || cur.PlatformUsername != id.Username || cur.Org != org || cur.VendorID != vid {
+			writeErr(w, 404, "映射不存在")
+			return
+		}
+		if in.PlatformUsername != id.Username {
+			writeErr(w, 403, "平台用户名不可更改（须为本人用户名）")
+			return
+		}
+		in.Org, in.VendorID = org, vid
+	} else if *scope != "" {
 		cur, err := s.st.GetUserAlias(r.Context(), in.ID)
 		if err != nil {
 			writeErr(w, 500, err.Error())
