@@ -4,6 +4,7 @@ package gitfetch
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -43,6 +44,7 @@ type Syncer struct {
 	mu        sync.Mutex
 	lastRunAt int64
 	lastErr   string
+	dailyTime string // 每天定点调度（HH:MM；非空取代 interval 周期）
 }
 
 // NewSyncer 创建同步调度器。roundTimeout<=0 时默认 2 小时（300+ 库全量一轮远超原 30min）。
@@ -93,8 +95,21 @@ func (s *Syncer) Status() Status {
 // PurgeMirror 删除库的 mirror 物理目录（admin 删库时调用，凭证卫生的一部分）。
 func (s *Syncer) PurgeMirror(libName string) error { return s.gm.Purge(libName) }
 
-// Start 定时循环（interval<=0 只响应手动触发）。随 ctx 退出。
+// SetDailyTime 设置每天定点调度（HH:MM，本地时间；非法值忽略保持 interval 周期）。
+func (s *Syncer) SetDailyTime(t string) { s.dailyTime = t }
+
+// Start 定时循环（interval<=0 且未设定点时只响应手动触发）。随 ctx 退出。
+// dailyTime 非空（HH:MM）时每天定点触发一轮——库稳定后降低同步频率用（2026-10-20 用户定）。
 func (s *Syncer) Start(ctx context.Context) {
+	if hm := strings.TrimSpace(s.dailyTime); hm != "" {
+		var hh, mm int
+		if _, err := fmt.Sscanf(hm, "%d:%d", &hh, &mm); err != nil || hh > 23 || mm > 59 {
+			slog.Error("daily_time 配置非法，回退 interval 周期", "daily_time", s.dailyTime)
+		} else {
+			go s.dailyLoop(ctx, hh, mm)
+			return
+		}
+	}
 	if s.interval <= 0 {
 		return
 	}
@@ -110,6 +125,24 @@ func (s *Syncer) Start(ctx context.Context) {
 			}
 		}
 	}()
+}
+
+// dailyLoop 每天 hh:mm（本地时间）触发一轮全量同步。
+func (s *Syncer) dailyLoop(ctx context.Context, hh, mm int) {
+	for {
+		now := time.Now()
+		next := time.Date(now.Year(), now.Month(), now.Day(), hh, mm, 0, 0, now.Location())
+		if !next.After(now) {
+			next = next.Add(24 * time.Hour)
+		}
+		slog.Info("定点同步调度", "next_run", next.Format("2006-01-02 15:04:05"))
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Until(next)):
+			s.RunAsync()
+		}
+	}
 }
 
 // RunAsync 异步触发一轮全量同步；已在跑时返回 false。

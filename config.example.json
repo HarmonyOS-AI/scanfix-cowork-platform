@@ -50,6 +50,7 @@
   },
   "sync": {
     "interval_minutes": 30,
+    "daily_time": "02:30",
     "round_timeout_minutes": 120,
     "concurrency": 2,
     "exclude_prefixes": "chore(vodscan):,chore: 提交扫描 HAP 产物,chore: add .ohos-scan,chore: upload HAP outputs,chore: prepare br_,feat: add bug_demo(whitebox)",

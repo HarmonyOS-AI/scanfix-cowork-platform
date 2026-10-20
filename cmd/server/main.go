@@ -106,6 +106,7 @@ func main() {
 	sy.ParseBatch = func(ctx context.Context, m *gitfetch.Mirror, b store.ScanBatch) error {
 		return parser.ParseBatch(ctx, st, gm, m, b)
 	}
+	sy.SetDailyTime(cfg.Sync.DailyTime)
 	// 修复组聚合（设计 8.1）：新 commit 增量归组，参数可配。
 	agg := aggregate.New(st, aggregate.Params{
 		WindowHours:      cfg.Aggregate.WindowHours,

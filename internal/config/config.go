@@ -36,7 +36,8 @@ type Git struct {
 
 // Sync 定时同步参数。
 type Sync struct {
-	IntervalMinutes       int    `json:"interval_minutes"`        // 定时拉取周期（分钟），<=0 关闭
+	IntervalMinutes       int    `json:"interval_minutes"`        // 定时拉取周期（分钟），<=0 关闭；daily_time 非空时被定点调度取代
+	DailyTime             string `json:"daily_time"`              // 每天定点同步（本地时间 HH:MM，如 "02:30"；非空则忽略 interval_minutes 周期，手动同步不受影响）
 	RoundTimeoutMinutes   int    `json:"round_timeout_minutes"`   // 单轮全量同步预算（分钟），<=0 默认 120
 	Concurrency           int    `json:"concurrency"`             // 多库并行拉取上限
 	ExcludePrefixes       string `json:"exclude_prefixes"`        // 修复 commit 识别时排除的 message 前缀（逗号分隔）
