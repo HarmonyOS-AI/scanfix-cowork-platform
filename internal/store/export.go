@@ -97,7 +97,7 @@ func prColumns(url, status string, ok bool) (submitted, link, merged string) {
 	return "是", url, merged
 }
 
-// ExportWhiteboxRows 白盒问题导出行（32 列，列序：已知信息 → 开发填写 → 修复轮次 → PR/综合状态；
+// ExportWhiteboxRows 白盒问题导出行（34 列，列序：已知信息 → 开发填写 → 修复轮次 → PR/综合状态；
 // 表头见 api 层 whiteboxFullHeaders；独立导出与批次全量导出「白盒问题」sheet 共用同一列集）。
 // 白盒问题仅开发单侧确认（终版单一口径，2026-09-28 定）——无测试确认列（test_* 为历史残留，不再写入）。
 // 筛选与问题总表同口径（findingCond，含多值枚举/负责人/时间段；排序固定按库+批次+编号）。
@@ -219,7 +219,7 @@ func (s *Store) ExportWhiteboxRows(ctx context.Context, filter FindingFilter) ([
 	return out, nil
 }
 
-// ExportBlackboxRows 黑盒用例导出行（39 列，列序：已知信息（含关联问题产物字段）→ 测试填写 → 开发填写 → 修复轮次 → PR；
+// ExportBlackboxRows 黑盒用例导出行（42 列，列序：已知信息（含关联问题产物字段）→ 测试填写 → 开发填写 → 修复轮次 → PR；
 // 表头见 api 层 blackboxFullHeaders；独立导出与批次全量导出「黑盒用例」sheet 共用同一列集）。
 // 关联问题 = case_issue_links 指向的白盒问题（一用例多 link 时与原 COALESCE 口径一致取 related 优先、其次最早 source）。
 // 注：老契约的「用例编号」（与编号重复）、「AI判定是否是问题」（与开发确认结果重复）、
@@ -260,7 +260,7 @@ func (s *Store) ExportBlackboxRows(ctx context.Context, filter ExportFilter) ([]
 	defer rows.Close()
 	type bbRow struct {
 		id   string
-		base []string // 第 1~35 列（修复轮次列之前）
+		base []string // 第 1~36 列（修复轮次列之前）
 		tail []string // PR/issue 6 列
 	}
 	list := []bbRow{}
@@ -644,7 +644,7 @@ func linkedIssueText(c Case) string {
 	return strings.Join(lines, "\n")
 }
 
-// exportConfirmedRows 确认问题 sheet 行（13 列）：编号/标题/开发判定问题类型/问题等级/根因分析/修复方案(开发)
+// exportConfirmedRows 确认问题 sheet 行（15 列）：编号/标题/开发判定问题类型/问题等级/根因分析/修复方案(开发)
 // → 开发确认人/开发确认时间 → 关联用例数/修复轮次/修复组/PR 状态/综合状态（与列表页同一状态机派生）。
 func (s *Store) exportConfirmedRows(ctx context.Context, batchID string) ([][]string, error) {
 	rows, err := s.DB.QueryContext(ctx, `

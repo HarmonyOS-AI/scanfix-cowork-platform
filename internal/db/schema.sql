@@ -553,3 +553,16 @@ CREATE TABLE IF NOT EXISTS attachments (
   deleted_at    INTEGER
 );
 CREATE INDEX IF NOT EXISTS ix_attachments_owner ON attachments(owner_type, owner_id) WHERE deleted_at IS NULL;
+
+-- AI 同修复并组判定缓存（迁移 0032）：pair 按 group id 字典序归一，
+-- pair_state 存双方 updated_at 拼接，双方未变则沿用上轮结论不再重判；判同并组成功后删除该组相关行。
+CREATE TABLE IF NOT EXISTS ai_merge_verdicts (
+  id         TEXT PRIMARY KEY,
+  group_a    TEXT NOT NULL,
+  group_b    TEXT NOT NULL,
+  pair_state TEXT NOT NULL,
+  verdict    INTEGER NOT NULL,                 -- 1=判同 0=判否
+  reason     TEXT,
+  judged_at  INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_ai_merge_verdicts ON ai_merge_verdicts(group_a, group_b);

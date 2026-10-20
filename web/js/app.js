@@ -2572,6 +2572,8 @@ function switchCaseTab(tab) {
     // 时间线独立补拉轮次事件（不经过 fix tab 的 loadRounds）
     const rt = { demo: 'whitebox_demo', blackbox: 'blackbox_case', graybox: 'graybox_case' }[typ];
     api(`/api/rounds?owner_type=${rt}&owner_id=${c.id}`).then((rs) => {
+      // 慢网络竞态守卫：响应回来时用户可能已切到别的用例，身份不符则丢弃，避免 A 的结果覆盖 B 的时间线
+      if (!PG.caseDetail || PG.caseDetail.id !== c.id) return;
       PG.rounds = rs;
       const b2 = document.getElementById('caseTabBody');
       if (b2 && PG.caseTab === 'timeline') b2.innerHTML = caseTimelineHTML(c, typ);

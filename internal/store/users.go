@@ -146,10 +146,14 @@ func (s *Store) CreateUser(ctx context.Context, u DBUser, createdBy string) (str
 	if u.MustChangePw {
 		mustChange = 1
 	}
+	suggestChange := 0
+	if u.SuggestChangePw {
+		suggestChange = 1
+	}
 	if _, err := s.DB.ExecContext(ctx, `
-		INSERT INTO users(id,username,password_hash,org,vendor_id,role,must_change_pw,created_by)
-		VALUES(?,?,?,?,?,?,?,?)`,
-		id, u.Username, u.PasswordHash, u.Org, nz(u.VendorID), u.Role, mustChange, nz(createdBy)); err != nil {
+		INSERT INTO users(id,username,password_hash,org,vendor_id,role,must_change_pw,suggest_change_pw,created_by)
+		VALUES(?,?,?,?,?,?,?,?,?)`,
+		id, u.Username, u.PasswordHash, u.Org, nz(u.VendorID), u.Role, mustChange, suggestChange, nz(createdBy)); err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
 			return "", errUser("用户名已存在")
 		}

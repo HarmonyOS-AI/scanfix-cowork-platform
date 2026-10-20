@@ -41,11 +41,12 @@ type Prechecker struct {
 	diffBytes  int // diff 截断（字节），默认 24KB
 	debounce   time.Duration
 
-	mu     sync.Mutex
-	queues map[string][]queuedGroup // libraryID → 待预审组（debounce 合并）
-	timers map[string]*time.Timer
-	libs   map[string]store.Library
-	sem    chan struct{} // 全局串行（容量 1）
+	mu      sync.Mutex
+	queues  map[string][]queuedGroup // libraryID → 待预审组（debounce 合并）
+	timers  map[string]*time.Timer
+	libs    map[string]store.Library
+	sem     chan struct{} // 全局串行（容量 1）
+	mergeMu sync.Mutex    // AI 同修复并组全局互斥（手动/自动入口共用，TryLock 模式撞锁即拒）
 }
 
 type queuedGroup struct {
@@ -373,7 +374,10 @@ func (p *Prechecker) run(ctx context.Context, prompt string) (*Result, string, e
 
 // RunJSON 通用 AI JSON 判定（预审之外的复用点：PR 组同修复并组判定）。
 // 与预审同策略（fallback/roundrobin 降级），任一后端输出可解析为 v 即成功；全失败返回组合错误。
+// 同预审铁律走 p.sem 全局串行——AI 子进程（pi）不可与预审并发跑。
 func (p *Prechecker) RunJSON(ctx context.Context, prompt string, v any) error {
+	p.sem <- struct{}{}
+	defer func() { <-p.sem }()
 	start := 0
 	if p.strategy == "roundrobin" && len(p.backends) > 1 {
 		start = int(p.rrCounter.Add(1)-1) % len(p.backends)
@@ -401,7 +405,8 @@ func (p *Prechecker) RunJSON(ctx context.Context, prompt string, v any) error {
 }
 
 // ParseJSONOutput 容错解析 AI 输出中的首个完整 JSON 对象（导出供复用）。
-func ParseJSONOutput(raw string, v any) error {	s := raw
+func ParseJSONOutput(raw string, v any) error {
+	s := raw
 	if i := strings.Index(s, "```json"); i >= 0 {
 		s = s[i+7:]
 		if j := strings.Index(s, "```"); j >= 0 {

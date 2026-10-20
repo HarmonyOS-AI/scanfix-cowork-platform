@@ -147,6 +147,24 @@ func (s *Store) CreatePR(ctx context.Context, in PRInput, by string) (*UpstreamP
 	if !strings.HasPrefix(*in.PRURL, "http://") && !strings.HasPrefix(*in.PRURL, "https://") {
 		return nil, fmt.Errorf("pr_url 必须是 http(s) 链接")
 	}
+	// 归属仓校验：PR commits 代理/预审统一按库的 private_repo_url（扫描仓）拼仓路径，
+	// 录入的 pr_url 必须指向同一仓，否则后续按库拼路径会张冠李戴。
+	var libRepoURL string
+	if err := s.DB.QueryRowContext(ctx,
+		`SELECT COALESCE(private_repo_url,'') FROM libraries WHERE id=? AND deleted_at IS NULL`, *in.LibraryID).Scan(&libRepoURL); err != nil {
+		return nil, fmt.Errorf("所选库不存在")
+	}
+	libOwner, libRepo, err := RepoCoords(libRepoURL)
+	if err != nil {
+		return nil, fmt.Errorf("所选库的扫描仓地址无法解析: %v", err)
+	}
+	prOwner, prRepo, err := PRURLCoords(*in.PRURL)
+	if err != nil {
+		return nil, fmt.Errorf("pr_url 无法解析出仓库（应填该库扫描仓的 PR 地址，如 https://gitcode.com/<owner>/<repo>/pull/<编号>）")
+	}
+	if !strings.EqualFold(prOwner, libOwner) || !strings.EqualFold(prRepo, libRepo) {
+		return nil, fmt.Errorf("pr_url 指向 %s/%s，与所选库扫描仓 %s/%s 不一致，请填该库扫描仓的 PR 地址", prOwner, prRepo, libOwner, libRepo)
+	}
 	var dup int
 	if err := s.DB.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM upstream_prs WHERE library_id=? AND pr_url=? AND deleted_at IS NULL`,

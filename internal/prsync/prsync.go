@@ -10,7 +10,6 @@ import (
 	"regexp"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"strings"
 	"strconv"
 	"time"
@@ -49,16 +48,9 @@ type pullRequest struct {
 }
 
 // RepoCoords 从仓库 URL 解析 owner/repo（https://gitcode.com/owner/repo[.git]）。
+// 实现已下沉到 store.RepoCoords（store 层校验 PR 归属仓也要用；本包留别名避免调用点改动）。
 func RepoCoords(raw string) (string, string, error) {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u.Host == "" {
-		return "", "", fmt.Errorf("仓库地址非法: %q", raw)
-	}
-	parts := strings.Split(strings.Trim(strings.TrimSuffix(u.Path, ".git"), "/"), "/")
-	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-		return "", "", fmt.Errorf("无法解析 owner/repo: %q", raw)
-	}
-	return parts[0], parts[1], nil
+	return store.RepoCoords(raw)
 }
 
 // listPRs 拉取仓库全部 PR（state=all，最多 3 页×50）。

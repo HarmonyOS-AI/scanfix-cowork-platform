@@ -117,20 +117,23 @@ func (s *Server) syncLibrary(w http.ResponseWriter, r *http.Request) {
 
 // aiMergeGroups POST /api/admin/ai-merge-groups（admin）：异步跑一轮 AI 同修复并组（PR 组语义合并）。
 // 与定时同步末尾的自动并组同逻辑，这里提供人工触发入口（重排验证/紧急收敛）。
+// 手动/自动共用 mergeMu 全局互斥：撞锁直接返回 409，不排队（重跑无副作用，等下轮即可）。
 func (s *Server) aiMergeGroups(w http.ResponseWriter, r *http.Request) {
 	if s.pc == nil {
 		writeErr(w, 503, "预审器未启用")
 		return
 	}
 	by := auth.FromContext(r.Context()).Username
-	go func() {
-		n, err := s.pc.AIMergeGroups(context.Background(), by)
+	if !s.pc.TryAIMergeGroups(by, func(n int, err error) {
 		if err != nil {
 			slog.Error("手动 AI 并组失败", "err", err.Error())
 			return
 		}
 		slog.Info("手动 AI 并组完成", "by", by, "merged", n)
-	}()
+	}) {
+		writeErr(w, 409, "已有并组任务进行中")
+		return
+	}
 	writeJSON(w, 202, map[string]string{"status": "started"})
 }
 

@@ -72,7 +72,8 @@ func (s *Server) adminListUsers(w http.ResponseWriter, r *http.Request) {
 }
 
 // adminCreateUser POST /api/admin/users：建任意角色账号（含 vendor_admin）。
-// 密码可指定（缺省生成临时密码）；新建账号一律 must_change_pw=1（首登强制改密）。
+// 密码可指定（缺省生成临时密码）。改密标记语义：自动生成的临时密码 → must_change_pw=1（首登强制改密）；
+// 管理员指定的初始密码 → suggest_change_pw=1（密码由他人设定，登录后提示条建议改密，不阻断）。
 func (s *Server) adminCreateUser(w http.ResponseWriter, r *http.Request) {
 	id := auth.FromContext(r.Context())
 	var in struct {
@@ -95,7 +96,8 @@ func (s *Server) adminCreateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u, err := s.createUserChecked(w, r, id.Username, store.DBUser{
-		Username: in.Username, Org: in.Org, VendorID: in.VendorID, Role: in.Role, MustChangePw: true,
+		Username: in.Username, Org: in.Org, VendorID: in.VendorID, Role: in.Role,
+		MustChangePw: tempPw != "", SuggestChangePw: tempPw == "",
 	}, in.Password)
 	if err != nil {
 		return // createUserChecked 已写响应
@@ -446,8 +448,10 @@ func (s *Server) vendorCreateUser(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "密码至少 8 位")
 		return
 	}
+	// 改密标记语义同 adminCreateUser：自动临时密码强制首登改密；指定初始密码仅提示建议改密
 	u, err := s.createUserChecked(w, r, id.Username, store.DBUser{
-		Username: in.Username, Org: "vendor", VendorID: id.VendorID, Role: in.Role, MustChangePw: true,
+		Username: in.Username, Org: "vendor", VendorID: id.VendorID, Role: in.Role,
+		MustChangePw: tempPw != "", SuggestChangePw: tempPw == "",
 	}, in.Password)
 	if err != nil {
 		return

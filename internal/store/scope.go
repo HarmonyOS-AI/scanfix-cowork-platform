@@ -60,6 +60,20 @@ func (s *Store) FindingLibraryID(ctx context.Context, id string) (string, error)
 	return libID, err
 }
 
+// FindingLibraryIDAny 白盒问题 → 批次 → 库（不过滤软删的变体）。
+// 仅用于「解除已下架关联」这类需要对已软删对象放行的路径（unlinkCaseIssue）；
+// 常规 scopeRead/写门仍走 FindingLibraryID（软删对象视为不存在）。
+func (s *Store) FindingLibraryIDAny(ctx context.Context, id string) (string, error) {
+	var libID string
+	err := s.DB.QueryRowContext(ctx, `
+		SELECT b.library_id FROM whitebox_findings f JOIN scan_batches b ON b.id=f.batch_id
+		WHERE f.id=? AND b.deleted_at IS NULL`, id).Scan(&libID)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return libID, err
+}
+
 // CaseLibraryID 用例（demo/blackbox/graybox）→ 批次 → 库。
 func (s *Store) CaseLibraryID(ctx context.Context, typ, id string) (string, error) {
 	tbl, err := caseTable(typ)
@@ -175,7 +189,7 @@ func (s *Store) DualOwnerLibraryIDs(ctx context.Context, username, name string) 
 		WHERE deleted_at IS NULL
 		  AND COALESCE(dev_owner,'')<>''
 		  AND TRIM(dev_owner)=TRIM(test_owner)
-		  AND (dev_owner=? OR dev_owner=?)`, username, name)
+		  AND (TRIM(dev_owner)=? OR TRIM(dev_owner)=?)`, username, name)
 	if err != nil {
 		return nil, err
 	}

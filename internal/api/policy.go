@@ -208,24 +208,6 @@ func (s *Server) dualOwnerGrant(ctx context.Context, id *auth.Identity, libID st
 	return dev == id.Username || dev == id.Name, nil
 }
 
-// effCanConfirm 角色门有效判定：role="dev"/"test" 先走原角色门短路；不命中再回落双责任人豁免。
-// 豁免路径之外行为与原 CanConfirmAsDev/CanConfirmAsTest 逐字一致。
-func (s *Server) effCanConfirm(ctx context.Context, id *auth.Identity, role, libID string) (bool, error) {
-	switch role {
-	case "dev":
-		if id.CanConfirmAsDev() {
-			return true, nil
-		}
-	case "test":
-		if id.CanConfirmAsTest() {
-			return true, nil
-		}
-	default:
-		return false, nil
-	}
-	return s.dualOwnerGrant(ctx, id, libID)
-}
-
 // roleGate 角色门 + 库级双责任人豁免（路径对象型）：先短路原角色门；
 // 不命中时按 kind 解析路径对象归属库再判豁免。仅替代 handler 入口的角色门，不替代 libWriteGate。
 func (s *Server) roleGate(ctx context.Context, r *http.Request, id *auth.Identity, kind scopeKind, role string) (bool, error) {
@@ -267,6 +249,36 @@ func (s *Server) sameLibraryOrDeny(w http.ResponseWriter, r *http.Request, id *a
 	}
 	if otherLib == "" {
 		return true // 第二对象不存在由 store 层报错
+	}
+	if otherLib != mainLib {
+		if id.IsVendor() {
+			s.denyAudit(r, id, "write", mainLib, scopeEntity(pathKind), r.PathValue("id"))
+		}
+		writeErr(w, 403, "操作对象不属于同一库")
+		return false
+	}
+	return true
+}
+
+// sameLibraryOrDenyAnyFinding unlinkCaseIssue 专用变体：finding 归属解析走不过滤软删的
+// FindingLibraryIDAny——问题已下架（软删）时其关联仍须可解除，否则解除已下架关联 404 挂死。
+// 跨阵营拦截（403 + authz_deny）语义与 sameLibraryOrDeny 逐字一致；其他调用点保持原语义不动。
+func (s *Server) sameLibraryOrDenyAnyFinding(w http.ResponseWriter, r *http.Request, id *auth.Identity, pathKind scopeKind, findingID string) bool {
+	mainLib, found, err := s.resolveScopeLib(r.Context(), r, pathKind)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return false
+	}
+	if !found {
+		return true // 主对象不存在由 handler/store 404
+	}
+	otherLib, err := s.st.FindingLibraryIDAny(r.Context(), findingID)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return false
+	}
+	if otherLib == "" {
+		return true // finding 不存在由 store 层报错
 	}
 	if otherLib != mainLib {
 		if id.IsVendor() {

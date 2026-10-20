@@ -10,6 +10,7 @@ import (
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
+	"log/slog"
 	"math"
 	"net/http"
 	"net/url"
@@ -328,6 +329,7 @@ func (s *Server) writeXLSXMulti(w http.ResponseWriter, cn, en string, sheets []x
 	f := excelize.NewFile()
 	defer func() { _ = f.Close() }()
 	first := f.GetSheetName(0)
+	imgFail := 0 // 嵌图失败累计（excelize 不支持 webp 等格式；不中断导出，写文件前 slog.Warn 留痕）
 
 	for si, sh := range sheets {
 		sheet := sh.name
@@ -391,9 +393,11 @@ func (s *Server) writeXLSXMulti(w http.ResponseWriter, cn, en string, sheets []x
 						}
 					}
 					cell, _ := excelize.CoordinatesToCellName(im.col+1, rowNum)
-					_ = f.AddPicture(sheet, cell, im.path, &excelize.GraphicOptions{
+					if err := f.AddPicture(sheet, cell, im.path, &excelize.GraphicOptions{
 						OffsetX: 2 + j*115, OffsetY: 3, ScaleX: sc, ScaleY: sc, LockAspectRatio: true,
-					})
+					}); err != nil {
+						imgFail++
+					}
 				}
 			}
 		}
@@ -421,6 +425,9 @@ func (s *Server) writeXLSXMulti(w http.ResponseWriter, cn, en string, sheets []x
 	}
 
 	// 文件名：scanfix-<中文主题>-<日期>-<时分>.xlsx；中文走 RFC 5987 filename*，ASCII 兜底给老客户端
+	if imgFail > 0 {
+		slog.Warn("导出嵌图部分失败（可能是不支持的图片格式）", "export", en, "failed", imgFail)
+	}
 	ts := time.Now().Format("20060102-1504")
 	cnFile := fmt.Sprintf("scanfix-%s-%s.xlsx", safeFilePart(cn), ts)
 	enFile := fmt.Sprintf("scanfix-%s-%s.xlsx", safeFilePart(en), ts)

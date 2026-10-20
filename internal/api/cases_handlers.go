@@ -192,8 +192,8 @@ func (s *Server) unlinkCaseIssue(w http.ResponseWriter, r *http.Request) {
 	if !s.libWriteGate(w, r, skCase) {
 		return
 	}
-	// 多对象同库规则：case + finding 必须同库
-	if !s.sameLibraryOrDeny(w, r, id, skCase, skFinding, r.PathValue("findingId")) {
+	// 多对象同库规则：case + finding 必须同库（finding 侧走不过滤软删的变体：已下架问题的关联仍须可解除）
+	if !s.sameLibraryOrDenyAnyFinding(w, r, id, skCase, r.PathValue("findingId")) {
 		return
 	}
 	remaining, caseFound, err := s.st.UnlinkCaseIssue(r.Context(), r.PathValue("type"), r.PathValue("id"), r.PathValue("findingId"))

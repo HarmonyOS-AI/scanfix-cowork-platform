@@ -17,9 +17,10 @@ import (
 	"scanfix/internal/store"
 )
 
-// 允许的图片 MIME 类型（从文件头检测，不信扩展名）
+// 允许的图片 MIME 类型（从文件头检测，不信扩展名）。
+// 不收 webp：excelize 不支持嵌 webp，导出嵌图会静默丢失，上传端直接拒掉。
 var allowedImageTypes = map[string]bool{
-	"image/jpeg": true, "image/png": true, "image/gif": true, "image/webp": true,
+	"image/jpeg": true, "image/png": true, "image/gif": true,
 }
 
 // attachOwnerLib 附件挂载对象 → 归属库 id（fix_round 两跳：轮次 → 挂载对象 → 库；"" = 对象不存在）。
@@ -119,7 +120,7 @@ func (s *Server) uploadAttachment(w http.ResponseWriter, r *http.Request) {
 	n, _ := file.Read(buf)
 	contentType := http.DetectContentType(buf[:n])
 	if !allowedImageTypes[contentType] {
-		writeErr(w, 400, "仅支持图片文件(jpeg/png/gif/webp)")
+		writeErr(w, 400, "仅支持图片文件(jpg/png/gif)")
 		return
 	}
 	if _, err := file.Seek(0, io.SeekStart); err != nil {

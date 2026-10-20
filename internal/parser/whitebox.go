@@ -62,8 +62,13 @@ func parseReview(r *reader) ([]store.FindingIngest, bool, error) {
 		return nil, false, err
 	}
 	var mf reviewManifest
-	if err := json.Unmarshal(raw, &mf); err != nil || mf.ReviewRunID == "" {
-		return nil, false, nil // manifest 异常按无 review 处理
+	if err := json.Unmarshal(raw, &mf); err != nil {
+		slog.Warn("白盒 review manifest 解析失败，按无 review 处理", "branch", r.branch, "err", err.Error())
+		return nil, false, nil
+	}
+	if mf.ReviewRunID == "" {
+		slog.Warn("白盒 review manifest 缺少 review_run_id，按无 review 处理", "branch", r.branch)
+		return nil, false, nil
 	}
 	stagesDir := ".ohos-scan/review/runs/" + mf.ReviewRunID + "/stages"
 	idxRaw, ok, err := r.show(stagesDir + "/review-findings.json")
@@ -72,7 +77,9 @@ func parseReview(r *reader) ([]store.FindingIngest, bool, error) {
 	}
 	var idx reviewIndex
 	if err := json.Unmarshal(idxRaw, &idx); err != nil {
-		return nil, false, nil // 索引损坏按无 review 处理
+		slog.Warn("白盒 review 索引 JSON 解析失败，按无 review 处理",
+			"branch", r.branch, "path", stagesDir+"/review-findings.json", "err", err.Error())
+		return nil, false, nil
 	}
 	items := make([]store.FindingIngest, 0, len(idx.Findings))
 	for _, e := range idx.Findings {
@@ -130,7 +137,7 @@ func parseScanFallback(r *reader) ([]store.FindingIngest, error) {
 		}
 		var idx reviewIndex
 		if err := json.Unmarshal(idxRaw, &idx); err != nil {
-			slog.Warn("白盒兜底索引解析失败，跳过", "path", idxPath, "err", err.Error())
+			slog.Warn("白盒兜底索引解析失败，跳过", "branch", r.branch, "path", idxPath, "err", err.Error())
 			continue
 		}
 		findingsDir := path.Dir(idxPath) // .../stages/findings

@@ -665,6 +665,26 @@ var migrations = []migration{
 			return nil
 		},
 	},
+	{
+		// AI 同修复并组判定缓存（2026-10-20）：同一对组双方 updated_at 未变时沿用上轮结论，
+		// 不再每轮同步重复调 AI；判否也落缓存（verdict=0）。表结构同 schema.sql 末尾（IF NOT EXISTS 幂等）。
+		ID: "0032_ai_merge_verdicts",
+		Up: func(ctx context.Context, d *sql.DB) error {
+			if _, err := d.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS ai_merge_verdicts (
+				id         TEXT PRIMARY KEY,
+				group_a    TEXT NOT NULL,
+				group_b    TEXT NOT NULL,
+				pair_state TEXT NOT NULL,
+				verdict    INTEGER NOT NULL,
+				reason     TEXT,
+				judged_at  INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+			)`); err != nil {
+				return err
+			}
+			_, err := d.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS uq_ai_merge_verdicts ON ai_merge_verdicts(group_a, group_b)`)
+			return err
+		},
+	},
 }
 
 // runMigrations 按 schema_migrations 台账幂等重放未应用的迁移；迁移前对当前库做 VACUUM INTO 快照。

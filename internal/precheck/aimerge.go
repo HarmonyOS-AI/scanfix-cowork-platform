@@ -5,6 +5,13 @@ package precheck
 // 因此不做脚本预筛——同库未完成 PR 组两两都交给 pi 判定（读两个 PR 标题+描述），
 // 判同即自动并组（MergeGroupInto：链接/PR 随迁去重、源组软删、人工确认保留在目标组）。
 // AI 不可用或判否都保持现状，不劣化脚本结果。每库 40 对上限防爆炸（PR 组通常个位数）。
+//
+// 判定缓存（2026-10-20，迁移 0032 ai_merge_verdicts）：pair 按 group id 归一，
+// pair_state 存双方 updated_at 拼接——双方未变则沿用上轮结论不再重判（判否也缓存）；
+// 判同并组成功后删除源组相关的全部缓存行。
+// 互斥：手动（POST /api/admin/ai-merge-groups）与自动（同步末尾）统一走 TryAIMergeGroups
+// 的 mergeMu TryLock——撞锁手动报「已有并组任务进行中」、自动静默跳过；自动轮独立
+// goroutine + context.Background() 预算，不挤占同步 30min ctx。
 
 import (
 	"context"
@@ -22,8 +29,25 @@ type sameFixVerdict struct {
 	Reason  string `json:"reason"`
 }
 
+// TryAIMergeGroups 并组统一入口（手动/自动共用 mergeMu 全局互斥）：撞锁返回 false，
+// 由调用方决定报错（手动）还是静默跳过（自动）；拿到锁则异步跑一轮并回调结果。
+// 内部固定 context.Background()——并组是独立预算，不随调用方 ctx 取消。
+func (p *Prechecker) TryAIMergeGroups(auditBy string, onDone func(merged int, err error)) bool {
+	if !p.mergeMu.TryLock() {
+		return false
+	}
+	go func() {
+		defer p.mergeMu.Unlock()
+		n, err := p.AIMergeGroups(context.Background(), auditBy)
+		if onDone != nil {
+			onDone(n, err)
+		}
+	}()
+	return true
+}
+
 // AIMergeGroups 对全部库的未完成 PR 组跑一轮 AI 同修复并组。返回合并次数。
-// 由 PR 自动拉取后调用（AfterSync 钩子），也可由 admin 手动触发（POST /api/admin/ai-merge-groups）。
+// 不直接对外暴露触发——手动/自动入口统一走 TryAIMergeGroups（全局互斥）。
 func (p *Prechecker) AIMergeGroups(ctx context.Context, auditBy string) (int, error) {
 	libs, err := p.st.ListLibraries(ctx, store.LibScope{}) // 内部引擎不过滤可见性
 	if err != nil {
@@ -41,7 +65,7 @@ func (p *Prechecker) AIMergeGroups(ctx context.Context, auditBy string) (int, er
 	return merged, nil
 }
 
-// aiMergeLibrary 单库：候选对粗筛 → 逐对 AI 判定 → 判同并组。
+// aiMergeLibrary 单库：候选对粗筛 → 缓存命中跳过 → 逐对 AI 判定（结论落缓存）→ 判同并组。
 func (p *Prechecker) aiMergeLibrary(ctx context.Context, libID, repoURL, auditBy string) (int, error) {
 	groups, err := p.st.ListOpenPRGroups(ctx, libID)
 	if err != nil || len(groups) < 2 {
@@ -72,20 +96,37 @@ func (p *Prechecker) aiMergeLibrary(ctx context.Context, libID, repoURL, auditBy
 	dead := map[string]bool{} // 已并入他组的源组 id
 	merged := 0
 	pairs := 0
+outer:
 	for i := 0; i < len(groups); i++ {
 		for j := i + 1; j < len(groups); j++ {
 			a, b := groups[i], groups[j]
 			if dead[a.ID] || dead[b.ID] {
 				continue
 			}
-			if pairs >= 40 { // 每库判定对数上限（防大库组合爆炸）
-				break
+			if pairs >= 40 { // 每库判定对数上限（防大库组合爆炸），直接终止两层循环
+				break outer
 			}
 			pairs++
+			// 判定缓存：双方 updated_at 未变 → 沿用上轮结论（判同上一轮就已并掉，此处等价判否跳过）
+			pairState := fmt.Sprintf("%d:%d", a.UpdatedAt, b.UpdatedAt)
+			cached, err := p.st.GetAIMergeVerdict(ctx, a.ID, b.ID)
+			if err != nil {
+				slog.Warn("并组判定缓存读取失败，按无缓存处理", "err", err.Error())
+			}
+			if cached != nil && cached.PairState == pairState {
+				continue
+			}
 			var v sameFixVerdict
 			if err := p.RunJSON(ctx, mergePrompt(a, bodyOf(a.PRNumber), b, bodyOf(b.PRNumber)), &v); err != nil {
 				slog.Error("AI 并组判定失败，保持不并", "a", a.Title, "b", b.Title, "err", err.Error())
-				continue
+				continue // AI 不可用不落缓存，下轮重试
+			}
+			verdict := 0
+			if v.SameFix {
+				verdict = 1
+			}
+			if err := p.st.SaveAIMergeVerdict(ctx, a.ID, b.ID, pairState, verdict, v.Reason); err != nil {
+				slog.Warn("并组判定缓存写入失败", "err", err.Error())
 			}
 			if !v.SameFix {
 				continue
@@ -97,6 +138,10 @@ func (p *Prechecker) aiMergeLibrary(ctx context.Context, libID, repoURL, auditBy
 			}
 			if !ok {
 				continue
+			}
+			// 并组成功：源组已软删，其参与的全部 pair 缓存失效
+			if err := p.st.DeleteAIMergeVerdictsOf(ctx, b.ID); err != nil {
+				slog.Warn("并组判定缓存清理失败", "err", err.Error())
 			}
 			dead[b.ID] = true
 			merged++
@@ -128,10 +173,12 @@ PR B 描述：%s
 		a.Title, trunc(bodyA, 800), b.Title, trunc(bodyB, 800))
 }
 
+// trunc 按 rune 截断（按字节会切断多字节 UTF-8 字符产生乱码）。
 func trunc(s string, n int) string {
 	s = strings.TrimSpace(s)
-	if len(s) <= n {
+	rs := []rune(s)
+	if len(rs) <= n {
 		return s
 	}
-	return s[:n] + "…"
+	return string(rs[:n]) + "…"
 }

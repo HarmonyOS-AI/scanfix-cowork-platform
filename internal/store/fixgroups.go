@@ -610,20 +610,30 @@ func (s *Store) SetPRGroupID(ctx context.Context, groupID, prURL string) error {
 	return err
 }
 
+// sqlExecer *sql.DB 与 *sql.Tx 共有的执行接口（事务内复用同一状态规则用）。
+type sqlExecer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
 // SetGroupStatusFromPR PR 状态联动组状态（spec 4.8）：已合入→修复完成（既成事实，未确认也推进）；
 // 已关闭（未合入）→ 修复完成回退修复中；评审中不动。条目 links 仍以人工确认为准。
 func (s *Store) SetGroupStatusFromPR(ctx context.Context, groupID, prStatus string) error {
+	return setGroupStatusFromPR(ctx, s.DB, groupID, prStatus)
+}
+
+// setGroupStatusFromPR 与 SetGroupStatusFromPR 同规则，execer 可传事务（MergeGroupInto 事务末尾重算用）。
+func setGroupStatusFromPR(ctx context.Context, ex sqlExecer, groupID, prStatus string) error {
 	var err error
 	switch prStatus {
 	case "已合入":
-		_, err = s.DB.ExecContext(ctx, `
+		_, err = ex.ExecContext(ctx, `
 			UPDATE fix_groups SET status='修复完成' WHERE id=? AND deleted_at IS NULL AND status<>'修复完成'`, groupID)
 	case "已关闭":
 		// spec D5：closed（未合入）→ 组回「修复中」。覆盖两种情形：
 		// 曾「修复完成」被回退；或组内 PR 全部关闭未合入（多为重发替代），不能停「待确认」。
 		// 兄弟守卫：组内已有「已合入」PR（修复已上岸）时不回退——closed 多为废弃的重发副本，
 		// 且同步按序逐条处理，无守卫时终态依赖处理顺序会 flap。
-		_, err = s.DB.ExecContext(ctx, `
+		_, err = ex.ExecContext(ctx, `
 			UPDATE fix_groups SET status='修复中'
 			WHERE id=? AND deleted_at IS NULL AND status IN ('待确认','修复完成')
 			  AND NOT EXISTS (SELECT 1 FROM upstream_prs p
@@ -634,16 +644,17 @@ func (s *Store) SetGroupStatusFromPR(ctx context.Context, groupID, prStatus stri
 
 // PRGroupBrief AI 并组判定的最小信息。
 type PRGroupBrief struct {
-	ID       string
-	Title    string
-	PRURL    string
-	PRNumber int
+	ID        string
+	Title     string
+	PRURL     string
+	PRNumber  int
+	UpdatedAt int64 // 组 updated_at（并组判定缓存 pair_state 失效判断用）
 }
 
 // ListOpenPRGroups 库下未完成的 PR 驱动组（AI 同修复并组候选池），按创建时间升序。
 func (s *Store) ListOpenPRGroups(ctx context.Context, libID string) ([]PRGroupBrief, error) {
 	rows, err := s.DB.QueryContext(ctx, `
-		SELECT id,title,COALESCE(pr_url,''),COALESCE(pr_number,0) FROM fix_groups
+		SELECT id,title,COALESCE(pr_url,''),COALESCE(pr_number,0),updated_at FROM fix_groups
 		WHERE library_id=? AND source='pr' AND deleted_at IS NULL AND status<>'修复完成' ORDER BY created_at`, libID)
 	if err != nil {
 		return nil, err
@@ -652,7 +663,7 @@ func (s *Store) ListOpenPRGroups(ctx context.Context, libID string) ([]PRGroupBr
 	out := []PRGroupBrief{}
 	for rows.Next() {
 		var g PRGroupBrief
-		if err := rows.Scan(&g.ID, &g.Title, &g.PRURL, &g.PRNumber); err != nil {
+		if err := rows.Scan(&g.ID, &g.Title, &g.PRURL, &g.PRNumber, &g.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, g)
@@ -660,9 +671,10 @@ func (s *Store) ListOpenPRGroups(ctx context.Context, libID string) ([]PRGroupBr
 	return out, rows.Err()
 }
 
-// MergeGroupInto 把 source 组并入 target 组（PR 组重排用）：// 组级 links 随迁（按 target_type+target_id 去重，保留先到的）；upstream_prs 改挂 target；
-// 代表 PR 信息刷新为 target 最新；source 组软删。人工确认/AI 预审结果保留在 target 上。
-// 返回是否成功（target/source 不存在或跨库返回 false）。
+// MergeGroupInto 把 source 组并入 target 组（PR 组重排用）：组级 links 随迁（按 target_type+target_id 去重，
+// dev 优先、其次最早）；upstream_prs 改挂 target；代表 PR 信息刷新为 target 最新并随迁入 PR 状态重算；
+// source 组软删。人工确认/AI 预审结果保留在 target 上。并发双跑时后到者事务内读不到存活 source 即放弃。
+// 返回是否成功（target/source 不存在、已删或跨库返回 false）。
 func (s *Store) MergeGroupInto(ctx context.Context, targetID, sourceID string) (bool, error) {
 	var tLib, sLib string
 	err := s.DB.QueryRowContext(ctx, `SELECT library_id FROM fix_groups WHERE id=? AND deleted_at IS NULL`, targetID).Scan(&tLib)
@@ -684,15 +696,37 @@ func (s *Store) MergeGroupInto(ctx context.Context, targetID, sourceID string) (
 		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	// 事务内重读 source 行并校验 deleted_at：并发双跑时后到者读不到存活 source 即放弃，
+	// 防 pr_commit_count 双倍累加（SQLite 单写者 + WAL 快照失效兜底，此处为显式守卫）。
+	var srcCount int
+	var srcDeleted sql.NullInt64
+	err = tx.QueryRowContext(ctx,
+		`SELECT pr_commit_count, deleted_at FROM fix_groups WHERE id=?`, sourceID).Scan(&srcCount, &srcDeleted)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if srcDeleted.Valid {
+		return false, nil // source 已被并发合并软删，放弃本次合并
+	}
 	// links 随迁
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE fix_links SET owner_id=? WHERE owner_type='group' AND owner_id=?`, targetID, sourceID); err != nil {
 		return false, err
 	}
-	// 去重（同 target 只留最早一条）
+	// 去重（同 target 只留一条）：保留策略 source='dev' 优先、其次 created_at 最早。
+	// 勿用 MIN(id)——UUID 字典序无序，同 target 有人工+AI 两条时会随机删掉一条（且 fix_links 物理删除无回收站）。
 	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM fix_links WHERE owner_type='group' AND owner_id=? AND id NOT IN (
-			SELECT MIN(id) FROM fix_links WHERE owner_type='group' AND owner_id=? GROUP BY target_type, target_id)`,
+		DELETE FROM fix_links WHERE owner_type='group' AND owner_id=? AND id IN (
+			SELECT id FROM (
+				SELECT id, ROW_NUMBER() OVER (
+					PARTITION BY target_type, target_id
+					ORDER BY (source='dev') DESC, created_at ASC, id ASC
+				) AS rn
+				FROM fix_links WHERE owner_type='group' AND owner_id=?
+			) WHERE rn > 1)`,
 		targetID, targetID); err != nil {
 		return false, err
 	}
@@ -707,15 +741,28 @@ func (s *Store) MergeGroupInto(ctx context.Context, targetID, sourceID string) (
 		`UPDATE fix_groups SET deleted_at=strftime('%s','now') WHERE id=?`, sourceID); err != nil {
 		return false, err
 	}
-	// target 代表 PR 信息刷新为最新 PR + commit 合计
+	// target 代表 PR 信息刷新为最新 PR + commit 合计（计数用事务内重读的 source 值，不二次查表）
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE fix_groups SET
 			pr_url=COALESCE((SELECT p.pr_url FROM upstream_prs p WHERE p.fix_group_id=? AND p.deleted_at IS NULL ORDER BY p.created_at DESC LIMIT 1), pr_url),
 			pr_number=COALESCE((SELECT CAST(substr(p.pr_url, instr(p.pr_url,'merge_requests/')+15) AS INTEGER) FROM upstream_prs p WHERE p.fix_group_id=? AND p.deleted_at IS NULL AND p.pr_url LIKE '%merge_requests/%' ORDER BY p.created_at DESC LIMIT 1), pr_number),
 			pr_base_branch=COALESCE((SELECT p.target_branch FROM upstream_prs p WHERE p.fix_group_id=? AND p.deleted_at IS NULL ORDER BY p.created_at DESC LIMIT 1), pr_base_branch),
-			pr_commit_count=pr_commit_count+COALESCE((SELECT g2.pr_commit_count FROM fix_groups g2 WHERE g2.id=?), 0)
-		WHERE id=?`, targetID, targetID, targetID, sourceID, targetID); err != nil {
+			pr_commit_count=pr_commit_count+?
+		WHERE id=?`, targetID, targetID, targetID, srcCount, targetID); err != nil {
 		return false, err
+	}
+	// 并组后按组内最新 PR 状态重算 target 组状态（与 SetGroupStatusFromPR 同规则，同事务内生效）
+	var latestPRStatus string
+	switch err := tx.QueryRowContext(ctx, `
+		SELECT status FROM upstream_prs WHERE fix_group_id=? AND deleted_at IS NULL
+		ORDER BY created_at DESC LIMIT 1`, targetID).Scan(&latestPRStatus); {
+	case err == sql.ErrNoRows: // 组内无 PR（纯 commit 组人工并组），不动状态
+	case err != nil:
+		return false, err
+	default:
+		if err := setGroupStatusFromPR(ctx, tx, targetID, latestPRStatus); err != nil {
+			return false, err
+		}
 	}
 	return true, tx.Commit()
 }

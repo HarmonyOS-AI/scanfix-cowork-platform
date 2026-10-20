@@ -2,6 +2,7 @@
 package api
 
 import (
+	"context"
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
@@ -325,7 +326,25 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		Secure: r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https",
 		MaxAge: int(s.am.SessionTTL().Seconds()),
 	})
-	writeJSON(w, 200, identityJSON(u.Username, u.Role, u.Org, u.VendorID, u.MustChangePw, false, s.st.UserDisplayName(r.Context(), u.Username), u.SuggestChangePw))
+	out, err := s.identityResponse(r.Context(), u.Username, u.Role, u.Org, u.VendorID, u.MustChangePw, false, s.st.UserDisplayName(r.Context(), u.Username), u.SuggestChangePw)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, out)
+}
+
+// identityResponse 组装 login/me 统一身份响应：identityJSON + dual_libs 库级双责任人豁免集
+//（login 与 me 走同一组装，避免新登录会话缺 dual_libs 导致行级双列放开不生效）。
+func (s *Server) identityResponse(ctx context.Context, username, role, org, vendorID string, mustChangePw, isToken bool, name string, suggestChangePw bool) (map[string]any, error) {
+	out := identityJSON(username, role, org, vendorID, mustChangePw, isToken, name, suggestChangePw)
+	// 库级双责任人豁免：该用户命中豁免的库 id 集（前端行级双列放开用；must_change_pw 会话同样可查，无额外前置）
+	dualLibs, err := s.st.DualOwnerLibraryIDs(ctx, username, name)
+	if err != nil {
+		return nil, err
+	}
+	out["dual_libs"] = dualLibs
+	return out, nil
 }
 
 // identityJSON 登录/me 统一响应体（权限 G1 §5：带 org/vendor_id/must_change_pw；name=申请时登记的姓名，与用户名不同才非空）。
@@ -353,14 +372,11 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 	id := auth.FromContext(r.Context())
 	name := s.st.UserDisplayName(r.Context(), id.Username)
-	out := identityJSON(id.Username, id.Role, id.Org, id.VendorID, id.MustChangePw, id.IsToken, name, id.SuggestChangePw)
-	// 库级双责任人豁免：该用户命中豁免的库 id 集（前端行级双列放开用）
-	dualLibs, err := s.st.DualOwnerLibraryIDs(r.Context(), id.Username, name)
+	out, err := s.identityResponse(r.Context(), id.Username, id.Role, id.Org, id.VendorID, id.MustChangePw, id.IsToken, name, id.SuggestChangePw)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	out["dual_libs"] = dualLibs
 	writeJSON(w, 200, out)
 }
 
