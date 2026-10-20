@@ -88,12 +88,17 @@ func (s *Server) getCase(w http.ResponseWriter, r *http.Request) {
 func (s *Server) caseConfirm(role string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := auth.FromContext(r.Context())
-		if role == "dev" && !id.CanConfirmAsDev() {
-			writeErr(w, 403, "需要开发角色")
+		ok, err := s.roleGate(r.Context(), r, id, skCase, role)
+		if err != nil {
+			writeErr(w, 500, err.Error())
 			return
 		}
-		if role == "test" && !id.CanConfirmAsTest() {
-			writeErr(w, 403, "需要测试角色")
+		if !ok {
+			if role == "dev" {
+				writeErr(w, 403, "需要开发角色")
+			} else {
+				writeErr(w, 403, "需要测试角色")
+			}
 			return
 		}
 		if !s.libWriteGate(w, r, skCase) {
@@ -117,7 +122,7 @@ func (s *Server) caseConfirm(role string) http.HandlerFunc {
 			writeErr(w, 400, "请求体格式错误")
 			return
 		}
-		ok, err := s.st.CaseConfirm(r.Context(), r.PathValue("type"), r.PathValue("id"), role, in.Result, in.Note, in.Ptype, in.Severity, in.RootCause, in.RefLinks,
+		ok, err = s.st.CaseConfirm(r.Context(), r.PathValue("type"), r.PathValue("id"), role, in.Result, in.Note, in.Ptype, in.Severity, in.RootCause, in.RefLinks,
 			in.PtypeAnalysis, in.ImpactAnalysis, in.PriorityAnalysis, in.FixPlan, in.ConfirmType, id.Username)
 		if err != nil {
 			writeErr(w, 400, err.Error())
@@ -157,7 +162,13 @@ func (s *Server) caseToIssue(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	fid, err := s.st.CaseToIssue(r.Context(), r.PathValue("type"), r.PathValue("id"), in, id.CanConfirmAsDev(), id.Username)
+	// 双责任人豁免：命中时 verdict 与 dev_* 字段按开发口径生效
+	canDev, err := s.roleGate(r.Context(), r, id, skCase, "dev")
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	fid, err := s.st.CaseToIssue(r.Context(), r.PathValue("type"), r.PathValue("id"), in, canDev, id.Username)
 	if err == sql.ErrNoRows {
 		writeErr(w, 404, "用例不存在")
 		return

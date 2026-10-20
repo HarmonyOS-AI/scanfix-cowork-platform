@@ -46,6 +46,7 @@ type CaseIssueLink struct {
 type Case struct {
 	ID                string `json:"id"`
 	BatchID           string `json:"batch_id"`
+	LibraryID         string `json:"library_id"` // 归属库（行级双责任人豁免用，查询期联批次带出）
 	CaseKey           string `json:"case_key"`
 	Title             string `json:"title"`
 	FindingKey        string `json:"finding_key"` // demo 生成时直关联的 Finding key
@@ -88,7 +89,8 @@ const caseCols = `t.id,t.batch_id,t.case_key,COALESCE(t.title,''),COALESCE(t.raw
 	COALESCE(t.test_result,'待测试'),COALESCE(t.test_note,''),COALESCE(t.test_by,''),COALESCE(t.test_at,0),
 	COALESCE(t.dev_ptype,''),COALESCE(t.dev_severity,''),COALESCE(t.dev_root_cause,''),COALESCE(t.dev_ref_links,''),
 	COALESCE(t.dev_ptype_analysis,''),COALESCE(t.dev_impact_analysis,''),COALESCE(t.dev_priority_analysis,''),COALESCE(t.dev_fix_plan,''),
-	COALESCE(t.dev_confirm_type,'')`
+	COALESCE(t.dev_confirm_type,''),
+	(SELECT b.library_id FROM scan_batches b WHERE b.id=t.batch_id)`
 
 // caseQuery 按类型拼查询：基础列 + 9 个类型特定槽位（demo: compile/hap/finding_key/finding_id；
 // blackbox: module_code/module_name/level/steps/expected/compile；graybox: class_code）。
@@ -136,7 +138,7 @@ func (s *Store) queryCases(ctx context.Context, typ, cond string, includeDeleted
 			&c.TestResult, &c.TestNote, &c.TestBy, &c.TestAt,
 			&c.DevPtype, &c.DevSeverity, &c.DevRootCause, &c.DevRefLinks,
 			&c.DevPtypeAnalysis, &c.DevImpactAnalysis, &c.DevPriorityAnalysis, &c.DevFixPlan,
-			&c.DevConfirmType,
+			&c.DevConfirmType, &c.LibraryID,
 			&s1, &s2, &s3, &s4, &s5, &s6, &s7, &s8, &s9, &c.DeletedAt); err != nil {
 			return nil, err
 		}

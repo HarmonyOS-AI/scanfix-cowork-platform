@@ -160,6 +160,14 @@ audit_log.library_id（写时反规范化，二期按库过滤审计用；平台
 - 申请流：限流/唯一冲突/跨供应商审批隔离/驳回原因展示
 - 白名单：已分配库上供应商人员的 commit/PR 正常收、非名册人员不收
 
+## 14. 库级双责任人角色豁免（2026-10-20）
+
+- **规则**：某个库的 `dev_owner` 与 `test_owner` 相同（非空、trim 后相等）且等于当前用户的 **username 或姓名**（姓名取最近一条已通过账号申请的 `account_requests.name`，即 `UserDisplayName` 口径）时，该用户**对这个库**同时拥有开发+测试两个角色的确认/写权限（角色门双开）。
+- **仅角色门双开**：库门（`CanWriteLibrary`/libWriteGate 供应商隔离）、可见集过滤、writable 下发全部不变；viewer 命中仍被库门拒（viewer 不可写）。admin 全能、vendor_admin 本就双列——行为不变。供应商 dev/test 也可命中（本方库内）。
+- **生效面**：只对该库生效，其他库角色判定不变。匹配是逐请求实时判定（改 owner 即生效/失效），无缓存。
+- **实现**：`policy.go` 的 `dualOwnerGrant`（读 `libraries.dev_owner/test_owner`）+ `roleGate`/`effCanConfirm`（先短路原角色门，不命中再回落豁免，豁免之外行为逐字不变）；`auth.Identity` 加 `Name` 字段随会话回查填充。角色门调用点集中在 handlers/cases/round/testsuite/fixgroup/pr 六组 handler；`alias_handlers`（账户映射，阵营级配置无库上下文）与 `attachment_handlers`（两角色任一即过）不适用。
+- **前端**：`/api/auth/me` 下发 `dual_libs`（命中豁免的库 id 集，`store.DualOwnerLibraryIDs`），行级判断用 `canDevRow(libID)/canTestRow(libID)`（= 全局角色门 ∪ dual_libs 命中）；全局配置入口（问题类型「+」、平台配置页、录入 PR 按钮）仍用全局 `canDev()/canTest()`。配套把 Finding/Case/测试集用例行补发 `library_id`（顺带修复问题总表「归属方」列渲染空白）。
+
 ---
 
 ## 评审修正说明（2026-09-29 对抗评审后）

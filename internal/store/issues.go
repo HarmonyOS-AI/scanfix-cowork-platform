@@ -318,7 +318,7 @@ type TimelineEvent struct {
 func (s *Store) GetIssue(ctx context.Context, id string) (*IssueDetail, error) {
 	var d IssueDetail
 	err := s.DB.QueryRowContext(ctx, `
-		SELECT f.id,f.batch_id,f.finding_key,f.title,COALESCE(f.problem_type,''),COALESCE(f.checklist_category,''),
+		SELECT f.id,f.batch_id,b.library_id,f.finding_key,f.title,COALESCE(f.problem_type,''),COALESCE(f.checklist_category,''),
 		       COALESCE(f.file,''),COALESCE(f.line,0),COALESCE(f.symbol,''),
 		       COALESCE(f.dev_verdict,'待确认'),COALESCE(f.dev_problem_type,''),COALESCE(f.dev_severity,''),
 		       COALESCE(f.dev_note,''),COALESCE(f.dev_confirmed_by,''),COALESCE(f.dev_confirmed_at,0),
@@ -332,7 +332,7 @@ func (s *Store) GetIssue(ctx context.Context, id string) (*IssueDetail, error) {
 		JOIN scan_batches b ON b.id=f.batch_id
 		JOIN libraries l ON l.id=b.library_id
 		WHERE f.id=? AND f.deleted_at IS NULL`, id).
-		Scan(&d.ID, &d.BatchID, &d.FindingKey, &d.Title, &d.ProblemType, &d.ChecklistCategory,
+		Scan(&d.ID, &d.BatchID, &d.Finding.LibraryID, &d.FindingKey, &d.Title, &d.ProblemType, &d.ChecklistCategory,
 			&d.File, &d.Line, &d.Symbol,
 			&d.DevVerdict, &d.DevProblemType, &d.DevSeverity, &d.DevNote, &d.DevConfirmedBy, &d.DevConfirmedAt,
 			&d.TestVerdict, &d.TestNote, &d.TestConfirmedBy, &d.TestConfirmedAt,
@@ -739,7 +739,7 @@ func (s *Store) ListAllFindings(ctx context.Context, f FindingFilter) (*PagedFin
 		out := []Finding{}
 		for rows.Next() {
 			var f2 Finding
-			if err := rows.Scan(&f2.ID, &f2.BatchID, &f2.FindingKey, &f2.Title, &f2.ProblemType, &f2.ChecklistCategory,
+			if err := rows.Scan(&f2.ID, &f2.BatchID, &f2.LibraryID, &f2.FindingKey, &f2.Title, &f2.ProblemType, &f2.ChecklistCategory,
 				&f2.File, &f2.Line, &f2.Symbol, &f2.Description,
 				&f2.NeedsReview,
 				&f2.DevVerdict, &f2.DevProblemType, &f2.DevSeverity, &f2.DevNote, &f2.DevConfirmedBy, &f2.DevConfirmedAt,
@@ -773,7 +773,7 @@ func (s *Store) ListAllFindings(ctx context.Context, f FindingFilter) (*PagedFin
 		}
 		return nil
 	}
-	selectCols := `SELECT f.id,f.batch_id,f.finding_key,f.title,COALESCE(f.problem_type,''),COALESCE(f.checklist_category,''),
+	selectCols := `SELECT f.id,f.batch_id,b.library_id,f.finding_key,f.title,COALESCE(f.problem_type,''),COALESCE(f.checklist_category,''),
 	       COALESCE(f.file,''),COALESCE(f.line,0),COALESCE(f.symbol,''),COALESCE(f.description,''),
 	       COALESCE(f.needs_review,0),
 	       COALESCE(f.dev_verdict,'待确认'),COALESCE(f.dev_problem_type,''),COALESCE(f.dev_severity,''),

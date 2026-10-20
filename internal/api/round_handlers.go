@@ -5,12 +5,42 @@
 package api
 
 import (
+	"bytes"
 	"database/sql"
+	"encoding/json"
+	"io"
 	"net/http"
 
 	"scanfix/internal/auth"
 	"scanfix/internal/store"
 )
+
+// roundRoleGrant 轮次角色门 + 库级双责任人豁免：先短路原角色门，
+// 不命中时按轮次 id → 挂载对象 → 归属库解析后判豁免（与 roundIDGate 同一条解析链）。
+// 轮次不存在返回 (false, nil)（走原 403，不泄露存在性判定差异）。
+func (s *Server) roundRoleGrant(r *http.Request, id *auth.Identity, roundID, role string) (bool, error) {
+	switch role {
+	case "dev":
+		if id.CanConfirmAsDev() {
+			return true, nil
+		}
+	case "test":
+		if id.CanConfirmAsTest() {
+			return true, nil
+		}
+	default:
+		return false, nil
+	}
+	ownerType, ownerID, err := s.st.RoundOwnerRef(r.Context(), roundID)
+	if err != nil || ownerType == "" {
+		return false, err
+	}
+	libID, err := s.st.TargetLibraryID(r.Context(), ownerType, ownerID)
+	if err != nil {
+		return false, err
+	}
+	return s.dualOwnerGrant(r.Context(), id, libID)
+}
 
 // roundLibVisible 轮次挂载对象 → 归属库可见性/可写性判定。
 // writable=false 时只校验可见（读场景）；writable=true 还要求可写（写场景，403+authz_deny）。
@@ -69,8 +99,25 @@ func (s *Server) listRounds(w http.ResponseWriter, r *http.Request) {
 func (s *Server) createRound(w http.ResponseWriter, r *http.Request) {
 	id := auth.FromContext(r.Context())
 	if !id.CanConfirmAsDev() {
-		writeErr(w, 403, "需要开发角色")
-		return
+		// 双责任人豁免：挂载对象在 body 里，先读出回填再判定；不命中走原 403（行为逐字不变）
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		grant := false
+		var probe struct {
+			OwnerType string `json:"owner_type"`
+			OwnerID   string `json:"owner_id"`
+		}
+		if json.Unmarshal(body, &probe) == nil && store.RoundOwnerTypes[probe.OwnerType] && probe.OwnerID != "" {
+			if libID, err := s.st.TargetLibraryID(r.Context(), probe.OwnerType, probe.OwnerID); err == nil {
+				if g, err := s.dualOwnerGrant(r.Context(), id, libID); err == nil {
+					grant = g
+				}
+			}
+		}
+		if !grant {
+			writeErr(w, 403, "需要开发角色")
+			return
+		}
 	}
 	var in struct {
 		OwnerType string `json:"owner_type"`
@@ -115,8 +162,15 @@ func (s *Server) roundIDGate(w http.ResponseWriter, r *http.Request, roundID str
 func (s *Server) updateRound(w http.ResponseWriter, r *http.Request) {
 	id := auth.FromContext(r.Context())
 	if !id.CanConfirmAsDev() {
-		writeErr(w, 403, "需要开发角色")
-		return
+		grant, err := s.roundRoleGrant(r, id, r.PathValue("id"), "dev")
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		if !grant {
+			writeErr(w, 403, "需要开发角色")
+			return
+		}
 	}
 	rid := r.PathValue("id")
 	if !s.roundIDGate(w, r, rid) {
@@ -142,8 +196,15 @@ func (s *Server) updateRound(w http.ResponseWriter, r *http.Request) {
 func (s *Server) deleteRound(w http.ResponseWriter, r *http.Request) {
 	id := auth.FromContext(r.Context())
 	if !id.CanConfirmAsDev() {
-		writeErr(w, 403, "需要开发角色")
-		return
+		grant, err := s.roundRoleGrant(r, id, r.PathValue("id"), "dev")
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		if !grant {
+			writeErr(w, 403, "需要开发角色")
+			return
+		}
 	}
 	rid := r.PathValue("id")
 	if !s.roundIDGate(w, r, rid) {
@@ -164,8 +225,15 @@ func (s *Server) deleteRound(w http.ResponseWriter, r *http.Request) {
 func (s *Server) reviewRound(w http.ResponseWriter, r *http.Request) {
 	id := auth.FromContext(r.Context())
 	if !id.CanConfirmAsTest() {
-		writeErr(w, 403, "需要测试角色")
-		return
+		grant, err := s.roundRoleGrant(r, id, r.PathValue("id"), "test")
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		if !grant {
+			writeErr(w, 403, "需要测试角色")
+			return
+		}
 	}
 	rid := r.PathValue("id")
 	if !s.roundIDGate(w, r, rid) {

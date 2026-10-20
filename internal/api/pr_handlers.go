@@ -2,7 +2,11 @@
 package api
 
 import (
+	"bytes"
+	"encoding/json"
+	"io"
 	"net/http"
+	"strings"
 
 	"scanfix/internal/auth"
 	"scanfix/internal/store"
@@ -31,8 +35,22 @@ func (s *Server) listPRs(w http.ResponseWriter, r *http.Request) {
 func (s *Server) createPR(w http.ResponseWriter, r *http.Request) {
 	id := auth.FromContext(r.Context())
 	if !id.CanConfirmAsDev() {
-		writeErr(w, 403, "需要开发角色")
-		return
+		// 双责任人豁免：目标库在 body.library_id，先读出回填再判定；不命中走原 403（行为逐字不变）
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		grant := false
+		var probe struct {
+			LibraryID *string `json:"library_id"`
+		}
+		if json.Unmarshal(body, &probe) == nil && probe.LibraryID != nil {
+			if g, err := s.dualOwnerGrant(r.Context(), id, strings.TrimSpace(*probe.LibraryID)); err == nil {
+				grant = g
+			}
+		}
+		if !grant {
+			writeErr(w, 403, "需要开发角色")
+			return
+		}
 	}
 	var in store.PRInput
 	if err := decode(r, &in); err != nil {
@@ -78,8 +96,13 @@ func (s *Server) updatePR(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "请求体格式错误")
 		return
 	}
-	// 非开发角色只允许更新原库测试结果字段
-	if !id.CanConfirmAsDev() &&
+	// 非开发角色只允许更新原库测试结果字段（双责任人豁免按开发口径放开）
+	canDev, err := s.roleGate(r.Context(), r, id, skPR, "dev")
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if !canDev &&
 		(in.Status != nil || in.PRTitle != nil || in.TargetBranch != nil || in.FixGroupID != nil || in.PRURL != nil) {
 		writeErr(w, 403, "PR 状态更新需要开发角色（原库测试结果录入不限角色）")
 		return
@@ -100,7 +123,12 @@ func (s *Server) updatePR(w http.ResponseWriter, r *http.Request) {
 // deletePR DELETE /api/upstream-prs/{id}（dev/admin + G3 库写门；人工录入错误的 PR 删除）。
 func (s *Server) deletePR(w http.ResponseWriter, r *http.Request) {
 	id := auth.FromContext(r.Context())
-	if !id.CanConfirmAsDev() {
+	allow, err := s.roleGate(r.Context(), r, id, skPR, "dev")
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if !allow {
 		writeErr(w, 403, "需要开发角色")
 		return
 	}

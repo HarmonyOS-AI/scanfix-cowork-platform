@@ -402,7 +402,12 @@ func (s *Server) listFindings(w http.ResponseWriter, r *http.Request) {
 // devConfirm 开发确认（dev/admin 可写；G3 库写门：供应商仅本方库）。
 func (s *Server) devConfirm(w http.ResponseWriter, r *http.Request) {
 	id := auth.FromContext(r.Context())
-	if !id.CanConfirmAsDev() {
+	ok, err := s.roleGate(r.Context(), r, id, skFinding, "dev")
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if !ok {
 		writeErr(w, 403, "需要开发角色")
 		return
 	}
@@ -426,7 +431,7 @@ func (s *Server) devConfirm(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "请求体格式错误")
 		return
 	}
-	ok, err := s.st.DevConfirm(r.Context(), r.PathValue("id"), in.Verdict, in.ProblemType, in.Severity, in.Note, in.RootCause, in.RefLinks,
+	ok, err = s.st.DevConfirm(r.Context(), r.PathValue("id"), in.Verdict, in.ProblemType, in.Severity, in.Note, in.RootCause, in.RefLinks,
 		in.PtypeAnalysis, in.ImpactAnalysis, in.PriorityAnalysis, in.FixPlan, id.Username)
 	if err != nil {
 		writeErr(w, 400, err.Error())

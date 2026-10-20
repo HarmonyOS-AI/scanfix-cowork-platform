@@ -61,7 +61,12 @@ func (s *Server) getFixGroup(w http.ResponseWriter, r *http.Request) {
 // action=reopen 时为重开（完成→修复中）。
 func (s *Server) confirmFixGroup(w http.ResponseWriter, r *http.Request) {
 	id := auth.FromContext(r.Context())
-	if !id.CanConfirmAsDev() {
+	allow, err := s.roleGate(r.Context(), r, id, skGroup, "dev")
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if !allow {
 		writeErr(w, 403, "需要开发角色")
 		return
 	}
@@ -111,7 +116,12 @@ func (s *Server) confirmFixGroup(w http.ResponseWriter, r *http.Request) {
 // 多对象同库规则：commit 与目标组必须同库且都可写（store.MoveCommit 亦有同库校验兜底）。
 func (s *Server) moveCommit(w http.ResponseWriter, r *http.Request) {
 	id := auth.FromContext(r.Context())
-	if !id.CanConfirmAsDev() {
+	allow, err := s.roleGate(r.Context(), r, id, skGroup, "dev")
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if !allow {
 		writeErr(w, 403, "需要开发角色")
 		return
 	}
@@ -187,7 +197,12 @@ func (s *Server) linkCandidates(w http.ResponseWriter, r *http.Request) {
 // retryPrecheck POST /api/fix-groups/{id}/precheck（dev/admin + G3 库写门）：手动重试 AI 预审（绕过 debounce 立即执行）。
 func (s *Server) retryPrecheck(w http.ResponseWriter, r *http.Request) {
 	id := auth.FromContext(r.Context())
-	if !id.CanConfirmAsDev() {
+	allow, err := s.roleGate(r.Context(), r, id, skGroup, "dev")
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if !allow {
 		writeErr(w, 403, "需要开发角色")
 		return
 	}
@@ -228,7 +243,12 @@ func (s *Server) retryPrecheck(w http.ResponseWriter, r *http.Request) {
 // setCommitLinks PUT /api/fix-commits/{id}/links（dev/admin + G3 库写门）：单 commit 覆盖关联。
 func (s *Server) setCommitLinks(w http.ResponseWriter, r *http.Request) {
 	id := auth.FromContext(r.Context())
-	if !id.CanConfirmAsDev() {
+	allow, err := s.roleGate(r.Context(), r, id, skCommit, "dev")
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if !allow {
 		writeErr(w, 403, "需要开发角色")
 		return
 	}
@@ -253,7 +273,12 @@ func (s *Server) setCommitLinks(w http.ResponseWriter, r *http.Request) {
 // deleteFixGroup DELETE /api/fix-groups/{id}（dev/admin + G3 库写门；软删，噪音组/空组清理）。
 func (s *Server) deleteFixGroup(w http.ResponseWriter, r *http.Request) {
 	id := auth.FromContext(r.Context())
-	if !id.CanConfirmAsDev() {
+	allow, err := s.roleGate(r.Context(), r, id, skGroup, "dev")
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if !allow {
 		writeErr(w, 403, "需要开发角色")
 		return
 	}
@@ -277,7 +302,12 @@ func (s *Server) deleteFixGroup(w http.ResponseWriter, r *http.Request) {
 // 多对象同库规则：target 归属在 store.AddGroupLink 校验（非同库报错）。
 func (s *Server) addGroupLink(w http.ResponseWriter, r *http.Request) {
 	id := auth.FromContext(r.Context())
-	if !id.CanConfirmAsDev() {
+	allow, err := s.roleGate(r.Context(), r, id, skGroup, "dev")
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if !allow {
 		writeErr(w, 403, "需要开发角色")
 		return
 	}
@@ -305,7 +335,12 @@ func (s *Server) addGroupLink(w http.ResponseWriter, r *http.Request) {
 // 多对象同库规则：target 归属显式校验（与组同库才允许操作）。
 func (s *Server) removeGroupLink(w http.ResponseWriter, r *http.Request) {
 	id := auth.FromContext(r.Context())
-	if !id.CanConfirmAsDev() {
+	allow, err := s.roleGate(r.Context(), r, id, skGroup, "dev")
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if !allow {
 		writeErr(w, 403, "需要开发角色")
 		return
 	}

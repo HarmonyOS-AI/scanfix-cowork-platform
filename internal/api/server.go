@@ -352,7 +352,16 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 	id := auth.FromContext(r.Context())
-	writeJSON(w, 200, identityJSON(id.Username, id.Role, id.Org, id.VendorID, id.MustChangePw, id.IsToken, s.st.UserDisplayName(r.Context(), id.Username), id.SuggestChangePw))
+	name := s.st.UserDisplayName(r.Context(), id.Username)
+	out := identityJSON(id.Username, id.Role, id.Org, id.VendorID, id.MustChangePw, id.IsToken, name, id.SuggestChangePw)
+	// 库级双责任人豁免：该用户命中豁免的库 id 集（前端行级双列放开用）
+	dualLibs, err := s.st.DualOwnerLibraryIDs(r.Context(), id.Username, name)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	out["dual_libs"] = dualLibs
+	writeJSON(w, 200, out)
 }
 
 // ---------- 公共 helper ----------

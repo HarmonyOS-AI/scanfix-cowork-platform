@@ -15,13 +15,14 @@ func (s *Server) listTestSuites(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	// 同批次同库：解析一次归属算 writable（G4 行级下发）
+	// 同批次同库：解析一次归属算 writable（G4 行级下发）；library_id 随行下发（双责任人豁免行级判断用）
 	if libID, err := s.st.BatchLibraryID(r.Context(), r.PathValue("id")); err == nil && libID != "" {
 		if vendorID, _, err := s.st.LibraryVendorID(r.Context(), libID); err == nil {
 			wr := markWritable(id, vendorID)
 			for si := range out {
 				for ci := range out[si].Cases {
 					out[si].Cases[ci].Writable = wr
+					out[si].Cases[ci].LibraryID = libID
 				}
 			}
 		}
@@ -41,12 +42,17 @@ func (s *Server) devVerifySuiteCase(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) suiteCaseVerify(w http.ResponseWriter, r *http.Request, role string) {
 	id := auth.FromContext(r.Context())
-	if role == "test" && !id.CanConfirmAsTest() {
-		writeErr(w, 403, "需要测试角色")
+	ok, err := s.roleGate(r.Context(), r, id, skSuiteCase, role)
+	if err != nil {
+		writeErr(w, 500, err.Error())
 		return
 	}
-	if role == "dev" && !id.CanConfirmAsDev() {
-		writeErr(w, 403, "需要开发角色")
+	if !ok {
+		if role == "test" {
+			writeErr(w, 403, "需要测试角色")
+		} else {
+			writeErr(w, 403, "需要开发角色")
+		}
 		return
 	}
 	if !s.libWriteGate(w, r, skSuiteCase) {
@@ -60,7 +66,7 @@ func (s *Server) suiteCaseVerify(w http.ResponseWriter, r *http.Request, role st
 		writeErr(w, 400, "请求体格式错误")
 		return
 	}
-	ok, err := s.st.VerifySuiteCase(r.Context(), r.PathValue("id"), role, in.Result, in.Note, id.Username)
+	ok, err = s.st.VerifySuiteCase(r.Context(), r.PathValue("id"), role, in.Result, in.Note, id.Username)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return

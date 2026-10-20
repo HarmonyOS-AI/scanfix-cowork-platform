@@ -6,6 +6,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"strings"
 
 	"scanfix/internal/auth"
 	"scanfix/internal/store"
@@ -186,6 +187,65 @@ func scopeEntity(kind scopeKind) string {
 // 前端只读 row.writable && canDev()/canTest()，策略不落地两处）。
 func markWritable(id *auth.Identity, vendorID string) bool {
 	return id.CanWriteLibrary(vendorID)
+}
+
+// dualOwnerGrant 库级双责任人角色豁免（docs/permissions-design.md「库级双责任人角色豁免」节）：
+// 库的 dev_owner 与 test_owner 相同（非空、trim 后相等）且等于当前用户的 username 或姓名时，
+// 该用户对这个库同时拥有开发+测试两个角色的确认/写权限。仅角色门双开，库门（CanWriteLibrary）不变。
+// libID 为空（对象不存在）→ false；供应商用户也可命中（本方库内）。
+func (s *Server) dualOwnerGrant(ctx context.Context, id *auth.Identity, libID string) (bool, error) {
+	if libID == "" {
+		return false, nil
+	}
+	dev, test, err := s.st.LibraryOwners(ctx, libID)
+	if err != nil {
+		return false, err
+	}
+	dev, test = strings.TrimSpace(dev), strings.TrimSpace(test)
+	if dev == "" || dev != test {
+		return false, nil
+	}
+	return dev == id.Username || dev == id.Name, nil
+}
+
+// effCanConfirm 角色门有效判定：role="dev"/"test" 先走原角色门短路；不命中再回落双责任人豁免。
+// 豁免路径之外行为与原 CanConfirmAsDev/CanConfirmAsTest 逐字一致。
+func (s *Server) effCanConfirm(ctx context.Context, id *auth.Identity, role, libID string) (bool, error) {
+	switch role {
+	case "dev":
+		if id.CanConfirmAsDev() {
+			return true, nil
+		}
+	case "test":
+		if id.CanConfirmAsTest() {
+			return true, nil
+		}
+	default:
+		return false, nil
+	}
+	return s.dualOwnerGrant(ctx, id, libID)
+}
+
+// roleGate 角色门 + 库级双责任人豁免（路径对象型）：先短路原角色门；
+// 不命中时按 kind 解析路径对象归属库再判豁免。仅替代 handler 入口的角色门，不替代 libWriteGate。
+func (s *Server) roleGate(ctx context.Context, r *http.Request, id *auth.Identity, kind scopeKind, role string) (bool, error) {
+	switch role {
+	case "dev":
+		if id.CanConfirmAsDev() {
+			return true, nil
+		}
+	case "test":
+		if id.CanConfirmAsTest() {
+			return true, nil
+		}
+	default:
+		return false, nil
+	}
+	libID, _, err := s.resolveScopeLib(ctx, r, kind)
+	if err != nil {
+		return false, err
+	}
+	return s.dualOwnerGrant(ctx, id, libID)
 }
 
 // sameLibraryOrDeny 多对象同库规则（G3 §8）：路径中的主对象（pathKind）与第二对象

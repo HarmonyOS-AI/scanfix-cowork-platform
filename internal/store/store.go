@@ -500,6 +500,7 @@ func cascadeDeleteBatches(ctx context.Context, tx *sql.Tx, cond string, args ...
 type Finding struct {
 	ID                string `json:"id"`
 	BatchID           string `json:"batch_id"`
+	LibraryID         string `json:"library_id"` // 归属库（行级双责任人豁免/归属方渲染用）
 	FindingKey        string `json:"finding_key"`
 	Title             string `json:"title"`
 	ProblemType       string `json:"problem_type"`
@@ -532,13 +533,14 @@ type Finding struct {
 
 func (s *Store) ListFindings(ctx context.Context, batchID string) ([]Finding, error) {
 	rows, err := s.DB.QueryContext(ctx, `
-		SELECT f.id,f.batch_id,f.finding_key,f.title,COALESCE(f.problem_type,''),COALESCE(f.checklist_category,''),
+		SELECT f.id,f.batch_id,b.library_id,f.finding_key,f.title,COALESCE(f.problem_type,''),COALESCE(f.checklist_category,''),
 		       COALESCE(f.file,''),COALESCE(f.line,0),COALESCE(f.symbol,''),COALESCE(f.description,''),
 		       COALESCE(f.needs_review,0),
 		       COALESCE(f.dev_verdict,'待确认'),COALESCE(f.dev_problem_type,''),COALESCE(f.dev_severity,''),
 		       COALESCE(f.dev_note,''),COALESCE(f.dev_confirmed_by,''),COALESCE(f.dev_confirmed_at,0),
 		       COALESCE(f.test_verdict,'待确认'),COALESCE(f.test_note,''),COALESCE(f.test_confirmed_by,''),COALESCE(f.test_confirmed_at,0)
 		FROM whitebox_findings f
+		JOIN scan_batches b ON b.id=f.batch_id
 		WHERE f.batch_id=? AND f.deleted_at IS NULL ORDER BY f.finding_key`, batchID)
 	if err != nil {
 		return nil, err
@@ -547,7 +549,7 @@ func (s *Store) ListFindings(ctx context.Context, batchID string) ([]Finding, er
 	out := []Finding{}
 	for rows.Next() {
 		var f Finding
-		if err := rows.Scan(&f.ID, &f.BatchID, &f.FindingKey, &f.Title, &f.ProblemType, &f.ChecklistCategory,
+		if err := rows.Scan(&f.ID, &f.BatchID, &f.LibraryID, &f.FindingKey, &f.Title, &f.ProblemType, &f.ChecklistCategory,
 			&f.File, &f.Line, &f.Symbol, &f.Description,
 			&f.NeedsReview,
 			&f.DevVerdict, &f.DevProblemType, &f.DevSeverity, &f.DevNote, &f.DevConfirmedBy, &f.DevConfirmedAt,

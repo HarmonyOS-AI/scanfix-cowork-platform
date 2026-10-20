@@ -21,6 +21,7 @@ const CookieName = "sfx_session"
 // Identity 当前请求身份。
 type Identity struct {
 	Username        string
+	Name            string // 姓名（取最近一条已通过账号申请的 name；空=无姓名记录），库级双责任人豁免匹配用
 	Role            string // admin | viewer | dev | test | vendor_admin
 	Org             string // ours | vendor
 	VendorID        string // org=vendor 时的供应商公司 id
@@ -146,6 +147,7 @@ func (m *Manager) resolveSession(ctx context.Context, token string) (*Identity, 
 	}
 	return &Identity{
 		Username:        u.Username,
+		Name:            m.st.UserDisplayName(ctx, u.Username),
 		Role:            u.Role,
 		Org:             u.Org,
 		VendorID:        u.VendorID,

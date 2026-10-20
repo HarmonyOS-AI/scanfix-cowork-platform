@@ -38,6 +38,11 @@ function fmtTime(sec) {
 }
 const canDev = () => me && (me.role === 'admin' || me.role === 'dev' || me.role === 'vendor_admin');
 const canTest = () => me && (me.role === 'admin' || me.role === 'test' || me.role === 'vendor_admin');
+// 库级双责任人豁免（docs/permissions-design.md）：me.dual_libs 命中的库，当前用户双列角色门放开。
+// 行级判断一律用 canDevRow/canTestRow（带库上下文）；全局配置入口仍用 canDev()/canTest()。
+const dualLib = (libID) => !!libID && (me && me.dual_libs || []).includes(libID);
+const canDevRow = (libID) => canDev() || dualLib(libID);
+const canTestRow = (libID) => canTest() || dualLib(libID);
 const isAdmin = () => me && me.role === 'admin';
 const isViewer = () => me && me.role === 'viewer';
 const isVendorAdmin = () => me && me.role === 'vendor_admin';
@@ -1449,7 +1454,7 @@ function ledgerTabHTML() {
 function ccFindCell(x) {
   const val = x.dev_verdict;
   const pending = !val || val === '待确认';
-  if (!canDev() || x.writable === false) return pending ? tag('t-gray', '待确认') : verdictTag(val);
+  if (!canDevRow(x.library_id) || x.writable === false) return pending ? tag('t-gray', '待确认') : verdictTag(val);
   if (pending) return `<button class="cc-btn" title="进入详情页确认" onclick="go('#/issue/${x.id}')">待确认</button>`;
   return `<span class="cc-val" title="进入详情页确认" onclick="go('#/issue/${x.id}')">${verdictTag(val)}</span>`;
 }
@@ -1471,14 +1476,14 @@ function timeCell(at) {
 function ccCaseCell(c, typ) {
   const val = c.test_result;
   const pending = !val || val === '待测试';
-  if (!canTest() || c.writable === false) return pending ? tag('t-gray', '待测试') : resultTag(val);
+  if (!canTestRow(c.library_id) || c.writable === false) return pending ? tag('t-gray', '待测试') : resultTag(val);
   if (pending) return `<button class="cc-btn" title="进入详情页确认" onclick="go('#/case/${typ}/${c.id}')">待测试</button>`;
   return `<span class="cc-val" title="进入详情页确认" onclick="go('#/case/${typ}/${c.id}')">${resultTag(val)}</span>`;
 }
 // 开发确认列单元格（M11）：默认文案「待确认」（区别于测试执行「待测试」），第二行显示确认类型
 function ccDevCaseCell(c, typ) {
   const pending = !c.dev_result || c.dev_result === '待测试';
-  if (!canDev() || c.writable === false) return pending ? tag('t-gray', '待确认') : resultTag(c.dev_result);
+  if (!canDevRow(c.library_id) || c.writable === false) return pending ? tag('t-gray', '待确认') : resultTag(c.dev_result);
   if (pending) return `<button class="cc-btn" title="进入详情页确认" onclick="go('#/case/${typ}/${c.id}')">待确认</button>`;
   return `<span class="cc-val" title="进入详情页确认" onclick="go('#/case/${typ}/${c.id}')">${resultTag(c.dev_result)}</span>`;
 }
@@ -1488,7 +1493,7 @@ function ccConfirmTypeCell(c) {
 }
 function ccSuiteCell(c, role) {
   const val = role === 'dev' ? c.dev_result : c.test_result;
-  const can = (role === 'dev' ? canDev() : canTest()) && c.writable !== false;
+  const can = (role === 'dev' ? canDevRow(c.library_id) : canTestRow(c.library_id)) && c.writable !== false;
   const pending = !val || val === '待测试';
   if (!can) return pending ? tag('t-gray', '待测试') : resultTag(val);
   // 行内展开编辑器（页面内联，与详情页吸顶面板同字段）
@@ -2136,7 +2141,7 @@ const PH = {
 
 // 右侧吸顶确认面板：白盒问题仅开发单侧确认（终版单一口径 dev_verdict），内联编辑（不用弹窗，方便对照左侧内容）
 function issueConfirmPanel(x) {
-  const can = canDev() && x.writable !== false; // G4：writable=false（别家库/只读视角）出只读视图
+  const can = canDevRow(x.library_id) && x.writable !== false; // G4：writable=false（别家库/只读视角）出只读视图
   const verdict = x.dev_verdict;
   const done = verdict && verdict !== '待确认';
   const by = x.dev_confirmed_by;
@@ -2206,7 +2211,7 @@ function issueFixHTML(x) {
     <div class="card"><div class="card-h"><b>关联修复组</b><span class="link" onclick="go('#/fixgroup/${g.id}')">${esc(g.title)}</span>
       ${statusTag(g.status)}
       <div class="spacer"></div>
-      ${canDev() && x.writable !== false ? `<button class="btn btn-sm" onclick="unlinkIssueGroup('${g.id}','${x.id}')">解除关联</button>` : ''}</div><div class="card-b">
+      ${canDevRow(x.library_id) && x.writable !== false ? `<button class="btn btn-sm" onclick="unlinkIssueGroup('${g.id}','${x.id}')">解除关联</button>` : ''}</div><div class="card-b">
       ${(g.commits || []).map((c) => `
         <div class="commit">
           <div class="msg">${esc(c.message)}</div>
@@ -2234,9 +2239,9 @@ function issueFixHTML(x) {
       <td colspan="2">${prStatusTag(p.status)} · 原库测试 ${upstreamResultTag(p.upstream_test_result)}</td></tr>`),
   ].join('');
   return `
-    ${roundsCardHTML('whitebox_finding', x.id, x.batch_id, x.writable)}
+    ${roundsCardHTML('whitebox_finding', x.id, x.batch_id, x.writable, x.library_id)}
     ${groups || '<div class="card"><div class="empty">尚未关联修复组</div></div>'}
-    ${canDev() && x.writable !== false ? `<div style="margin-bottom:16px"><button class="btn btn-sm btn-pri" onclick="openLinkGroup('${x.id}','${jsStr(x.finding_key)}')">+ 关联修复组</button></div>` : ''}
+    ${canDevRow(x.library_id) && x.writable !== false ? `<div style="margin-bottom:16px"><button class="btn btn-sm btn-pri" onclick="openLinkGroup('${x.id}','${jsStr(x.finding_key)}')">+ 关联修复组</button></div>` : ''}
     <div class="card"><div class="card-h"><b>验证链</b></div><div class="card-b" style="padding:0">
     <table><tr><th>环节</th><th>条目</th><th>开发结果</th><th>测试结果</th></tr>${chain || emptyRow(4)}</table>
     </div></div>`;
@@ -2251,12 +2256,12 @@ function issueTimelineHTML(x) {
 // ---------- 修复轮次（4+1 详情页共用组件；模仿姊妹工程 fix_rounds） ----------
 // ownerType: whitebox_finding/whitebox_demo/blackbox_case/graybox_case；卡片骨架先行，数据异步填 #roundsBody。
 // 权限：开发新增/编辑/删除（行级 writable 门禁），测试复核最新一轮（失败必填意见）。
-function roundsCardHTML(ownerType, ownerId, batchID, writable) {
-  PG.roundCtx = { ownerType, ownerId, batchID, writable };
+function roundsCardHTML(ownerType, ownerId, batchID, writable, libID) {
+  PG.roundCtx = { ownerType, ownerId, batchID, writable, libID };
   return `<div class="card"><div class="card-h"><b>修复轮次</b>
     <span class="mono" style="font-size:12px;color:var(--sub)">每轮 = 一次修复尝试；问题侧最新一轮「修复成功」计入修复状态</span>
     <div class="spacer"></div>
-    ${canDev() && writable !== false ? `<button class="btn btn-sm btn-pri" onclick="openRoundForm('')">+ 新增一轮</button>` : ''}
+    ${canDevRow(libID) && writable !== false ? `<button class="btn btn-sm btn-pri" onclick="openRoundForm('')">+ 新增一轮</button>` : ''}
     </div><div class="card-b" id="roundsBody"><div class="empty" style="padding:8px 0">加载中…</div></div></div>`;
 }
 const roundStatusTag = (s) => tag({ '待测试复核': 't-warn', '修复成功': 't-ok', '修复失败': 't-bad' }[s] || 't-gray', s || '—');
@@ -2280,10 +2285,10 @@ async function loadRounds() {
         <b>第 ${r.round_no} 轮</b>${roundStatusTag(r.status)}${r.fix_type ? tag('t-gray', r.fix_type) : ''}
         <span class="mono" style="font-size:12px;color:var(--sub)">${esc(r.created_by || '')} · ${fmtTime(r.updated_at)}</span>
         <div class="spacer"></div>
-        ${r.id === lastId && canTest() && ctx.writable !== false && r.status === '待测试复核'
+        ${r.id === lastId && canTestRow(ctx.libID) && ctx.writable !== false && r.status === '待测试复核'
           ? `<button class="btn btn-sm btn-pri" onclick="openRoundReview('${r.id}','修复成功')">✓ 修复成功</button>
              <button class="btn btn-sm" style="color:var(--bad)" onclick="openRoundReview('${r.id}','修复失败')">✗ 修复失败</button>` : ''}
-        ${canDev() && ctx.writable !== false
+        ${canDevRow(ctx.libID) && ctx.writable !== false
           ? `<button class="btn btn-sm" onclick="openRoundForm('${r.id}')">编辑</button>
              <button class="btn btn-sm" style="color:var(--bad)" onclick="delRound('${r.id}',${r.round_no})">删除</button>` : ''}
       </div>
@@ -2557,7 +2562,7 @@ function switchCaseTab(tab) {
   const c = PG.caseDetail, typ = PG.caseType;
   if (tab === 'content') {
     body.innerHTML = caseContentHTML(c, typ);
-    reloadGallery('caseTestAtts', { demo: 'whitebox_demo', blackbox: 'blackbox_case', graybox: 'graybox_case' }[typ], c.id, canTest() && c.writable !== false);
+    reloadGallery('caseTestAtts', { demo: 'whitebox_demo', blackbox: 'blackbox_case', graybox: 'graybox_case' }[typ], c.id, canTestRow(c.library_id) && c.writable !== false);
   } else if (tab === 'fix') {
     body.innerHTML = caseFixHTML(c, typ);
     loadRounds();
@@ -2636,7 +2641,7 @@ function caseContentHTML(c, typ) {
 // caseFixHTML：tab2 修复与验证（修复轮次；位置与白盒问题详情对齐）
 function caseFixHTML(c, typ) {
   return `<div class="hint blue">每轮修复登记「方案/结果/关联 issue、PR 链接」；测试复核最新一轮，失败必填意见，结果反哺综合状态。</div>
-    ${roundsCardHTML({ demo: 'whitebox_demo', blackbox: 'blackbox_case', graybox: 'graybox_case' }[typ], c.id, c.batch_id, c.writable)}`;
+    ${roundsCardHTML({ demo: 'whitebox_demo', blackbox: 'blackbox_case', graybox: 'graybox_case' }[typ], c.id, c.batch_id, c.writable, c.library_id)}`;
 }
 // caseTimelineHTML：tab3 时间线（执行/转出关联/轮次复核事件，客户端按时间倒序合成）
 function caseTimelineHTML(c, typ) {
@@ -2657,7 +2662,7 @@ function caseTimelineHTML(c, typ) {
 function caseConfirmPanel(c, typ) {
   const sec = (role, title) => {
     const isDev = role === 'dev';
-    const can = (isDev ? canDev() : canTest()) && c.writable !== false; // G4 行级可写
+    const can = (isDev ? canDevRow(c.library_id) : canTestRow(c.library_id)) && c.writable !== false; // G4 行级可写
     const result = isDev ? c.dev_result : c.test_result;
     const done = result && result !== '待测试';
     const by = isDev ? c.dev_by : c.test_by;
@@ -2671,7 +2676,7 @@ function caseConfirmPanel(c, typ) {
     let body = '';
     // 测试图片附件的 owner_type（三类用例表名映射）
     const ot = { demo: 'whitebox_demo', blackbox: 'blackbox_case', graybox: 'graybox_case' }[typ];
-    const canTestW = canTest() && c.writable !== false;
+    const canTestW = canTestRow(c.library_id) && c.writable !== false;
     if (!can) {
       const kvRow = (k, v) => `<div class="k">${k}</div><div>${v || '<span class="mono">—</span>'}</div>`;
       body = `<div class="kv" style="margin-top:8px">
@@ -2751,7 +2756,7 @@ async function openToIssue() {
   const curType = tmap[c.dev_ptype] || c.dev_ptype || '';
   const sevOpts = ['', 'L0', 'L1', 'L2']
     .map((o) => `<option value="${o}" ${o === (c.dev_severity || '') ? 'selected' : ''}>${o || '不指定'}</option>`).join('');
-  const defVerdict = canDev() ? '是问题' : '待确认';
+  const defVerdict = canDevRow(c.library_id) ? '是问题' : '待确认';
   // M11 联动提示：开发已判「库问题」且存在不通过时，转出/关联是强信号
   const hint = (c.dev_confirm_type === '库问题' && (c.dev_result === '不通过' || c.test_result === '不通过'))
     ? `<div class="hint blue">开发已确认该用例为「库问题」且执行不通过，建议转出或关联问题。</div>` : '';
@@ -2776,8 +2781,8 @@ async function openToIssue() {
         <div class="f-row"><label><b>*</b> 标题</label><input type="text" id="ti_title" value="${esc(c.title || c.case_key)}"></div>
         <div class="f-row"><label>描述</label><textarea id="ti_desc" rows="2">${esc(`用例 ${c.case_key} 测试不通过转出的问题。`)}</textarea></div>
         <div class="f-row"><label>判定</label>
-          <select id="ti_verdict" ${canDev() ? '' : 'disabled'}>${['是问题', '非问题', '待确认'].map((o) => `<option ${o === defVerdict ? 'selected' : ''}>${o}</option>`).join('')}</select>
-          ${canDev() ? '' : '<div class="mono" style="font-size:12px;color:var(--sub)">测试角色转出默认「待确认」，流入候选等开发确认</div>'}</div>
+          <select id="ti_verdict" ${canDevRow(c.library_id) ? '' : 'disabled'}>${['是问题', '非问题', '待确认'].map((o) => `<option ${o === defVerdict ? 'selected' : ''}>${o}</option>`).join('')}</select>
+          ${canDevRow(c.library_id) ? '' : '<div class="mono" style="font-size:12px;color:var(--sub)">测试角色转出默认「待确认」，流入候选等开发确认</div>'}</div>
         <div class="f-row"><label>问题类型</label>${ptypeSelectHTML('ti_ptype', curType)}</div>
         <div class="f-row"><label>问题等级</label><select id="ti_sev">${sevOpts}</select></div>
         <div class="f-row"><label>根因分析</label><textarea id="ti_cause" rows="5" placeholder="${PH.cause}">${esc(c.dev_root_cause || '')}</textarea></div>
@@ -2787,7 +2792,7 @@ async function openToIssue() {
         <div class="f-row"><label>优先级分析</label><textarea id="ti_priority_analysis" rows="3" placeholder="${PH.priority}">${esc(c.dev_priority_analysis || '')}</textarea></div>
         <div class="f-row"><label>修复方案</label><textarea id="ti_fix_plan" rows="3" placeholder="${PH.fixplan}">${esc(c.dev_fix_plan || '')}</textarea></div>
         <div class="f-row"><label>确认类型</label>
-          <select id="ti_confirm_type" ${canDev() ? '' : 'disabled'}>${['库问题', '用例问题', '非问题'].map((o) => `<option ${o === (c.dev_confirm_type || '库问题') ? 'selected' : ''}>${o}</option>`).join('')}</select>
+          <select id="ti_confirm_type" ${canDevRow(c.library_id) ? '' : 'disabled'}>${['库问题', '用例问题', '非问题'].map((o) => `<option ${o === (c.dev_confirm_type || '库问题') ? 'selected' : ''}>${o}</option>`).join('')}</select>
           <div class="mono" style="font-size:12px;color:var(--sub)">写回用例的开发确认类型（默认「库问题」）</div></div>
       </div>
     </div>
@@ -3055,7 +3060,7 @@ async function pageFixGroup(id) {
     } catch { PG.fgAiUnmatched = []; }
     setCrumb(`修复组 · ${esc(g.title)}`);
     const isPRGroup = g.source === 'pr';
-    const editable = canDev() && g.writable !== false && ((g.commits || []).length > 0 || isPRGroup); // G4 行级可写
+    const editable = canDevRow(g.library_id) && g.writable !== false && ((g.commits || []).length > 0 || isPRGroup); // G4 行级可写
     const commitCards = (g.commits || []).map((c) => {
       const ov = PG.fgOverrides[c.id] || [];
       return `
@@ -3076,8 +3081,8 @@ async function pageFixGroup(id) {
         ${isPRGroup ? tag('t-purple', 'PR 驱动') : tag('t-gray', '扫描聚合')}${statusTag(g.status)}${aiPrecheckTag(g.ai_precheck_status)}
         ${isPRGroup && safeUrl(g.pr_url) ? `<a class="btn btn-sm" href="${esc(g.pr_url)}" target="_blank" rel="noopener noreferrer">PR #${g.pr_number} ↗</a>` : ''}
         <div class="spacer"></div>
-        ${g.status === '修复完成' && canDev() && g.writable !== false ? `<button class="btn btn-sm" onclick="reopenGroup('${g.id}')">重开</button>` : ''}
-        ${canDev() && g.writable !== false ? `<button class="btn btn-sm" onclick="delFixGroup('${g.id}')">删组</button>` : ''}
+        ${g.status === '修复完成' && canDevRow(g.library_id) && g.writable !== false ? `<button class="btn btn-sm" onclick="reopenGroup('${g.id}')">重开</button>` : ''}
+        ${canDevRow(g.library_id) && g.writable !== false ? `<button class="btn btn-sm" onclick="delFixGroup('${g.id}')">删组</button>` : ''}
       </div>
       ${g.ai_precheck_status === 'failed' ? `<div class="hint" style="display:flex;align-items:center">⚠ AI 预审失败：后端登录态可能过期，已降级为手动全选确认。
         <div class="spacer"></div>${editable ? `<button class="btn btn-sm" onclick="retryPrecheck('${g.id}')">重试预审</button>` : ''}</div>` : ''}
@@ -3563,7 +3568,7 @@ const PR_COLUMNS = [
   { key: 'upstream', label: '原库测试', render: (p) => upstreamResultTag(p.upstream_test_result) + (p.upstream_test_note ? `<div style="font-size:12px;color:var(--sub)" title="${esc(p.upstream_test_note)}">${esc(p.upstream_test_note.slice(0, 30))}</div>` : '') + confirmSub(p.updated_by, p.upstream_test_at) },
   { key: 'submitted_at', label: '录入', sortable: true, sortVal: (p) => p.submitted_at, cls: 'mono muted', render: (p) => fmtTime(p.submitted_at) + (p.submitted_by ? `<div style="font-size:11px">${esc(p.submitted_by)}</div>` : '') },
   { key: '_act', label: '', always: true, render: (p) => `${p.writable !== false ? `<button class="btn btn-sm" onclick="event.stopPropagation();openPRUpdate('${p.id}')">更新</button>` : ''}
-    ${canDev() && p.writable !== false ? `<button class="btn btn-sm" onclick="event.stopPropagation();delPR('${p.id}')">删</button>` : ''}` },
+    ${canDevRow(p.library_id) && p.writable !== false ? `<button class="btn btn-sm" onclick="event.stopPropagation();delPR('${p.id}')">删</button>` : ''}` },
 ];
 LISTCOLS.prs = { label: '目标库 PR', columns: PR_COLUMNS.filter((c) => c.key !== '_act') };
 async function pagePRs() {
@@ -3677,7 +3682,7 @@ async function submitAddPR() {
 async function openPRUpdate(id) {
   const p = PG.prs.find((x) => x.id === id);
   if (!p || p.writable === false) return;
-  const canDevFields = canDev() && p.writable !== false;
+  const canDevFields = canDevRow(p.library_id) && p.writable !== false;
   let groupItems = null;
   if (canDevFields) {
     try {
@@ -3712,7 +3717,8 @@ async function submitPRUpdate(id) {
     upstream_test_result: document.getElementById('pu_result').value,
     upstream_test_note: document.getElementById('pu_note').value,
   };
-  if (canDev() && document.getElementById('pu_status')) {
+  // pu_status 仅 canDevFields（含双责任人豁免）时渲染，元素存在即按开发口径提交
+  if (document.getElementById('pu_status')) {
     body.status = document.getElementById('pu_status').value;
     body.fix_group_id = document.getElementById('pu_group').value;
   }

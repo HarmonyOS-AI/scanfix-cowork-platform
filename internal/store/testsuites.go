@@ -10,6 +10,7 @@ import (
 type TestSuiteCase struct {
 	ID         string `json:"id"`
 	SuiteID    string `json:"suite_id"`
+	LibraryID  string `json:"library_id"` // 归属库（行级双责任人豁免用；api 层随行下发，不落库）
 	CaseKey    string `json:"case_key"`
 	Title      string `json:"title"`
 	Related    string `json:"related"` // JSON 数组：开发声明的关联 key

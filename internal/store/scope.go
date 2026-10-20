@@ -153,6 +153,44 @@ func (s *Store) LibraryVendorID(ctx context.Context, libraryID string) (vendorID
 	return v.String, true, nil
 }
 
+// LibraryOwners 读库的 dev_owner/test_owner（库级双责任人豁免用；库不存在返回空串,nil）。
+func (s *Store) LibraryOwners(ctx context.Context, libraryID string) (devOwner, testOwner string, err error) {
+	var dev, test sql.NullString
+	err = s.DB.QueryRowContext(ctx,
+		`SELECT dev_owner,test_owner FROM libraries WHERE id=? AND deleted_at IS NULL`, libraryID).Scan(&dev, &test)
+	if err == sql.ErrNoRows {
+		return "", "", nil
+	}
+	if err != nil {
+		return "", "", err
+	}
+	return dev.String, test.String, nil
+}
+
+// DualOwnerLibraryIDs 该用户命中「库级双责任人豁免」的库 id 集（/api/auth/me 下发 dual_libs 用）：
+// dev_owner 与 test_owner 相同（非空、trim 后相等）且等于 username 或姓名 name。
+func (s *Store) DualOwnerLibraryIDs(ctx context.Context, username, name string) ([]string, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT id FROM libraries
+		WHERE deleted_at IS NULL
+		  AND COALESCE(dev_owner,'')<>''
+		  AND TRIM(dev_owner)=TRIM(test_owner)
+		  AND (dev_owner=? OR dev_owner=?)`, username, name)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
 // LibraryVendorMap 全部存活库的 库id→归属供应商id（writable 行标记批量计算用；未分配映射为 ""）。
 func (s *Store) LibraryVendorMap(ctx context.Context) (map[string]string, error) {
 	rows, err := s.DB.QueryContext(ctx,
