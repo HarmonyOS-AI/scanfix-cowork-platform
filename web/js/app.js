@@ -2920,13 +2920,14 @@ async function deleteCaseFoundIssue(id, key) {
 }
 
 // ==================== 6. 修复组列表 #/fixgroups ====================
-PG.fgFilter = PG.fgFilter || { library_id: '', lib_type: '', vendor: '', tags: [], status: [], ai: [], source: [], prst: [], q: '', author: '', batch: '', sort: 'created_at', desc: true };
+PG.fgFilter = PG.fgFilter || { library_id: '', lib_type: '', vendor: '', tags: [], status: [], ai: [], source: [], prst: [], q: '', author: '', batch: '', reviewer: '', sort: 'created_at', desc: true };
 const FG_AI_OPTS = [['done', '已预审'], ['pending', '预审中'], ['failed', '预审失败'], ['none', '未预审']];
 // FG_COLUMNS 修复组列定义
 const FG_COLUMNS = [
   { key: 'title', label: '修复组', sortable: true, sortVal: (g) => g.title, cls: 'desc-cell', title: (g) => g.title, render: (g) => `<div class="clamp2"><span class="link" onclick="go('#/fixgroup/${g.id}')"><b>${esc(g.title)}</b></span></div><div class="mono" style="font-size:11px">${esc(g.id.slice(0, 8))}</div>` },
   { key: 'library', label: '库', sortable: true, sortVal: (g) => g.library_name, render: (g) => esc(g.library_name) },
   { key: 'vendor', label: '归属方', sortable: true, sortVal: (g) => g._vendor || '', render: (g) => vendorTag(g._vendor) },
+  { key: 'reviewer', label: '评审人', sortable: true, sortVal: (g) => g._reviewer || '', render: (g) => g._reviewer ? esc(g._reviewer) : '<span class="mono">—</span>' },
   { key: 'source', label: '来源', sortable: true, sortVal: (g) => g.source || 'commit', render: (g) => g.source === 'pr'
     ? (safeUrl(g.pr_url) ? `<a href="${esc(g.pr_url)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">${tag('t-purple', 'PR #' + g.pr_number)}</a>` : tag('t-purple', 'PR'))
     : tag('t-gray', '扫描') },
@@ -2955,7 +2956,7 @@ async function pageFixGroups() {
     if (!Array.isArray(ff.source)) ff.source = [];
     if (!Array.isArray(ff.tags)) ff.tags = [];
     const libById = {}; libs.forEach((l) => { libById[l.id] = l; });
-    groups.forEach((g) => { g._vendor = (libById[g.library_id] || {}).vendor_name || ''; }); // 归属方列数据
+    groups.forEach((g) => { g._vendor = (libById[g.library_id] || {}).vendor_name || ''; g._reviewer = (libById[g.library_id] || {}).reviewer || ''; }); // 归属方/评审人列数据
     // 「库」选择器随库类型收敛；已选库不在类型内时清掉（否则选项与数据筛选自相矛盾）
     if (ff.library_id && ff.lib_type && lt[ff.library_id] !== ff.lib_type) ff.library_id = '';
     // 标签选项同样随库类型收敛 + 已选标签剪枝
@@ -2964,6 +2965,7 @@ async function pageFixGroups() {
     const list = groups.filter((g) =>
       matchVendor(libById[g.library_id] || {}, ff.vendor) &&
       libHasTag(libById[g.library_id] || {}, ff.tags) &&
+      (!ff.reviewer || g._reviewer === ff.reviewer) &&
       (!ff.status.length || ff.status.includes(g.status)) &&
       (!ff.source.length || ff.source.includes(g.source || 'commit')) &&
       (!ff.prst || !ff.prst.length || ff.prst.includes(g.pr_status || '')) &&
@@ -2983,6 +2985,7 @@ async function pageFixGroups() {
         ${fItem('库', `<input type="hidden" id="fg_lib">${pickHTML('fgLib', typeLibs(libs, lt, ff.lib_type).map((l) => ({ id: l.id, name: l.name })), ff.library_id, '全部', (id) => { document.getElementById('fg_lib').value = id; })}`)}
         ${fItem('库类型', `<select id="fg_type" style="width:auto">${libTypeOpts(ff.lib_type || '')}</select>`)}
         ${vendorFilterHTML('fg_vendor', libs, ff.vendor)}
+        ${fItem('评审人', `<select id="fg_rev" style="width:auto"><option value="">全部</option>${[...new Set(libs.map((l) => l.reviewer).filter(Boolean))].sort().map((r) => `<option ${ff.reviewer === r ? 'selected' : ''}>${esc(r)}</option>`).join('')}</select>`)}
         ${fItem('标签', msHTML('fg_tags', fgTagOpts, ff.tags))}
         ${fItem('修复状态', msHTML('fg_status', ['待确认', '修复中', '修复完成'], ff.status))}
         ${fItem('AI 预审', msHTML('fg_ai', FG_AI_OPTS, ff.ai))}
@@ -3010,6 +3013,7 @@ async function pageFixGroups() {
       ff.library_id = document.getElementById('fg_lib').value;
       ff.lib_type = document.getElementById('fg_type').value;
       ff.vendor = (document.getElementById('fg_vendor') || {}).value || '';
+      ff.reviewer = (document.getElementById('fg_rev') || {}).value || '';
       ff.tags = msValue(null, 'fg_tags');
       ff.status = msValue(null, 'fg_status'); ff.ai = msValue(null, 'fg_ai'); ff.source = msValue(null, 'fg_source');
       ff.prst = msValue(null, 'fg_prst');
@@ -3028,7 +3032,7 @@ async function pageFixGroups() {
       } catch (err) { alert(err.message); }
     };
     document.getElementById('fgClear').onclick = () => {
-      PG.fgFilter = { library_id: '', lib_type: '', vendor: '', tags: [], status: [], ai: [], source: [], prst: [], q: '', author: '', batch: '', sort: ff.sort, desc: ff.desc };
+      PG.fgFilter = { library_id: '', lib_type: '', vendor: '', tags: [], status: [], ai: [], source: [], prst: [], q: '', author: '', batch: '', reviewer: '', sort: ff.sort, desc: ff.desc };
       pageFixGroups();
     };
     bindEnter(['fg_author', 'fg_batch', 'fg_q'], apply);
@@ -3060,12 +3064,15 @@ async function pageFixGroup(id) {
     const d = await api(`/api/fix-groups/${id}`);
     const g = d.group;
     PG.fg = g; PG.fgOverrides = d.commit_overrides || {};
-    const [cand, libPrs, prCommits] = await Promise.all([
+    const [cand, libPrs, prCommits, fgLibs] = await Promise.all([
       api(`/api/libraries/${g.library_id}/link-candidates`),
       api(`/api/upstream-prs?library_id=${g.library_id}`).catch(() => []),
       // PR 组：commit 清单独走代理端点（fix_commits 无行）
       g.source === 'pr' ? api(`/api/fix-groups/${g.id}/pr-commits`).catch(() => []) : Promise.resolve(null),
+      api('/api/libraries').catch(() => []),
     ]);
+    // 评审人展示（列表页同源：libraries.reviewer）
+    const fgReviewer = ((fgLibs || []).find((l) => l.id === g.library_id) || {}).reviewer || '';
     PG.fgPrs = (libPrs || []).filter((p) => p.fix_group_id === g.id);
     // 已选关联：{target_type: [{target_id, target_key, source}]}
     PG.fgLinks = {};
@@ -3102,6 +3109,7 @@ async function pageFixGroup(id) {
         <button class="btn btn-sm" onclick="go('#/fixgroups')">← 返回</button>
         <b style="font-size:17px">${esc(g.title)}</b>
         ${isPRGroup ? tag('t-purple', 'PR 驱动') : tag('t-gray', '扫描聚合')}${statusTag(g.status)}${aiPrecheckTag(g.ai_precheck_status)}
+        <span class="mono" style="font-size:12px;color:var(--sub)">${esc(g.library_name)} · 评审人 ${fgReviewer ? esc(fgReviewer) : '—'}</span>
         ${isPRGroup && safeUrl(g.pr_url) ? `<a class="btn btn-sm" href="${esc(g.pr_url)}" target="_blank" rel="noopener noreferrer">PR #${g.pr_number} ↗</a>` : ''}
         <div class="spacer"></div>
         ${g.status === '修复完成' && canDevRow(g.library_id) && g.writable !== false ? `<button class="btn btn-sm" onclick="reopenGroup('${g.id}')">重开</button>` : ''}
@@ -3578,13 +3586,14 @@ async function pageTestSuites() {
 }
 
 // ==================== 9. 目标库 PR #/prs ====================
-PG.prFilter = PG.prFilter || { library_id: '', lib_type: '', vendor: '', tags: [], status: [], result: [], branch: '', q: '', sort: 'submitted_at', desc: true };
+PG.prFilter = PG.prFilter || { library_id: '', lib_type: '', vendor: '', tags: [], status: [], result: [], branch: '', q: '', reviewer: '', sort: 'submitted_at', desc: true };
 // PR_COLUMNS 目标库 PR 列定义
 const PR_COLUMNS = [
   { key: 'title', label: 'PR', sortable: true, sortVal: (p) => p.pr_title || p.pr_url, cls: 'desc-cell', title: (p) => p.pr_title || p.pr_url, render: (p) => `<div class="clamp2"><b>${esc(p.pr_title || p.pr_url)}</b></div><div class="mono" style="font-size:11px">${safeUrl(p.pr_url) ? `<a href="${esc(p.pr_url)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">${esc(p.pr_url.replace(/^https?:\/\//, ''))}</a>` : esc(p.pr_url)}</div>` },
   { key: 'author', label: '作者', sortable: true, sortVal: (p) => p.pr_author || '', render: (p) => esc(aliasName(p.pr_author)) },
   { key: 'library', label: '库 / 目标分支', sortable: true, sortVal: (p) => p.library_name, render: (p) => `${esc(p.library_name)}<div class="mono" style="font-size:11px">${esc(p.target_branch || '')}</div>` },
   { key: 'vendor', label: '归属方', sortable: true, sortVal: (p) => p._vendor || '', render: (p) => vendorTag(p._vendor) },
+  { key: 'reviewer', label: '评审人', sortable: true, sortVal: (p) => p._reviewer || '', render: (p) => p._reviewer ? esc(p._reviewer) : '<span class="mono">—</span>' },
   { key: 'group', label: '关联修复组', render: (p) => p.fix_group_id
     ? `<span class="link" onclick="event.stopPropagation();go('#/fixgroup/${p.fix_group_id}')">${esc(p.fix_group_title || p.fix_group_id.slice(0, 8))}</span>` : '<span class="mono">—</span>' },
   { key: 'status', label: '状态', sortable: true, sortVal: (p) => p.status, render: (p) => prStatusTag(p.status) },
@@ -3605,7 +3614,7 @@ async function pagePRs() {
     if (!Array.isArray(pf.tags)) pf.tags = [];
     const lt = libTypeMap(libs);
     const libById = {}; libs.forEach((l) => { libById[l.id] = l; });
-    prs.forEach((p) => { p._vendor = (libById[p.library_id] || {}).vendor_name || ''; }); // 归属方列数据
+    prs.forEach((p) => { p._vendor = (libById[p.library_id] || {}).vendor_name || ''; p._reviewer = (libById[p.library_id] || {}).reviewer || ''; }); // 归属方/评审人列数据
     // 「库」选择器随库类型收敛；已选库不在类型内时清掉
     if (pf.library_id && pf.lib_type && lt[pf.library_id] !== pf.lib_type) pf.library_id = '';
     // 标签选项同样随库类型收敛 + 已选标签剪枝
@@ -3614,6 +3623,7 @@ async function pagePRs() {
     const filtered = prs.filter((p) =>
       matchVendor(libById[p.library_id] || {}, pf.vendor) &&
       libHasTag(libById[p.library_id] || {}, pf.tags) &&
+      (!pf.reviewer || p._reviewer === pf.reviewer) &&
       (!pf.library_id || p.library_id === pf.library_id) &&
       (!pf.lib_type || lt[p.library_id] === pf.lib_type) &&
       (!pf.status.length || pf.status.includes(p.status)) &&
@@ -3626,6 +3636,7 @@ async function pagePRs() {
         ${fItem('库', `<input type="hidden" id="pr_lib_f">${pickHTML('prLib', typeLibs(libs, lt, pf.lib_type).map((l) => ({ id: l.id, name: l.name })), pf.library_id, '全部', (id) => { document.getElementById('pr_lib_f').value = id; })}`)}
         ${fItem('库类型', `<select id="pr_type" style="width:auto">${libTypeOpts(pf.lib_type || '')}</select>`)}
         ${vendorFilterHTML('pr_vendor', libs, pf.vendor)}
+        ${fItem('评审人', `<select id="pr_rev" style="width:auto"><option value="">全部</option>${[...new Set(libs.map((l) => l.reviewer).filter(Boolean))].sort().map((r) => `<option ${pf.reviewer === r ? 'selected' : ''}>${esc(r)}</option>`).join('')}</select>`)}
         ${fItem('标签', msHTML('pr_tags', prTagOpts, pf.tags))}
         ${fItem('状态', msHTML('pr_status', ['评审中', '已合入', '已关闭'], pf.status))}
         ${fItem('原库测试', msHTML('pr_result', ['待定', '通过', '不通过', '无结果'], pf.result))}
@@ -3651,6 +3662,7 @@ async function pagePRs() {
       pf.library_id = document.getElementById('pr_lib_f').value;
       pf.lib_type = document.getElementById('pr_type').value;
       pf.vendor = (document.getElementById('pr_vendor') || {}).value || '';
+      pf.reviewer = (document.getElementById('pr_rev') || {}).value || '';
       pf.tags = msValue(null, 'pr_tags');
       pf.status = msValue(null, 'pr_status'); pf.result = msValue(null, 'pr_result');
       pf.branch = document.getElementById('pr_branch').value.trim();
@@ -3659,7 +3671,7 @@ async function pagePRs() {
     };
     document.getElementById('prApply').onclick = apply;
     document.getElementById('prClear').onclick = () => {
-      PG.prFilter = { library_id: '', lib_type: '', vendor: '', tags: [], status: [], result: [], branch: '', q: '', sort: pf.sort, desc: pf.desc };
+      PG.prFilter = { library_id: '', lib_type: '', vendor: '', tags: [], status: [], result: [], branch: '', q: '', reviewer: '', sort: pf.sort, desc: pf.desc };
       pagePRs();
     };
     bindEnter(['pr_branch', 'pr_q'], apply);
