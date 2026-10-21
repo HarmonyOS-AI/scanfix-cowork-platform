@@ -1075,13 +1075,14 @@ async function pageDash() {
     const sorted = applyClientSort(rows, DASH_COLUMNS, df);
     renderIntoS(_s, `
       <div class="stats">
-        <div class="stat"><div class="num">${stats.libraries}</div><div class="lbl">在管库</div></div>
-        <div class="stat warn"><div class="num">${pend}</div><div class="lbl">待确认问题（开发 ${stats.findings_dev_done}/${stats.findings}）</div></div>
-        <div class="stat"><div class="num">${stats.demos_pending ?? 0}</div><div class="lbl">白盒用例待测试（已测 ${(stats.demos_total || 0) - (stats.demos_pending || 0)}/${stats.demos_total || 0}）</div></div>
+        <div class="stat"><div class="num">${stats.libraries}</div><div class="lbl">在管库 · 扫描批次 ${stats.batches}</div></div>
         <div class="stat"><div class="num">${stats.blackbox_pending ?? 0}</div><div class="lbl">黑盒用例待测试（已测 ${(stats.blackbox_total || 0) - (stats.blackbox_pending || 0)}/${stats.blackbox_total || 0}）</div></div>
         <div class="stat"><div class="num">${stats.graybox_pending ?? 0}</div><div class="lbl">灰盒用例待测试（已测 ${(stats.graybox_total || 0) - (stats.graybox_pending || 0)}/${stats.graybox_total || 0}）</div></div>
+        <div class="stat"><div class="num">${stats.demos_pending ?? 0}</div><div class="lbl">白盒用例待测试（已测 ${(stats.demos_total || 0) - (stats.demos_pending || 0)}/${stats.demos_total || 0}）</div></div>
+        <div class="stat warn"><div class="num">${pend}</div><div class="lbl">白盒问题待确认（开发 ${stats.findings_dev_done}/${stats.findings}）</div></div>
+        <div class="stat"><div class="num">${stats.findings_valid ?? 0}</div><div class="lbl">确认问题 · 候选 ${(stats.findings || 0) - (stats.findings_valid || 0)}</div></div>
+        <div class="stat"><div class="num">${stats.prs_total ?? 0}</div><div class="lbl">目标库 PR · 评审中 ${stats.prs_reviewing ?? 0}</div></div>
         <div class="stat bad"><div class="num">${stats.fix_groups_pending}</div><div class="lbl">待确认修复组</div></div>
-        <div class="stat ok"><div class="num">${stats.batches}</div><div class="lbl">扫描批次</div></div>
       </div>
       <div class="filter-bar">
         ${fItem('库类型', `<select id="d_type" style="width:auto"><option value="">全部</option>${['rn', 'flutter', 'sdk'].map((t) => `<option value="${t}" ${df.type === t ? 'selected' : ''}>${t.toUpperCase()}</option>`).join('')}</select>`)}
@@ -1254,7 +1255,7 @@ async function pageBatch(batchId) {
     PG.findings = findings; PG.findingsBatch = batchId;
     PG.demos = demos; PG.bbs = bbs; PG.gbs = gbs;
     PG.caseListBatch = batchId;
-    PG.batchTab = PG.batchTab || 'wb';
+    PG.batchTab = PG.batchTab || 'bb';
     setCrumb(`${esc(lib.name)} · 批次 ${esc(b.branch_name)}`);
     renderIntoS(_s, `
       <div class="card"><div class="card-b">
@@ -1281,10 +1282,10 @@ async function pageBatch(batchId) {
         </div>
       </div></div>
       <div class="tabs">
-        <div class="tab" data-btab="wb" onclick="switchBatchTab('wb')">白盒问题 <span class="badge">${findings.filter((x) => x.problem_type !== 'case_found').length}</span></div>
-        <div class="tab" data-btab="demo" onclick="switchBatchTab('demo')">白盒 Demo <span class="badge">${demos.length}</span></div>
         <div class="tab" data-btab="bb" onclick="switchBatchTab('bb')">黑盒用例 <span class="badge">${bbs.length}</span></div>
         <div class="tab" data-btab="gb" onclick="switchBatchTab('gb')">灰盒用例 <span class="badge">${gbs.length}</span></div>
+        <div class="tab" data-btab="demo" onclick="switchBatchTab('demo')">白盒 Demo <span class="badge">${demos.length}</span></div>
+        <div class="tab" data-btab="wb" onclick="switchBatchTab('wb')">白盒问题 <span class="badge">${findings.filter((x) => x.problem_type !== 'case_found').length}</span></div>
         <div class="tab" data-btab="report" onclick="switchBatchTab('report')">报告</div>
         <div class="tab" data-btab="confirm" onclick="switchBatchTab('confirm')">确认问题 <span class="badge">${findings.filter((x) => x.dev_verdict === '是问题').length}</span></div>
       </div>
@@ -3844,14 +3845,14 @@ async function pageStats() {
     });
     const matrixRows = matrixFiltered.map((m) => `<tr>
       <td>${esc(m.library)}</td><td class="mono">${esc(m.batch_label)}</td>
-      <td>${m.found}</td><td class="mono">${m.demo_total}</td><td class="mono">${m.bb_total}</td><td class="mono">${m.gb_total}</td>
+      <td class="mono">${m.bb_total}</td><td class="mono">${m.gb_total}</td><td class="mono">${m.demo_total}</td><td>${m.found}</td>
       <td>${m.valid}</td>
       <td class="mono">${m.case_test_pass}/${m.case_total} · ${m.case_dev_pass}/${m.case_total}</td>
       <td>${m.fix_done}</td><td>${m.verified}</td>
       <td>${m.pr_submitted} / ${m.merged}</td><td>${m.upstream_passed}</td>
     </tr>`).join('');
     renderIntoS(_s, `
-      <div class="hint blue" style="display:flex;align-items:center">过程漏斗：扫描 → 确认 → 修复 → 验证 → 合入，白盒问题 / 白盒用例 / 黑盒用例 / 灰盒用例 四线分列，纵览各阶段流转与流失。
+      <div class="hint blue" style="display:flex;align-items:center">过程漏斗：扫描 → 确认 → 修复 → 验证 → 合入，黑盒用例 / 灰盒用例 / 白盒用例 / 白盒问题 四线分列，纵览各阶段流转与流失。
         <div class="spacer"></div>
         ${stVendorItem}
         <a class="btn btn-sm" href="/api/export/whitebox.xlsx?vendor=${encodeURIComponent(PG.statsVendor)}">导出白盒${PG.statsVendor ? '' : '全量'}</a>
@@ -3900,7 +3901,7 @@ async function pageStats() {
         <select id="st_tag" style="width:auto" onchange="PG.statsTag=this.value;pageStats()"><option value="">全部标签</option>${libTagOptions(stLibs).map((t) => `<option value="${esc(t)}" ${stTag === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
       </div><div class="card-b" style="padding:0">
       <table>
-        <tr><th>库</th><th>批次</th><th>白盒问题</th><th>白盒Demo</th><th>黑盒</th><th>灰盒</th><th>确认有效</th><th>用例通过(测/开)</th><th>修复完成</th><th>验证通过</th><th>PR/合入</th><th>原库通过</th></tr>
+        <tr><th>库</th><th>批次</th><th>黑盒</th><th>灰盒</th><th>白盒Demo</th><th>白盒问题</th><th>确认有效</th><th>用例通过(测/开)</th><th>修复完成</th><th>验证通过</th><th>PR/合入</th><th>原库通过</th></tr>
         ${matrixRows || emptyRow(12)}
       </table>
       </div></div>`);

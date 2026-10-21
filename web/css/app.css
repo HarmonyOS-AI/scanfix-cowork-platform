@@ -110,10 +110,10 @@ textarea{resize:vertical;min-height:64px}
 .chip .x{cursor:pointer;font-weight:700}
 .chip.ai{background:var(--purple-bg);color:var(--purple)}
 .chip.add{background:var(--gray-bg);color:var(--sub);border:1px dashed var(--gray);cursor:pointer}
-.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:16px}
-.stat{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
-.stat .num{font-size:26px;font-weight:700}
-.stat .lbl{font-size:12px;color:var(--sub)}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:16px}
+.stat{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+.stat .num{font-size:24px;font-weight:700}
+.stat .lbl{font-size:12px;color:var(--sub);white-space:nowrap}
 .stat.warn .num{color:var(--warn)}.stat.bad .num{color:var(--bad)}.stat.ok .num{color:var(--ok)}
 .kv{display:grid;grid-template-columns:110px 1fr;gap:6px 12px;font-size:13px}
 .kv .k{color:var(--sub)}

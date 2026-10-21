@@ -625,7 +625,9 @@ type Stats struct {
 	Libraries        int        `json:"libraries"`
 	Batches          int        `json:"batches"`
 	Findings         int        `json:"findings"`
+	FindingsValid    int        `json:"findings_valid"`    // 确认问题总数（dev_verdict='是问题'，问题总表默认口径）
 	FindingsDevDone  int        `json:"findings_dev_done"` // 开发已确认（终版单一口径：白盒仅开发判）
+	PRsTotal         int        `json:"prs_total"`         // 目标库 PR 总数
 	FixGroupsPending int        `json:"fix_groups_pending"`
 	PRsReviewing     int        `json:"prs_reviewing"` // 目标库 PR 评审中总数（导航气泡）
 	// 三类用例：总数 + 待测试（test_result 未填；工作台顶部统计卡）
@@ -664,6 +666,12 @@ func (s *Store) Stats(ctx context.Context, sc LibScope) (*Stats, error) {
 		return nil, err
 	}
 	if err := q(`SELECT COUNT(*) FROM fix_groups WHERE deleted_at IS NULL AND status='待确认'`+bCond, bArgs, &st.FixGroupsPending); err != nil {
+		return nil, err
+	}
+	if err := q(`SELECT COUNT(*) FROM whitebox_findings WHERE deleted_at IS NULL AND dev_verdict='是问题'`+fCond, fArgs, &st.FindingsValid); err != nil {
+		return nil, err
+	}
+	if err := q(`SELECT COUNT(*) FROM upstream_prs WHERE deleted_at IS NULL`+bCond, bArgs, &st.PRsTotal); err != nil {
 		return nil, err
 	}
 	if err := q(`SELECT COUNT(*) FROM upstream_prs WHERE deleted_at IS NULL AND status='评审中'`+bCond, bArgs, &st.PRsReviewing); err != nil {
