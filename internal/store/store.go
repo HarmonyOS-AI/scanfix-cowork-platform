@@ -628,6 +628,13 @@ type Stats struct {
 	FindingsDevDone  int        `json:"findings_dev_done"` // 开发已确认（终版单一口径：白盒仅开发判）
 	FixGroupsPending int        `json:"fix_groups_pending"`
 	PRsReviewing     int        `json:"prs_reviewing"` // 目标库 PR 评审中总数（导航气泡）
+	// 三类用例：总数 + 待测试（test_result 未填；工作台顶部统计卡）
+	DemosTotal       int        `json:"demos_total"`
+	DemosPending     int        `json:"demos_pending"`
+	BlackboxTotal    int        `json:"blackbox_total"`
+	BlackboxPending  int        `json:"blackbox_pending"`
+	GrayboxTotal     int        `json:"graybox_total"`
+	GrayboxPending   int        `json:"graybox_pending"`
 	ByFramework      []StatItem `json:"by_framework"`
 }
 
@@ -660,6 +667,22 @@ func (s *Store) Stats(ctx context.Context, sc LibScope) (*Stats, error) {
 		return nil, err
 	}
 	if err := q(`SELECT COUNT(*) FROM upstream_prs WHERE deleted_at IS NULL AND status='评审中'`+bCond, bArgs, &st.PRsReviewing); err != nil {
+		return nil, err
+	}
+	// 三类用例总数与待测试数（条目表均经批次挂库，复用 fCond 可见集口径）
+	caseQ := func(table string, total, pend *int) error {
+		if err := q(`SELECT COUNT(*) FROM `+table+` WHERE deleted_at IS NULL`+fCond, fArgs, total); err != nil {
+			return err
+		}
+		return q(`SELECT COUNT(*) FROM `+table+` WHERE deleted_at IS NULL AND COALESCE(test_result,'')=''`+fCond, fArgs, pend)
+	}
+	if err := caseQ("whitebox_demos", &st.DemosTotal, &st.DemosPending); err != nil {
+		return nil, err
+	}
+	if err := caseQ("blackbox_cases", &st.BlackboxTotal, &st.BlackboxPending); err != nil {
+		return nil, err
+	}
+	if err := caseQ("graybox_cases", &st.GrayboxTotal, &st.GrayboxPending); err != nil {
 		return nil, err
 	}
 	fwArgs := []any{}

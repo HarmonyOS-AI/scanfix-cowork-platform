@@ -1077,6 +1077,9 @@ async function pageDash() {
       <div class="stats">
         <div class="stat"><div class="num">${stats.libraries}</div><div class="lbl">在管库</div></div>
         <div class="stat warn"><div class="num">${pend}</div><div class="lbl">待确认问题（开发 ${stats.findings_dev_done}/${stats.findings}）</div></div>
+        <div class="stat"><div class="num">${stats.demos_pending ?? 0}</div><div class="lbl">白盒用例待测试（已测 ${(stats.demos_total || 0) - (stats.demos_pending || 0)}/${stats.demos_total || 0}）</div></div>
+        <div class="stat"><div class="num">${stats.blackbox_pending ?? 0}</div><div class="lbl">黑盒用例待测试（已测 ${(stats.blackbox_total || 0) - (stats.blackbox_pending || 0)}/${stats.blackbox_total || 0}）</div></div>
+        <div class="stat"><div class="num">${stats.graybox_pending ?? 0}</div><div class="lbl">灰盒用例待测试（已测 ${(stats.graybox_total || 0) - (stats.graybox_pending || 0)}/${stats.graybox_total || 0}）</div></div>
         <div class="stat bad"><div class="num">${stats.fix_groups_pending}</div><div class="lbl">待确认修复组</div></div>
         <div class="stat ok"><div class="num">${stats.batches}</div><div class="lbl">扫描批次</div></div>
       </div>

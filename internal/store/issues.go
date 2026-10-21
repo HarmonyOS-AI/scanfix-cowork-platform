@@ -6,6 +6,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"sort"
+	"strconv"
+	"strings"
 )
 
 // 综合状态派生（事件表优先序：回退 > 原库通过 > 已合入 > PR提交 > 验证通过 > 修复完成 > 修复中）。
@@ -546,6 +548,36 @@ func (s *Store) buildTimeline(d *IssueDetail) []TimelineEvent {
 		add(p.SubmittedAt, "原库 PR 提交："+p.PRURL+"（"+p.Status+"）", "pr")
 		if p.UpstreamTestAt > 0 {
 			add(p.UpstreamTestAt, "原库测试结果："+p.UpstreamTestResult, "pr")
+		}
+	}
+	// 修复轮次是过程数据（2026-10-21 用户定）：提交与复核都入时间线，不等最终态
+	if rounds, err := s.ListRounds(context.Background(), "whitebox_finding", d.ID); err == nil {
+		for _, r := range rounds {
+			txt := "开发提交第 " + strconv.Itoa(r.RoundNo) + " 轮修复"
+			if r.FixType != "" {
+				txt += "（" + r.FixType + "）"
+			}
+			links := []string{}
+			if r.IssueURL != "" {
+				links = append(links, "issue")
+			}
+			if r.PRURL != "" {
+				links = append(links, "PR")
+			}
+			if len(links) > 0 {
+				txt += "，关联 " + strings.Join(links, "+")
+			}
+			if r.CreatedBy != "" {
+				txt += "（" + r.CreatedBy + "）"
+			}
+			add(r.CreatedAt, txt, "fix")
+			if r.ReviewedAt > 0 {
+				rv := "测试复核第 " + strconv.Itoa(r.RoundNo) + " 轮：" + r.Status
+				if r.ReviewedBy != "" {
+					rv += "（" + r.ReviewedBy + "）"
+				}
+				add(r.ReviewedAt, rv, "verify")
+			}
 		}
 	}
 	sort.Slice(tl, func(i, j int) bool { return tl[i].At < tl[j].At })
