@@ -779,6 +779,10 @@ async function refreshNavBadge(force) {
     const b = document.getElementById('navFgBadge');
     b.classList.toggle('hidden', !s.fix_groups_pending);
     b.textContent = `${s.fix_groups_pending} 待确认`;
+    // 目标库 PR 待评审总数气泡（与修复组同机制）
+    const pb = document.getElementById('navPrBadge');
+    pb.classList.toggle('hidden', !s.prs_reviewing);
+    pb.textContent = `${s.prs_reviewing} 待评审`;
   } catch {}
 }
 
@@ -3631,8 +3635,12 @@ async function pagePRs() {
       (!pf.branch || (p.target_branch || '').toLowerCase().includes(pf.branch.toLowerCase())) &&
       (!pf.q || (p.pr_title + p.pr_url + (p.pr_author || '')).toLowerCase().includes(pf.q.toLowerCase())));
     const sorted = applyClientSort(filtered, PR_COLUMNS, pf);
+    // 待我评审：评审人=我 且 状态=评审中（按钮一键进入该口径）
+    const myPending = prs.filter((p) => p._reviewer === me.username && p.status === '评审中').length;
+    const myActive = pf.reviewer === me.username && pf.status.length === 1 && pf.status[0] === '评审中';
     renderIntoS(_s, `
       <div class="filter-bar">
+        <button class="btn btn-sm ${myActive ? 'btn-pri' : ''}" id="prMyReview" title="一键筛选：评审人=我 + 状态=评审中">待我评审 <b>${myPending}</b></button>
         ${fItem('库', `<input type="hidden" id="pr_lib_f">${pickHTML('prLib', typeLibs(libs, lt, pf.lib_type).map((l) => ({ id: l.id, name: l.name })), pf.library_id, '全部', (id) => { document.getElementById('pr_lib_f').value = id; })}`)}
         ${fItem('库类型', `<select id="pr_type" style="width:auto">${libTypeOpts(pf.lib_type || '')}</select>`)}
         ${vendorFilterHTML('pr_vendor', libs, pf.vendor)}
@@ -3670,6 +3678,10 @@ async function pagePRs() {
       pagePRs();
     };
     document.getElementById('prApply').onclick = apply;
+    document.getElementById('prMyReview').onclick = () => {
+      pf.reviewer = me.username; pf.status = ['评审中'];
+      pagePRs();
+    };
     document.getElementById('prClear').onclick = () => {
       PG.prFilter = { library_id: '', lib_type: '', vendor: '', tags: [], status: [], result: [], branch: '', q: '', reviewer: '', sort: pf.sort, desc: pf.desc };
       pagePRs();
@@ -3709,6 +3721,7 @@ async function submitAddPR() {
       library_id: v('pr_lib'), fix_group_id: v('pr_group'),
     });
     closeModal();
+    refreshNavBadge(true);
     reloadKeepScroll(() => pagePRs());
   } catch (err) { alert(err.message); }
 }
@@ -3744,6 +3757,7 @@ async function delPR(id) {
   if (!confirm('删除这条 PR 记录？（仅删平台记录，不影响 GitCode 上的 PR）')) return;
   try {
     await apiDel(`/api/upstream-prs/${id}`);
+    refreshNavBadge(true);
     reloadKeepScroll(() => pagePRs());
   } catch (err) { alert(err.message); }
 }
@@ -3760,6 +3774,7 @@ async function submitPRUpdate(id) {
   try {
     await apiPut(`/api/upstream-prs/${id}`, body);
     closeModal();
+    refreshNavBadge(true);
     reloadKeepScroll(() => pagePRs());
   } catch (err) { alert(err.message); }
 }

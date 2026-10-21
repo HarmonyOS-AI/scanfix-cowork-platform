@@ -627,6 +627,7 @@ type Stats struct {
 	Findings         int        `json:"findings"`
 	FindingsDevDone  int        `json:"findings_dev_done"` // 开发已确认（终版单一口径：白盒仅开发判）
 	FixGroupsPending int        `json:"fix_groups_pending"`
+	PRsReviewing     int        `json:"prs_reviewing"` // 目标库 PR 评审中总数（导航气泡）
 	ByFramework      []StatItem `json:"by_framework"`
 }
 
@@ -656,6 +657,9 @@ func (s *Store) Stats(ctx context.Context, sc LibScope) (*Stats, error) {
 		return nil, err
 	}
 	if err := q(`SELECT COUNT(*) FROM fix_groups WHERE deleted_at IS NULL AND status='待确认'`+bCond, bArgs, &st.FixGroupsPending); err != nil {
+		return nil, err
+	}
+	if err := q(`SELECT COUNT(*) FROM upstream_prs WHERE deleted_at IS NULL AND status='评审中'`+bCond, bArgs, &st.PRsReviewing); err != nil {
 		return nil, err
 	}
 	fwArgs := []any{}
