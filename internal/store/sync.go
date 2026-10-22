@@ -252,11 +252,12 @@ func (s *Store) CleanupFixCommitsNotInWhitelist(ctx context.Context, libraryID s
 		}
 		n++
 	}
-	// 随之变空的组软删
+	// 随之变空的组软删（只限扫描聚合组；PR 驱动组天生无 fix_commits 行，误删会导致
+	// 每轮同步「删旧组→PR 拉取重建新组→PR 仍挂旧组 id→详情 404 修复组不存在」——2026-10-22 生产实证）
 	g := 0
 	res, err := s.DB.ExecContext(ctx, `
 		UPDATE fix_groups SET deleted_at=strftime('%s','now')
-		WHERE deleted_at IS NULL AND library_id=?
+		WHERE deleted_at IS NULL AND library_id=? AND COALESCE(source,'')<>'pr'
 		  AND NOT EXISTS(SELECT 1 FROM fix_commits c WHERE c.fix_group_id=fix_groups.id AND c.deleted_at IS NULL)`, libraryID)
 	if err != nil {
 		return n, g, err
