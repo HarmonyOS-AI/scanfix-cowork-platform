@@ -338,14 +338,53 @@ func (s *Store) CleanupAutoPRsNotInWhitelist(ctx context.Context, wlByLib map[st
 }
 
 // DeletePR 删除 PR（软删；人工录入误删或清理用）。
-func (s *Store) DeletePR(ctx context.Context, id string) (bool, error) {
+// 联动组（2026-10-22 拍板，管示例删废弃 PR 留悬空组实证）：组内无其他存活 PR 时——
+// 组从未确认 → 连组软删；组已确认 → 回退「修复中」保留确认成果。组内有其他存活 PR 不动组。
+// 返回 groupAction 供审计/提示（""=组未动）。
+func (s *Store) DeletePR(ctx context.Context, id string) (bool, string, error) {
+	var groupID string
+	_ = s.DB.QueryRowContext(ctx,
+		`SELECT COALESCE(fix_group_id,'') FROM upstream_prs WHERE id=? AND deleted_at IS NULL`, id).Scan(&groupID)
 	res, err := s.DB.ExecContext(ctx,
 		`UPDATE upstream_prs SET deleted_at=strftime('%s','now') WHERE id=? AND deleted_at IS NULL`, id)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	n, _ := res.RowsAffected()
-	return n > 0, nil
+	if n == 0 {
+		return false, "", nil
+	}
+	action := ""
+	if groupID != "" {
+		var remain int
+		if err := s.DB.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM upstream_prs WHERE fix_group_id=? AND deleted_at IS NULL`, groupID).Scan(&remain); err != nil {
+			return true, "", err
+		}
+		if remain == 0 {
+			var confirmedAt any
+			err := s.DB.QueryRowContext(ctx,
+				`SELECT dev_confirmed_at FROM fix_groups WHERE id=? AND deleted_at IS NULL`, groupID).Scan(&confirmedAt)
+			if err == sql.ErrNoRows {
+				// 组已不在（如先删了组），无需联动
+			} else if err != nil {
+				return true, "", err
+			} else if confirmedAt == nil {
+				if _, err := s.DB.ExecContext(ctx,
+					`UPDATE fix_groups SET deleted_at=strftime('%s','now') WHERE id=? AND deleted_at IS NULL`, groupID); err != nil {
+					return true, "", err
+				}
+				action = "组已随删"
+			} else {
+				if _, err := s.DB.ExecContext(ctx,
+					`UPDATE fix_groups SET status='修复中' WHERE id=? AND deleted_at IS NULL`, groupID); err != nil {
+					return true, "", err
+				}
+				action = "组回退修复中"
+			}
+		}
+	}
+	return true, action, nil
 }
 
 // UngroupedPR 未挂组（或挂到已删组）的 PR（重排修复用）。

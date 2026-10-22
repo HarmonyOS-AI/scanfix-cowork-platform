@@ -3783,10 +3783,11 @@ async function openPRUpdate(id) {
       <button class="btn btn-pri" onclick="submitPRUpdate('${p.id}')">保存</button></div>`);
 }
 async function delPR(id) {
-  if (!confirm('删除这条 PR 记录？（仅删平台记录，不影响 GitCode 上的 PR）')) return;
+  if (!confirm('删除这条 PR 记录？（仅删平台记录，不影响 GitCode 上的 PR；若所属修复组无其他 PR：未确认的组会一并删除、已确认的组回退修复中）')) return;
   try {
-    await apiDel(`/api/upstream-prs/${id}`);
+    const r = await apiDel(`/api/upstream-prs/${id}`);
     refreshNavBadge(true);
+    if (r.group_action) alert(`已删除。联动：${r.group_action}`);
     reloadKeepScroll(() => pagePRs());
   } catch (err) { alert(err.message); }
 }

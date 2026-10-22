@@ -154,7 +154,7 @@ func (s *Server) deletePR(w http.ResponseWriter, r *http.Request) {
 	if !s.libWriteGate(w, r, skPR) {
 		return
 	}
-	ok, err := s.st.DeletePR(r.Context(), r.PathValue("id"))
+	ok, groupAction, err := s.st.DeletePR(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -163,6 +163,6 @@ func (s *Server) deletePR(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "PR 不存在")
 		return
 	}
-	s.st.Audit(r.Context(), id.Username, "delete", "upstream_pr", r.PathValue("id"), nil)
-	writeJSON(w, 200, map[string]string{"status": "ok"})
+	s.st.Audit(r.Context(), id.Username, "delete", "upstream_pr", r.PathValue("id"), map[string]string{"group_action": groupAction})
+	writeJSON(w, 200, map[string]string{"status": "ok", "group_action": groupAction})
 }
