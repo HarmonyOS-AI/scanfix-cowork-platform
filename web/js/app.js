@@ -885,17 +885,17 @@ function route() {
 PG.dashFilter = PG.dashFilter || { type: '', vendor: '', owner: '', todo: [], q: '', branch: '', pusher: '', sort: '', desc: false };
 // DASH_COLUMNS 工作台库列表列定义（客户端排序用 sortVal）
 const DASH_COLUMNS = [
-  { key: 'name', label: '库', sortable: true, sortVal: (r) => r.l.name, render: (r) => `<b>${esc(r.l.name)}</b> ${r.l.project_type ? tag('t-pri', r.l.project_type.toUpperCase()) : ''}<div class="mono" style="font-size:11px">${esc(r.path)}</div>` },
-  { key: 'vendor', label: '归属方', sortable: true, sortVal: (r) => r.l.vendor_name || '', render: (r) => r.l.vendor_name ? tag('t-purple', r.l.vendor_name) : tag('t-gray', '平台方') },
+  { key: 'name', label: '库', sortable: true, sortVal: (r) => r.l.name, cls: 'lib-col', render: (r) => `<b>${esc(r.l.name)}</b> ${r.l.project_type ? tag('t-pri', r.l.project_type.toUpperCase()) : ''}<div class="mono" style="font-size:11px">${esc(r.path)}</div>` },
+  { key: 'vendor', label: '归属方', sortable: true, defVisible: false, sortVal: (r) => r.l.vendor_name || '', render: (r) => r.l.vendor_name ? tag('t-purple', r.l.vendor_name) : tag('t-gray', '平台方') },
   { key: 'tags', label: '标签', render: (r) => tagsHTML(r.l.tags) },
   { key: 'owners', label: '责任人', sortable: true, sortVal: (r) => r.l.dev_owner || '', render: (r) => ownerCell(r.l.dev_owner, r.l.test_owner) },
   { key: 'reviewer', label: '评审人', sortable: true, sortVal: (r) => r.l.reviewer || '', render: (r) => r.l.reviewer ? esc(r.l.reviewer) : '<span class="mono">—</span>' },
   { key: 'batches', label: '扫描批次', thStyle: 'min-width:180px', render: (r) => r.batchTags },
-  { key: 'pusher', label: '推送人', thStyle: 'white-space:nowrap', render: (r) => r.pushers || '<span class="mono">—</span>' },
-  { key: 'findings', label: '白盒问题确认', sortable: true, sortVal: (r) => r.pct, render: (r) => `<span class="mono">${r.done}/${r.total}</span>` },
-  { key: 'demo', label: '白盒用例(测/开)', sortable: true, sortVal: (r) => r.p.demo_total || 0, render: (r) => `<span class="mono">${r.p.demo_test_pass || 0}/${r.p.demo_total || 0} · ${r.p.demo_dev_pass || 0}/${r.p.demo_total || 0}</span>` },
+  { key: 'pusher', label: '推送人', defVisible: false, thStyle: 'white-space:nowrap', render: (r) => r.pushers || '<span class="mono">—</span>' },
   { key: 'bb', label: '黑盒用例(测/开)', sortable: true, sortVal: (r) => r.p.bb_total || 0, render: (r) => `<span class="mono">${r.p.bb_test_pass || 0}/${r.p.bb_total || 0} · ${r.p.bb_dev_pass || 0}/${r.p.bb_total || 0}</span>` },
   { key: 'gb', label: '灰盒用例(测/开)', sortable: true, sortVal: (r) => r.p.gb_total || 0, render: (r) => `<span class="mono">${r.p.gb_test_pass || 0}/${r.p.gb_total || 0} · ${r.p.gb_dev_pass || 0}/${r.p.gb_total || 0}</span>` },
+  { key: 'demo', label: '白盒用例(测/开)', sortable: true, sortVal: (r) => r.p.demo_total || 0, render: (r) => `<span class="mono">${r.p.demo_test_pass || 0}/${r.p.demo_total || 0} · ${r.p.demo_dev_pass || 0}/${r.p.demo_total || 0}</span>` },
+  { key: 'findings', label: '白盒问题确认', sortable: true, sortVal: (r) => r.pct, render: (r) => `<span class="mono">${r.done}/${r.total}</span>` },
   { key: 'groups', label: '修复组', sortable: true, sortVal: (r) => r.p.pending_groups || 0, render: (r) => r.p.pending_groups ? tag('t-warn', `${r.p.pending_groups} 待确认`) : '<span class="mono">无待确认</span>' },
   { key: 'pr', label: 'PR', render: (r) => {
     const c = [];
@@ -1341,7 +1341,7 @@ const WB_COLUMNS = [
     ${x.checklist_category ? `<div style="font-size:12px;color:var(--sub)">${esc(x.checklist_category)}</div>` : ''}` },
   { key: 'problem_type', label: '扫描类型', sortable: true, sortVal: (x) => x.problem_type, render: (x) => problemTypeTag(x.problem_type) },
   { key: 'severity', label: '等级', sortable: true, sortVal: (x) => x.dev_severity || '', render: (x) => x.dev_severity ? severityTag(x.dev_severity) : '' },
-  { key: 'file', label: '位置', defVisible: false, cls: 'mono', title: (x) => (x.file || '') + (x.line ? ':' + x.line : ''), render: (x) => `${esc(x.file || '')}${x.line ? ':' + x.line : ''}` },
+  { key: 'file', label: '位置', defVisible: false, cls: 'mono mono-cell', title: (x) => (x.file || '') + (x.line ? ':' + x.line : ''), render: (x) => `${esc(x.file || '')}${x.line ? ':' + x.line : ''}` },
   { key: 'dev_verdict', label: '开发确认', thStyle: 'white-space:nowrap', render: (x) => ccFindCell(x) },
   { key: 'dev_ptype', label: '判定类型', sortable: true, sortVal: (x) => x.dev_problem_type || '', render: (x) => devTypeText(x) },
   { key: 'dev_by', label: '确认人', sortable: true, sortVal: (x) => x.dev_confirmed_by || '', render: (x) => confirmerText(x.dev_confirmed_by) },
@@ -2939,14 +2939,14 @@ const FG_AI_OPTS = [['done', '已预审'], ['pending', '预审中'], ['failed', 
 // FG_COLUMNS 修复组列定义
 const FG_COLUMNS = [
   { key: 'title', label: '修复组', sortable: true, sortVal: (g) => g.title, cls: 'desc-cell', title: (g) => g.title, render: (g) => `<div class="clamp2"><span class="link" onclick="go('#/fixgroup/${g.id}')"><b>${esc(g.title)}</b></span></div><div class="mono" style="font-size:11px">${esc(g.id.slice(0, 8))}</div>` },
-  { key: 'library', label: '库', sortable: true, sortVal: (g) => g.library_name, render: (g) => esc(g.library_name) },
+  { key: 'library', label: '库', sortable: true, sortVal: (g) => g.library_name, cls: 'lib-col', render: (g) => esc(g.library_name) },
   { key: 'vendor', label: '归属方', sortable: true, sortVal: (g) => g._vendor || '', render: (g) => vendorTag(g._vendor) },
   { key: 'reviewer', label: '评审人', sortable: true, sortVal: (g) => g._reviewer || '', render: (g) => g._reviewer ? esc(g._reviewer) : '<span class="mono">—</span>' },
   { key: 'source', label: '来源', sortable: true, sortVal: (g) => g.source || 'commit', render: (g) => g.source === 'pr'
     ? (safeUrl(g.pr_url) ? `<a href="${esc(g.pr_url)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">${tag('t-purple', 'PR #' + g.pr_number)}</a>` : tag('t-purple', 'PR'))
     : tag('t-gray', '扫描') },
   { key: 'batches', label: '覆盖分支/批次', render: (g) => g.source === 'pr'
-    ? (g.pr_base_branch ? `<span class="tag t-gray btag">${esc(g.pr_base_branch)}</span>` : '<span class="mono">—</span>')
+    ? (g.pr_base_branch ? `<div class="btags"><span class="tag t-gray btag">${esc(g.pr_base_branch)}</span></div>` : '<span class="mono">—</span>')
     : ((g.batch_labels || []).length
       ? `<div class="btags">${(g.batch_labels || []).map((b) => `<span class="tag t-gray btag">${esc(b)}</span>`).join('')}</div>`
       : '<span class="mono">—</span>') },
@@ -3374,7 +3374,7 @@ PG.afFilter = PG.afFilter || { library_id: '', lib_type: '', vendor: '', tags: [
 const AF_COLUMNS = [
   { key: 'finding_key', label: '编号', sortable: true, cls: 'mono', thStyle: 'white-space:nowrap;min-width:150px', render: (x) => `<span class="link mono" onclick="go('#/issue/${x.id}')"><b>${esc(x.finding_key)}</b></span>` },
   { key: 'title', label: '标题', sortable: true, cls: 'desc-cell', title: (x) => x.title, render: (x) => `<div class="clamp2"><b>${esc(x.title)}</b></div>` },
-  { key: 'library', label: '库 / 分支', sortable: true, render: (x) => `<span style="font-size:12px;font-weight:600">${esc(x.library_name || '')}</span><div style="font-size:11px">${x.framework_version ? `<span class="tag t-gray" style="font-size:10px">${esc(x.framework_version)}</span> ` : ''}<span class="mono btag" style="color:var(--sub)" title="${esc(x.branch_name || '')}">${esc(x.branch_name || '')}</span></div>` },
+  { key: 'library', label: '库 / 分支', sortable: true, cls: 'lib-col', render: (x) => `<span style="font-size:12px;font-weight:600">${esc(x.library_name || '')}</span><div style="font-size:11px">${x.framework_version ? `<span class="tag t-gray" style="font-size:10px">${esc(x.framework_version)}</span> ` : ''}<span class="mono btag" style="color:var(--sub)" title="${esc(x.branch_name || '')}">${esc(x.branch_name || '')}</span></div>` },
   { key: 'vendor', label: '归属方', render: (x) => vendorTag((PG._afVendor || {})[x.library_id]) },
   { key: 'problem_type', label: '扫描类型', render: (x) => problemTypeTag(x.problem_type) },
   { key: 'severity', label: '等级', sortable: true, render: (x) => x.dev_severity ? severityTag(x.dev_severity) : '' },
@@ -3492,7 +3492,7 @@ const TS_COLUMNS = [
   { key: 'title', label: '标题', cls: 'desc-cell', render: (c) => {
       let steps = [], expected = '';
       try { const raw = JSON.parse(c.raw || '{}'); steps = raw.steps || []; expected = raw.expected_result || ''; } catch {}
-      return `${esc(c.title)}
+      return `<div class="clamp2">${esc(c.title)}</div>
         ${steps.length ? `<div style="font-size:12px;color:var(--sub)">${steps.map((st, i) => `${i + 1}. ${esc(st.action || st.checkpoint || '')}`).join('<br>')}</div>` : ''}
         ${expected ? `<div style="font-size:12px;color:var(--sub)">预期：${esc(expected)}</div>` : ''}`;
     } },
@@ -3605,11 +3605,11 @@ PG.prFilter = PG.prFilter || { library_id: '', lib_type: '', vendor: '', tags: [
 const PR_COLUMNS = [
   { key: 'title', label: 'PR', sortable: true, sortVal: (p) => p.pr_title || p.pr_url, cls: 'desc-cell', title: (p) => p.pr_title || p.pr_url, render: (p) => `<div class="clamp2"><b>${esc(p.pr_title || p.pr_url)}</b></div><div class="mono" style="font-size:11px">${safeUrl(p.pr_url) ? `<a href="${esc(p.pr_url)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">${esc(p.pr_url.replace(/^https?:\/\//, ''))}</a>` : esc(p.pr_url)}</div>` },
   { key: 'author', label: '作者', sortable: true, sortVal: (p) => p.pr_author || '', render: (p) => esc(aliasName(p.pr_author)) },
-  { key: 'library', label: '库 / 目标分支', sortable: true, sortVal: (p) => p.library_name, render: (p) => `<span class="lib-flt" onclick="event.stopPropagation();prFilterLib('${p.library_id}')">${esc(p.library_name)}</span><div class="mono" style="font-size:11px">${esc(p.target_branch || '')}</div>` },
+  { key: 'library', label: '库 / 目标分支', sortable: true, sortVal: (p) => p.library_name, cls: 'lib-col', render: (p) => `<span class="lib-flt" onclick="event.stopPropagation();prFilterLib('${p.library_id}')">${esc(p.library_name)}</span><div class="mono" style="font-size:11px">${esc(p.target_branch || '')}</div>` },
   { key: 'vendor', label: '归属方', sortable: true, sortVal: (p) => p._vendor || '', render: (p) => vendorTag(p._vendor) },
   { key: 'reviewer', label: '评审人', sortable: true, sortVal: (p) => p._reviewer || '', render: (p) => p._reviewer ? esc(p._reviewer) : '<span class="mono">—</span>' },
-  { key: 'group', label: '关联修复组', render: (p) => p.fix_group_id
-    ? `<span class="link" onclick="event.stopPropagation();go('#/fixgroup/${p.fix_group_id}')">${esc(p.fix_group_title || p.fix_group_id.slice(0, 8))}</span>` : '<span class="mono">—</span>' },
+  { key: 'group', label: '关联修复组', cls: 'desc-cell', render: (p) => p.fix_group_id
+    ? `<div class="clamp2"><span class="link" onclick="event.stopPropagation();go('#/fixgroup/${p.fix_group_id}')">${esc(p.fix_group_title || p.fix_group_id.slice(0, 8))}</span></div>` : '<span class="mono">—</span>' },
   { key: 'status', label: '状态', sortable: true, sortVal: (p) => p.status, render: (p) => prStatusTag(p.status) },
   { key: 'upstream', label: '原库测试', render: (p) => upstreamResultTag(p.upstream_test_result) + (p.upstream_test_note ? `<div style="font-size:12px;color:var(--sub)" title="${esc(p.upstream_test_note)}">${esc(p.upstream_test_note.slice(0, 30))}</div>` : '') + confirmSub(p.updated_by, p.upstream_test_at) },
   { key: 'submitted_at', label: '录入', sortable: true, sortVal: (p) => p.submitted_at, cls: 'mono muted', render: (p) => fmtTime(p.submitted_at) + (p.submitted_by ? `<div style="font-size:11px">${esc(p.submitted_by)}</div>` : '') },
@@ -3820,14 +3820,14 @@ async function loadMemberStats() {
         - (a.findings_dev + a.findings_test + a.demo_dev + a.demo_test + a.bb_dev + a.bb_test + a.gb_dev + a.gb_test))
       .map((m) => `<tr>
         <td><b>${esc(m.username)}</b></td>
-        <td>${m.findings_dev || '—'}</td><td>${m.findings_test || '—'}</td>
-        <td>${m.demo_dev || '—'}</td><td>${m.demo_test || '—'}</td>
         <td>${m.bb_dev || '—'}</td><td>${m.bb_test || '—'}</td>
         <td>${m.gb_dev || '—'}</td><td>${m.gb_test || '—'}</td>
+        <td>${m.demo_dev || '—'}</td><td>${m.demo_test || '—'}</td>
+        <td>${m.findings_dev || '—'}</td><td>${m.findings_test || '—'}</td>
         <td>${m.suite_dev || '—'}</td><td>${m.suite_test || '—'}</td>
         <td>${m.groups_confirmed || '—'}</td><td>${m.prs_submitted || '—'}</td><td>${m.prs_authored || '—'}</td></tr>`).join('');
     el.innerHTML = `<table>
-      <tr><th>成员</th><th>白盒问题(开)</th><th>白盒问题(测·历史)</th><th>白盒用例(开)</th><th>白盒用例(测)</th><th>黑盒用例(开)</th><th>黑盒用例(测)</th><th>灰盒用例(开)</th><th>灰盒用例(测)</th><th>自验测试集</th><th>验证测试集</th><th>确认修复组</th><th>录入 PR</th><th>PR 作者</th></tr>
+      <tr><th>成员</th><th>黑盒用例(开)</th><th>黑盒用例(测)</th><th>灰盒用例(开)</th><th>灰盒用例(测)</th><th>白盒用例(开)</th><th>白盒用例(测)</th><th>白盒问题(开)</th><th>白盒问题(测·历史)</th><th>自验测试集</th><th>验证测试集</th><th>确认修复组</th><th>录入 PR</th><th>PR 作者</th></tr>
       ${rows || emptyRow(14)}
     </table>`;
   } catch {}
@@ -3869,7 +3869,7 @@ async function pageStats() {
       return true;
     });
     const matrixRows = matrixFiltered.map((m) => `<tr>
-      <td>${esc(m.library)}</td><td class="mono">${esc(m.batch_label)}</td>
+      <td class="lib-col">${esc(m.library)}</td><td class="mono mono-cell">${esc(m.batch_label)}</td>
       <td class="mono">${m.bb_total}</td><td class="mono">${m.gb_total}</td><td class="mono">${m.demo_total}</td><td>${m.found}</td>
       <td>${m.valid}</td>
       <td class="mono">${m.case_test_pass}/${m.case_total} · ${m.case_dev_pass}/${m.case_total}</td>
@@ -3880,29 +3880,11 @@ async function pageStats() {
       <div class="hint blue" style="display:flex;align-items:center">过程漏斗：扫描 → 确认 → 修复 → 验证 → 合入，黑盒用例 / 灰盒用例 / 白盒用例 / 白盒问题 四线分列，纵览各阶段流转与流失。
         <div class="spacer"></div>
         ${stVendorItem}
-        <a class="btn btn-sm" href="/api/export/whitebox.xlsx?vendor=${encodeURIComponent(PG.statsVendor)}">导出白盒${PG.statsVendor ? '' : '全量'}</a>
+        <a class="btn btn-sm" href="/api/export/blackbox.xlsx?vendor=${encodeURIComponent(PG.statsVendor)}">导出黑盒${PG.statsVendor ? '' : '全量'}</a>
+        <a class="btn btn-sm" href="/api/export/graybox.xlsx?vendor=${encodeURIComponent(PG.statsVendor)}" style="margin-left:8px">导出灰盒${PG.statsVendor ? '' : '全量'}</a>
         <a class="btn btn-sm" href="/api/export/demo.xlsx?vendor=${encodeURIComponent(PG.statsVendor)}" style="margin-left:8px">导出Demo${PG.statsVendor ? '' : '全量'}</a>
-        <a class="btn btn-sm" href="/api/export/blackbox.xlsx?vendor=${encodeURIComponent(PG.statsVendor)}" style="margin-left:8px">导出黑盒${PG.statsVendor ? '' : '全量'}</a>
-        <a class="btn btn-sm" href="/api/export/graybox.xlsx?vendor=${encodeURIComponent(PG.statsVendor)}" style="margin-left:8px">导出灰盒${PG.statsVendor ? '' : '全量'}</a></div>
+        <a class="btn btn-sm" href="/api/export/whitebox.xlsx?vendor=${encodeURIComponent(PG.statsVendor)}" style="margin-left:8px">导出白盒${PG.statsVendor ? '' : '全量'}</a></div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;align-items:start">
-        <div class="card"><div class="card-h"><b>白盒问题漏斗</b><span class="mono">${scopeText}</span></div><div class="card-b">
-          ${funRow('扫描发现', w.total, w.total)}
-          ${funRow('确认有效', w.dev_valid, w.total)}
-          ${funRow('挂修复组', w.linked, w.total)}
-          ${funRow('修复完成', w.fix_done, w.total)}
-          ${funRow('验证通过', w.verified, w.total, green)}
-          ${funRow('PR 已提交', w.pr_submitted, w.total, purple)}
-          ${funRow('已合入', w.merged, w.total, purple)}
-          ${funRow('原库测试通过', w.upstream_passed, w.total, 'var(--ok)')}
-        </div></div>
-        <div class="card"><div class="card-h"><b>白盒用例漏斗</b><span class="mono">${f.demo.total} 用例</span></div><div class="card-b">
-          ${funRow('生成用例', f.demo.total, f.demo.total)}
-          ${funRow('编译成功', f.demo.compile_ok, f.demo.total)}
-          ${funRow('开发通过', f.demo.dev_pass, f.demo.total)}
-          ${funRow('测试通过', f.demo.test_pass, f.demo.total)}
-          ${funRow('关联问题', f.demo.linked_issue, f.demo.total, red)}
-          ${funRow('随修复闭环', f.demo.closed, f.demo.total, 'var(--ok)')}
-        </div></div>
         <div class="card"><div class="card-h"><b>黑盒用例漏斗</b><span class="mono">${bb.total} 用例</span></div><div class="card-b">
           ${funRow('生成用例', bb.total, bb.total)}
           ${funRow('编译成功', bb.compile_ok, bb.total)}
@@ -3919,16 +3901,34 @@ async function pageStats() {
           ${funRow('关联问题', gb.linked_issue, gb.total, red)}
           ${funRow('随修复闭环', gb.closed, gb.total, 'var(--ok)')}
         </div></div>
-      </div>
+      <div class="card"><div class="card-h"><b>白盒用例漏斗</b><span class="mono">${f.demo.total} 用例</span></div><div class="card-b">
+          ${funRow('生成用例', f.demo.total, f.demo.total)}
+          ${funRow('编译成功', f.demo.compile_ok, f.demo.total)}
+          ${funRow('开发通过', f.demo.dev_pass, f.demo.total)}
+          ${funRow('测试通过', f.demo.test_pass, f.demo.total)}
+          ${funRow('关联问题', f.demo.linked_issue, f.demo.total, red)}
+          ${funRow('随修复闭环', f.demo.closed, f.demo.total, 'var(--ok)')}
+        </div></div>
+        <div class="card"><div class="card-h"><b>白盒问题漏斗</b><span class="mono">${scopeText}</span></div><div class="card-b">
+          ${funRow('扫描发现', w.total, w.total)}
+          ${funRow('确认有效', w.dev_valid, w.total)}
+          ${funRow('挂修复组', w.linked, w.total)}
+          ${funRow('修复完成', w.fix_done, w.total)}
+          ${funRow('验证通过', w.verified, w.total, green)}
+          ${funRow('PR 已提交', w.pr_submitted, w.total, purple)}
+          ${funRow('已合入', w.merged, w.total, purple)}
+          ${funRow('原库测试通过', w.upstream_passed, w.total, 'var(--ok)')}
+        </div></div>
+        </div>
       <div class="card" style="grid-column:1/3"><div class="card-h"><b>成员产出</b><span class="mono">双角色确认/执行/验证/录入归因</span></div><div class="card-b" style="padding:0" id="memberStats"><div class="empty">加载中…</div></div></div>
       <div class="card"><div class="card-h"><b>按库过程矩阵</b><span class="mono">发现 → 确认 → 用例执行 → 修复 → 验证 → 合入 → 原库通过；前四列为各类型条目数（0=上游该阶段无产物）</span><div class="spacer"></div>
         <select id="st_type" style="width:auto" onchange="PG.statsType=this.value;pageStats()">${libTypeOpts(stType)}</select>
         <select id="st_tag" style="width:auto" onchange="PG.statsTag=this.value;pageStats()"><option value="">全部标签</option>${libTagOptions(stLibs).map((t) => `<option value="${esc(t)}" ${stTag === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
       </div><div class="card-b" style="padding:0">
-      <table>
+      <div class="tbl-wrap"><table>
         <tr><th>库</th><th>批次</th><th>黑盒</th><th>灰盒</th><th>白盒Demo</th><th>白盒问题</th><th>确认有效</th><th>用例通过(测/开)</th><th>修复完成</th><th>验证通过</th><th>PR/合入</th><th>原库通过</th></tr>
         ${matrixRows || emptyRow(12)}
-      </table>
+      </table></div>
       </div></div>`);
     if (_s !== PG._seq) return;
     const stv = document.getElementById('st_vendor');
@@ -3947,7 +3947,7 @@ PG.admExpand = PG.admExpand || {};
 // ADM_COLUMNS 库管理合并表（库行可展开批次子表；原同步状态表/库管理表合并为一个）
 const ADM_COLUMNS = [
   { key: '_exp', label: '', always: true, thStyle: 'width:28px', render: (l) => `<span style="cursor:pointer;color:var(--sub)">${PG.admExpand[l.id] ? '▾' : '▸'}</span>` },
-  { key: 'name', label: '库', sortable: true, sortVal: (l) => l.name, render: (l) => `<b>${esc(l.name)}</b> ${l.auto_registered ? tag('t-warn', '自动发现·待确认') : ''}<div class="mono" style="font-size:11px">${esc((l.private_repo_url || '').replace(/^https?:\/\//, ''))}</div>` },
+  { key: 'name', label: '库', sortable: true, sortVal: (l) => l.name, cls: 'lib-col', render: (l) => `<b>${esc(l.name)}</b> ${l.auto_registered ? tag('t-warn', '自动发现·待确认') : ''}<div class="mono" style="font-size:11px">${esc((l.private_repo_url || '').replace(/^https?:\/\//, ''))}</div>` },
   { key: 'vendor', label: '归属方', sortable: true, sortVal: (l) => l.vendor_name || '', render: (l) => l.vendor_name ? tag('t-purple', l.vendor_name) : tag('t-gray', '平台方') },
   { key: 'type', label: '类型', sortable: true, sortVal: (l) => l.project_type || '', render: (l) => l.project_type ? tag('t-pri', l.project_type.toUpperCase()) : '—' },
   { key: 'tags', label: '标签', render: (l) => tagsHTML(l.tags) },
@@ -3964,11 +3964,11 @@ const ADM_COLUMNS = [
 LISTCOLS.admin_libs = { label: 'admin · 库管理（含批次同步）', columns: ADM_COLUMNS.filter((c) => !c.always) };
 // ADM_BATCH_COLUMNS 批次管理平铺表（批次视角；库管理卡的补充视图）
 const ADM_BATCH_COLUMNS = [
-  { key: 'library', label: '库', sortable: true, sortVal: (b) => (b._lib || {}).name || '', render: (b) => esc((b._lib || {}).name || '—') },
+  { key: 'library', label: '库', sortable: true, sortVal: (b) => (b._lib || {}).name || '', cls: 'lib-col', render: (b) => esc((b._lib || {}).name || '—') },
   { key: 'vendor', label: '归属方', sortable: true, sortVal: (b) => (b._lib || {}).vendor_name || '', render: (b) => vendorTag((b._lib || {}).vendor_name) },
   { key: 'branch', label: '分支', sortable: true, sortVal: (b) => b.branch_name, cls: 'mono', render: (b) => `<span class="link btag" title="${esc(b.branch_name)}" onclick="go('#/batch/${b.id}')">${esc(b.branch_name)}</span>${b.auto_registered ? ' ' + tag('t-warn', '待确认') : ''}` },
   { key: 'ver', label: '版本 · 日期', render: (b) => `<span class="mono" style="font-size:11px">${esc(b.framework_version || '—')} · ${esc(b.batch_date || '—')}</span>` },
-  { key: 'product_path', label: '产物路径', cls: 'mono', render: (b) => esc(b.product_path || '—') },
+  { key: 'product_path', label: '产物路径', cls: 'mono mono-cell', render: (b) => esc(b.product_path || '—') },
   { key: 'pushed_by', label: '推送人', sortable: true, sortVal: (b) => b.pushed_by || '', render: (b) => b.pushed_by ? esc(aliasName(b.pushed_by)) : '<span class="mono">—</span>' },
   { key: 'last_synced_at', label: '上次同步', sortable: true, sortVal: (b) => b.last_synced_at || 0, cls: 'mono muted', render: (b) => fmtTime(b.last_synced_at) },
   { key: 'sync_status', label: '状态', sortable: true, sortVal: (b) => b.sync_status || '', render: (b) => syncStatusTag(b.sync_status) },
@@ -4099,7 +4099,7 @@ function renderAdmin(_s) {
               <div class="f-actions"><button class="btn btn-sm" onclick="PG.admLibFilter={type:'',vendor:'',status:'',tags:[],auto:'',q:'',sort:'',desc:false};renderAdmin()">清空</button></div>
             </div>
           </div>
-          <div id="admLibBox"><table><tr>${thRow}</tr>${rows || `<tr><td colspan="${cols.length}" class="empty">暂无数据</td></tr>`}</table></div>
+          <div id="admLibBox" class="tbl-wrap"><table><tr>${thRow}</tr>${rows || `<tr><td colspan="${cols.length}" class="empty">暂无数据</td></tr>`}</table></div>
         </div>` : ''}
       </div>
       <div class="card">
@@ -4227,7 +4227,7 @@ function renderAccounts(_s) {
           <td><b>${esc(q.username)}</b></td>
           <td>${q.org === 'vendor' ? tag('t-purple', esc(q.vendor_name || '供应商')) : tag('t-pri', '平台方')}</td>
           <td>${esc(roleName(q.role))}</td>
-          <td class="desc-cell" title="${esc(q.reason || '')}">${esc(q.reason || '—')}</td>
+          <td class="desc-cell" title="${esc(q.reason || '')}"><div class="clamp2">${esc(q.reason || '—')}</div></td>
           <td class="mono">${fmtTime(q.created_at)}</td>
           <td>${q.status === 'pending' ? tag('t-warn', '待审批') : q.status === 'approved' ? tag('t-ok', '已通过') : tag('t-bad', '已驳回')}${q.reject_reason ? ` <span class="mono" title="${esc(q.reject_reason)}">ⓘ</span>` : ''}</td>
           <td style="white-space:nowrap">${q.status === 'pending'
@@ -4392,7 +4392,7 @@ async function pageVendorAcct() {
           ${reqs.map((q) => `<tr>
             <td><b>${esc(q.username)}</b></td>
             <td>${esc(roleName(q.role))}</td>
-            <td class="desc-cell" title="${esc(q.reason || '')}">${esc(q.reason || '—')}</td>
+            <td class="desc-cell" title="${esc(q.reason || '')}"><div class="clamp2">${esc(q.reason || '—')}</div></td>
             <td class="mono">${fmtTime(q.created_at)}</td>
             <td>${q.status === 'pending' ? tag('t-warn', '待审批') : q.status === 'approved' ? tag('t-ok', '已通过') : tag('t-bad', '已驳回')}${q.reject_reason ? ` <span class="mono" title="${esc(q.reject_reason)}">ⓘ</span>` : ''}</td>
             <td style="white-space:nowrap">${q.status === 'pending'
