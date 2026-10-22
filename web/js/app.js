@@ -131,8 +131,10 @@ function tableHTML(listKey, columns, rows, sortState, rowAttrs) {
     const arrow = sortState.sort === c.key ? (sortState.desc ? ' ▾' : ' ▴') : '';
     return `<th data-sort="${c.key}" style="${c.thStyle || ''}">${esc(c.label)}${arrow}</th>`;
   };
-  const body = rows.map((r) => `<tr ${rowAttrs ? rowAttrs(r) : ''}>${cols.map((c) =>
-    `<td class="${c.cls || ''}"${c.title ? ` title="${esc(c.title(r))}"` : ''}>${c.render(r)}</td>`).join('')}</tr>`).join('');
+  const body = rows.map((r) => r.__grp
+    ? `<tr class="grp-row"><td colspan="${Math.max(1, cols.length)}">${esc(r.__grp)} <span class="mono">${r.__n} 条</span></td></tr>`
+    : `<tr ${rowAttrs ? rowAttrs(r) : ''}>${cols.map((c) =>
+      `<td class="${c.cls || ''}"${c.title ? ` title="${esc(c.title(r))}"` : ''}>${c.render(r)}</td>`).join('')}</tr>`).join('');
   const tcls = (LISTCOLS[listKey] && LISTCOLS[listKey].tableCls) || '';
   return `<div class="tbl-wrap"><table class="${tcls}"><tr>${cols.map(th).join('')}</tr>${body || `<tr><td colspan="${Math.max(1, cols.length)}" class="empty">暂无数据</td></tr>`}</table></div>`;
 }
@@ -2980,7 +2982,7 @@ async function pageFixGroups() {
       (!ff.ai.length || ff.ai.some((v) => v === 'none' ? !g.ai_precheck_status : g.ai_precheck_status === v)) &&
       (!ff.library_id || g.library_id === ff.library_id) &&
       (!ff.lib_type || lt[g.library_id] === ff.lib_type) &&
-      (!ff.author || (g.authors || []).join(' ').toLowerCase().includes(ff.author.toLowerCase())) &&
+      (!ff.author || (g.authors || []).map((a) => a + ' ' + aliasName(a)).join(' ').toLowerCase().includes(ff.author.toLowerCase())) &&
       (!ff.batch || (g.batch_labels || []).join(' ').toLowerCase().includes(ff.batch.toLowerCase())) &&
       (!ff.q || g.title.toLowerCase().includes(ff.q.toLowerCase())));
     const sorted = applyClientSort(list, FG_COLUMNS, ff);
@@ -3599,7 +3601,7 @@ PG.prFilter = PG.prFilter || { library_id: '', lib_type: '', vendor: '', tags: [
 const PR_COLUMNS = [
   { key: 'title', label: 'PR', sortable: true, sortVal: (p) => p.pr_title || p.pr_url, cls: 'desc-cell', title: (p) => p.pr_title || p.pr_url, render: (p) => `<div class="clamp2"><b>${esc(p.pr_title || p.pr_url)}</b></div><div class="mono" style="font-size:11px">${safeUrl(p.pr_url) ? `<a href="${esc(p.pr_url)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">${esc(p.pr_url.replace(/^https?:\/\//, ''))}</a>` : esc(p.pr_url)}</div>` },
   { key: 'author', label: '作者', sortable: true, sortVal: (p) => p.pr_author || '', render: (p) => esc(aliasName(p.pr_author)) },
-  { key: 'library', label: '库 / 目标分支', sortable: true, sortVal: (p) => p.library_name, render: (p) => `${esc(p.library_name)}<div class="mono" style="font-size:11px">${esc(p.target_branch || '')}</div>` },
+  { key: 'library', label: '库 / 目标分支', sortable: true, sortVal: (p) => p.library_name, render: (p) => `<span class="lib-flt" onclick="event.stopPropagation();prFilterLib('${p.library_id}')">${esc(p.library_name)}</span><div class="mono" style="font-size:11px">${esc(p.target_branch || '')}</div>` },
   { key: 'vendor', label: '归属方', sortable: true, sortVal: (p) => p._vendor || '', render: (p) => vendorTag(p._vendor) },
   { key: 'reviewer', label: '评审人', sortable: true, sortVal: (p) => p._reviewer || '', render: (p) => p._reviewer ? esc(p._reviewer) : '<span class="mono">—</span>' },
   { key: 'group', label: '关联修复组', render: (p) => p.fix_group_id
@@ -3611,6 +3613,11 @@ const PR_COLUMNS = [
     ${canDevRow(p.library_id) && p.writable !== false ? `<button class="btn btn-sm" onclick="event.stopPropagation();delPR('${p.id}')">删</button>` : ''}` },
 ];
 LISTCOLS.prs = { label: '目标库 PR', columns: PR_COLUMNS.filter((c) => c.key !== '_act') };
+// prFilterLib 点库名一键按此库筛选（列表页库列悬停有气泡提示）
+function prFilterLib(id) {
+  PG.prFilter.library_id = id;
+  pagePRs();
+}
 async function pagePRs() {
   const _s = PG._seq;
   setNav('prs'); setCrumb('目标库 PR');
@@ -3637,14 +3644,27 @@ async function pagePRs() {
       (!pf.status.length || pf.status.includes(p.status)) &&
       (!pf.result.length || pf.result.includes(p.upstream_test_result || '待定')) &&
       (!pf.branch || (p.target_branch || '').toLowerCase().includes(pf.branch.toLowerCase())) &&
-      (!pf.q || (p.pr_title + p.pr_url + (p.pr_author || '')).toLowerCase().includes(pf.q.toLowerCase())));
+      (!pf.q || (p.pr_title + p.pr_url + (p.pr_author || '') + ' ' + aliasName(p.pr_author)).toLowerCase().includes(pf.q.toLowerCase())));
     const sorted = applyClientSort(filtered, PR_COLUMNS, pf);
+    // 按库分组排列：组按库名升序，组内沿用当前排序（全局排序后分组，组内相对序即排序键序）；
+    // 组间插分隔行（tableHTML 识别 __grp 渲染分组头）
+    const byLib = new Map();
+    sorted.forEach((p) => {
+      const k = p.library_name || '(未知库)';
+      if (!byLib.has(k)) byLib.set(k, []);
+      byLib.get(k).push(p);
+    });
+    const groupedRows = [];
+    [...byLib.keys()].sort((a, b) => a.localeCompare(b, 'zh')).forEach((k) => {
+      const g = byLib.get(k);
+      groupedRows.push({ __grp: k, __n: g.length });
+      groupedRows.push(...g);
+    });
     // 待我评审：评审人=我 且 状态=评审中（按钮一键进入该口径）
     const myPending = prs.filter((p) => p._reviewer === me.username && p.status === '评审中').length;
     const myActive = pf.reviewer === me.username && pf.status.length === 1 && pf.status[0] === '评审中';
     renderIntoS(_s, `
       <div class="filter-bar">
-        <button class="btn btn-sm ${myActive ? 'btn-pri' : ''}" id="prMyReview" title="一键筛选：评审人=我 + 状态=评审中">待我评审 <b>${myPending}</b></button>
         ${fItem('库', `<input type="hidden" id="pr_lib_f">${pickHTML('prLib', typeLibs(libs, lt, pf.lib_type).map((l) => ({ id: l.id, name: l.name })), pf.library_id, '全部', (id) => { document.getElementById('pr_lib_f').value = id; })}`)}
         ${fItem('库类型', `<select id="pr_type" style="width:auto">${libTypeOpts(pf.lib_type || '')}</select>`)}
         ${vendorFilterHTML('pr_vendor', libs, pf.vendor)}
@@ -3657,13 +3677,14 @@ async function pagePRs() {
         <div class="f-actions">
           <button class="btn btn-pri btn-sm" id="prApply">筛选</button>
           <button class="btn btn-sm" id="prClear">清空</button>
+          <button class="btn btn-sm ${myActive ? 'btn-pri' : ''}" id="prMyReview" title="一键筛选：评审人=我 + 状态=评审中">待我评审 <b>${myPending}</b></button>
           ${canDev() ? '<button class="btn btn-sm" onclick="openAddPR()">+ 录入 PR</button>' : ''}
         </div>
       </div>
       <div class="card">
         <div class="card-h"><b>目标库 PR（人工录入 + 白名单自动拉取）<span class="mono" style="font-weight:400"> ${filtered.length} / ${prs.length} 条</span></b></div>
         <div class="card-b" style="padding:0" id="prTableBox">
-        ${tableHTML('prs', PR_COLUMNS, sorted, pf)}
+        ${tableHTML('prs', PR_COLUMNS, groupedRows, pf)}
         <div style="padding:8px 12px;font-size:12px;color:var(--sub)">原库测试「不通过」时关联修复组自动重开为修复中；PR 被原库拒绝（未合入关闭）时，请开发在修复组手动「重开」。</div>
         </div>
       </div>`);
