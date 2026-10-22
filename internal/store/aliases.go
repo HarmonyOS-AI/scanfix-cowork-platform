@@ -79,7 +79,7 @@ func (s *Store) GetUserAlias(ctx context.Context, id string) (*UserAlias, error)
 // 修复/PR 白名单按库归属取并集用（权限设计 §10：已分配库=供应商名册 ∪ 我方名册）。
 func (s *Store) VendorAliasKeys(ctx context.Context, vendorID string) ([]string, error) {
 	rows, err := s.DB.QueryContext(ctx, `
-		SELECT COALESCE(gitcode_login,''), COALESCE(git_author,'')
+		SELECT COALESCE(gitcode_login,''), COALESCE(git_author,''), platform_username
 		FROM user_aliases WHERE deleted_at IS NULL AND org='vendor' AND vendor_id=?`, vendorID)
 	if err != nil {
 		return nil, err
@@ -87,8 +87,8 @@ func (s *Store) VendorAliasKeys(ctx context.Context, vendorID string) ([]string,
 	defer rows.Close()
 	out := []string{}
 	for rows.Next() {
-		var login, git string
-		if err := rows.Scan(&login, &git); err != nil {
+		var login, git, uname string
+		if err := rows.Scan(&login, &git, &uname); err != nil {
 			return nil, err
 		}
 		if login = strings.ToLower(strings.TrimSpace(login)); login != "" {
@@ -96,6 +96,10 @@ func (s *Store) VendorAliasKeys(ctx context.Context, vendorID string) ([]string,
 		}
 		if git = strings.ToLower(strings.TrimSpace(git)); git != "" {
 			out = append(out, git)
+		}
+		// gitcode 新账号的 PR user.login 可能是中文名（与平台用户名一致），一并入匹配键
+		if uname = strings.ToLower(strings.TrimSpace(uname)); uname != "" {
+			out = append(out, uname)
 		}
 	}
 	return out, rows.Err()

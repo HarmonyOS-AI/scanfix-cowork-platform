@@ -285,10 +285,11 @@ async function loadAliases() {
     api('/api/meta/problem-types').catch(() => null),
   ]);
   PG.aliases = aliases; PG.problemTypes = problemTypes;
-  PG.aliasByLogin = {}; PG.aliasByGit = {};
+  PG.aliasByLogin = {}; PG.aliasByGit = {}; PG.aliasByUser = {};
   (PG.aliases || []).forEach((a) => {
     if (a.gitcode_login) PG.aliasByLogin[a.gitcode_login.toLowerCase()] = a.platform_username;
     if (a.git_author) PG.aliasByGit[a.git_author.toLowerCase()] = a.platform_username;
+    if (a.gitcode_login) PG.aliasByUser[a.platform_username.toLowerCase()] = a.gitcode_login;
   });
 }
 // aliasVendorName 映射行的归属供应商名（账号管理页账户映射表「归属」列；PG.admVendors 由该页加载）
@@ -334,14 +335,17 @@ async function addPtypeQuick(selId) {
   } catch (err) { alert(err.message); }
 }
 
-// aliasName：login/git author → 「平台名（原名）」；未映射原样返回
+// aliasName：login/git author/平台用户名 → 「平台名（原名）」；未映射原样返回
 // 供应商视角不套映射（权限设计 §10 拍板：供应商全站只显示原始 git id/登录名）
 function aliasName(name) {
   if (!name) return '—';
   if (isVendor()) return name;
   const k = name.toLowerCase();
   const hit = (PG.aliasByLogin && PG.aliasByLogin[k]) || (PG.aliasByGit && PG.aliasByGit[k]);
-  return hit ? `${hit}（${name}）` : name;
+  if (hit) return `${hit}（${name}）`;
+  // 反方向：gitcode login 本身是中文名时，原始值=平台用户名，括号补 login（如 张示例（demo_gitcode））
+  const lg = PG.aliasByUser && PG.aliasByUser[k];
+  return lg ? `${name}（${lg}）` : name;
 }
 
 // FW_VERSIONS 框架版本候选（按库类型；分支命名不统一，datalist 仅作候选可自由输入）

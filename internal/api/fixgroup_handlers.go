@@ -2,6 +2,7 @@
 package api
 
 import (
+	"log/slog"
 	"net/http"
 	"sort"
 	"sync"
@@ -444,9 +445,23 @@ func (s *Server) groupPRCommits(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, items)
 }
 
-// regroupPRs POST /api/admin/regroup-prs（admin）：存量 PR 组按 TitleSimilar 重排并组
-//（链接/PR 随迁目标组并去重，人工确认保留在目标组；源组软删）。
+// regroupPRs POST /api/admin/regroup-prs（admin）：先补挂无组 PR（人工录入未建组的，自动建组/并入同标题组），
+// 再把存量 PR 组按 TitleSimilar 重排并组（链接/PR 随迁目标组并去重，人工确认保留在目标组；源组软删）。
 func (s *Server) regroupPRs(w http.ResponseWriter, r *http.Request) {
+	// 第一步：无组 PR 补挂（人工录入直插时未走建组路径的存量修复）
+	ungrouped, err := s.st.ListUngroupedPRs(r.Context())
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	attached := 0
+	for _, p := range ungrouped {
+		if _, err := prsync.AttachManualPRGroup(r.Context(), s.st, p.LibraryID, p.PRURL, p.Title, p.Branch); err != nil {
+			slog.Error("重排补挂失败", "pr", p.PRURL, "err", err.Error())
+			continue
+		}
+		attached++
+	}
 	groups, err := s.st.ListFixGroups(r.Context(), "", "", store.LibScope{})
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -486,6 +501,6 @@ func (s *Server) regroupPRs(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	s.st.Audit(r.Context(), auth.FromContext(r.Context()).Username, "regroup_prs", "fix_group", "", map[string]int{"merged": merged})
-	writeJSON(w, 200, map[string]int{"merged": merged})
+	s.st.Audit(r.Context(), auth.FromContext(r.Context()).Username, "regroup_prs", "fix_group", "", map[string]int{"merged": merged, "attached": attached})
+	writeJSON(w, 200, map[string]int{"merged": merged, "attached": attached})
 }

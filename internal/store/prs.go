@@ -347,3 +347,34 @@ func (s *Store) DeletePR(ctx context.Context, id string) (bool, error) {
 	n, _ := res.RowsAffected()
 	return n > 0, nil
 }
+
+// UngroupedPR 未挂组（或挂到已删组）的 PR（重排修复用）。
+type UngroupedPR struct {
+	ID        string
+	LibraryID string
+	PRURL     string
+	Title     string
+	Branch    string
+}
+
+// ListUngroupedPRs 全平台未挂存活组的 PR（fix_group_id 为空或指向已删组）。
+func (s *Store) ListUngroupedPRs(ctx context.Context) ([]UngroupedPR, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT p.id, p.library_id, p.pr_url, COALESCE(p.pr_title,''), COALESCE(p.target_branch,'')
+		FROM upstream_prs p
+		WHERE p.deleted_at IS NULL AND (COALESCE(p.fix_group_id,'')=''
+		  OR NOT EXISTS(SELECT 1 FROM fix_groups g WHERE g.id=p.fix_group_id AND g.deleted_at IS NULL))`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []UngroupedPR{}
+	for rows.Next() {
+		var p UngroupedPR
+		if err := rows.Scan(&p.ID, &p.LibraryID, &p.PRURL, &p.Title, &p.Branch); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}

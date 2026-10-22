@@ -5,12 +5,22 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 
 	"scanfix/internal/auth"
+	"scanfix/internal/prsync"
 	"scanfix/internal/store"
 )
+
+// derefStr 可空字符串字段取值（nil→""）。
+func derefStr(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
 
 // listPRs GET /api/upstream-prs?library_id=（可见集 ∩ 请求参数；行级 writable 下发）
 func (s *Server) listPRs(w http.ResponseWriter, r *http.Request) {
@@ -76,6 +86,15 @@ func (s *Server) createPR(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
+	}
+	// 人工录入未选组时自动建组/挂组（与自动拉取同口径；失败不阻断录入，重排 PR 组可兜底）
+	if (in.FixGroupID == nil || *in.FixGroupID == "") && in.LibraryID != nil {
+		gid, gerr := prsync.AttachManualPRGroup(r.Context(), s.st, *in.LibraryID, *in.PRURL, derefStr(in.PRTitle), derefStr(in.TargetBranch))
+		if gerr != nil {
+			slog.Error("录入 PR 自动建组失败", "pr", *in.PRURL, "err", gerr.Error())
+		} else if gid != "" {
+			p.FixGroupID = gid
+		}
 	}
 	s.st.Audit(r.Context(), id.Username, "create", "upstream_pr", p.ID, in)
 	writeJSON(w, 201, p)

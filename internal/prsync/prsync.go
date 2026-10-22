@@ -502,3 +502,37 @@ var versionNoteRe = regexp.MustCompile(`(?i)0\.\d{2}|master|v?\d{2,3}分支`)
 func stripVersionNote(s string) string {
 	return versionNoteRe.ReplaceAllString(s, "")
 }
+
+// AttachManualPRGroup 人工录入 PR 的建组/挂组（与自动拉取 resolvePRGroup 同口径，无 commit sha 故走标题相似）：
+// 同 pr_url 组已存在 → 复用；标题相似并入同库既有 PR 组；否则新建 PR 组并回写 PR 归属。
+// 2026-10-22：人工录入此前不进组建组（管示例/张示例录入 10 个 PR 无组，生产实证）。
+func AttachManualPRGroup(ctx context.Context, st *store.Store, libraryID, prURL, title, base string) (string, error) {
+	if gid, err := st.FindGroupByPRURL(ctx, libraryID, prURL); err != nil || gid != "" {
+		return gid, err
+	}
+	groups, err := st.ListFixGroups(ctx, libraryID, "", store.LibScope{})
+	if err != nil {
+		return "", err
+	}
+	num := 0
+	tail := strings.TrimRight(prURL, "/")
+	if n, err := strconv.Atoi(tail[strings.LastIndex(tail, "/")+1:]); err == nil {
+		num = n
+	}
+	for _, g := range groups {
+		if g.Source != "pr" {
+			continue
+		}
+		if titlesSimilar(title, g.Title) {
+			if err := st.AttachPRToGroup(ctx, g.ID, prURL, num, base, 0); err != nil {
+				return g.ID, err
+			}
+			return g.ID, nil
+		}
+	}
+	gid, err := st.CreatePRGroup(ctx, libraryID, title, prURL, num, base, 0)
+	if err != nil {
+		return "", err
+	}
+	return gid, st.SetPRGroupID(ctx, gid, prURL)
+}
