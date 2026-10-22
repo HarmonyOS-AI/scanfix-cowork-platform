@@ -89,7 +89,11 @@ func (s *Server) createPR(w http.ResponseWriter, r *http.Request) {
 	}
 	// 人工录入未选组时自动建组/挂组（与自动拉取同口径；失败不阻断录入，重排 PR 组可兜底）
 	if (in.FixGroupID == nil || *in.FixGroupID == "") && in.LibraryID != nil {
-		gid, gerr := prsync.AttachManualPRGroup(r.Context(), s.st, *in.LibraryID, *in.PRURL, derefStr(in.PRTitle), derefStr(in.TargetBranch))
+		var pc *prsync.Client
+		if s.pc != nil {
+			pc = prsync.New(s.pc.GitToken())
+		}
+		gid, gerr := prsync.AttachManualPRGroup(r.Context(), s.st, pc, *in.LibraryID, *in.PRURL, derefStr(in.PRTitle), derefStr(in.TargetBranch))
 		if gerr != nil {
 			slog.Error("录入 PR 自动建组失败", "pr", *in.PRURL, "err", gerr.Error())
 		} else if gid != "" {

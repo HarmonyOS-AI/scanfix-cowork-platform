@@ -505,8 +505,9 @@ func stripVersionNote(s string) string {
 
 // AttachManualPRGroup 人工录入 PR 的建组/挂组（与自动拉取 resolvePRGroup 同口径，无 commit sha 故走标题相似）：
 // 同 pr_url 组已存在 → 复用；标题相似并入同库既有 PR 组；否则新建 PR 组并回写 PR 归属。
+// c 非 nil 时顺手拉 PR commit 数（否则组的 commit 列为 0——2026-10-22 管示例录入组实证）。
 // 2026-10-22：人工录入此前不进组建组（管示例/张示例录入 10 个 PR 无组，生产实证）。
-func AttachManualPRGroup(ctx context.Context, st *store.Store, libraryID, prURL, title, base string) (string, error) {
+func AttachManualPRGroup(ctx context.Context, st *store.Store, c *Client, libraryID, prURL, title, base string) (string, error) {
 	if gid, err := st.FindGroupByPRURL(ctx, libraryID, prURL); err != nil || gid != "" {
 		return gid, err
 	}
@@ -519,18 +520,27 @@ func AttachManualPRGroup(ctx context.Context, st *store.Store, libraryID, prURL,
 	if n, err := strconv.Atoi(tail[strings.LastIndex(tail, "/")+1:]); err == nil {
 		num = n
 	}
+	// commit 数尽力拉取（失败=0，下轮自动拉取会补齐）
+	commitCount := 0
+	if c != nil {
+		if owner, repo, err := RepoCoords(prURL); err == nil {
+			if shas, err := c.listPRCommits(ctx, owner, repo, num); err == nil {
+				commitCount = len(shas)
+			}
+		}
+	}
 	for _, g := range groups {
 		if g.Source != "pr" {
 			continue
 		}
 		if titlesSimilar(title, g.Title) {
-			if err := st.AttachPRToGroup(ctx, g.ID, prURL, num, base, 0); err != nil {
+			if err := st.AttachPRToGroup(ctx, g.ID, prURL, num, base, commitCount); err != nil {
 				return g.ID, err
 			}
 			return g.ID, nil
 		}
 	}
-	gid, err := st.CreatePRGroup(ctx, libraryID, title, prURL, num, base, 0)
+	gid, err := st.CreatePRGroup(ctx, libraryID, title, prURL, num, base, commitCount)
 	if err != nil {
 		return "", err
 	}

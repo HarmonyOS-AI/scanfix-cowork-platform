@@ -456,7 +456,7 @@ func (s *Server) regroupPRs(w http.ResponseWriter, r *http.Request) {
 	}
 	attached := 0
 	for _, p := range ungrouped {
-		if _, err := prsync.AttachManualPRGroup(r.Context(), s.st, p.LibraryID, p.PRURL, p.Title, p.Branch); err != nil {
+		if _, err := prsync.AttachManualPRGroup(r.Context(), s.st, nil, p.LibraryID, p.PRURL, p.Title, p.Branch); err != nil {
 			slog.Error("重排补挂失败", "pr", p.PRURL, "err", err.Error())
 			continue
 		}
