@@ -910,7 +910,7 @@ function route() {
 PG.dashFilter = PG.dashFilter || { type: '', vendor: '', owner: '', todo: [], q: '', branch: '', pusher: '', sort: '', desc: false };
 // DASH_COLUMNS 工作台库列表列定义（客户端排序用 sortVal）
 const DASH_COLUMNS = [
-  { key: 'name', label: '库', sortable: true, sortVal: (r) => r.l.name, render: (r) => `<div class="lib-flex"><b style="white-space:nowrap"><a href="${esc(r.href)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">${esc(r.l.name)}</a></b>${r.l.project_type ? libTypeTag(r.l.project_type) : ''}</div><a class="mono" href="${esc(r.href)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()" style="font-size:11px;white-space:nowrap">${esc(r.path)}</a>` },
+  { key: 'name', label: '库', sortable: true, sortVal: (r) => r.l.name, thStyle: 'min-width:250px', render: (r) => `<div class="lib-flex"><b style="white-space:nowrap"><a href="${esc(r.href)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">${esc(r.l.name)}</a></b>${r.l.project_type ? libTypeTag(r.l.project_type) : ''}</div><a class="mono" href="${esc(r.href)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()" style="font-size:11px;display:block;max-width:260px;white-space:normal;word-break:break-all">${esc(r.path)}</a>` },
   { key: 'vendor', label: '归属方', sortable: true, defVisible: false, sortVal: (r) => r.l.vendor_name || '', render: (r) => r.l.vendor_name ? tag('t-purple', r.l.vendor_name) : tag('t-gray', '平台方') },
   { key: 'tags', label: '标签', render: (r) => tagsHTML(r.l.tags) },
   { key: 'owners', label: '责任人', sortable: true, sortVal: (r) => r.l.dev_owner || '', render: (r) => ownerCell(r.l.dev_owner, r.l.test_owner) },
