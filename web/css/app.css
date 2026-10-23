@@ -55,6 +55,8 @@ tr:hover td{background:#fafbfc}
 .tag{display:inline-block;padding:1px 9px;border-radius:20px;font-size:12px;white-space:nowrap}
 .t-ok{background:var(--ok-bg);color:var(--ok)}.t-bad{background:var(--bad-bg);color:var(--bad)}
 .t-warn{background:var(--warn-bg);color:var(--warn)}.t-gray{background:var(--gray-bg);color:var(--gray)}
+.t-slate{background:#e2e8f0;color:#475569}
+.t-indigo{background:#e0e7ff;color:#4f46e5}
 .t-pri{background:var(--pri-bg);color:var(--pri)}.t-purple{background:var(--purple-bg);color:var(--purple)}
 .t-teal{background:#ccfbf1;color:#0f766e}
 .btn{border:1px solid var(--line);background:#fff;border-radius:6px;padding:5px 14px;cursor:pointer;font-size:13px}

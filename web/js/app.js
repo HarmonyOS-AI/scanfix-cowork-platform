@@ -366,13 +366,13 @@ function fwVerInput(id, libType, cur) {
 // tagsHTML：库标签（逗号分隔 → pill 组）
 // libTypeTag 库类型角标：按线分色（RN=青/Flutter=紫/SDK=灰），与蓝色链接/其他标签区分（2026-10-23 颜色语义化）
 function libTypeTag(t) {
-  const cls = { rn: 't-teal', flutter: 't-purple', sdk: 't-gray' }[t] || 't-gray';
+  const cls = { rn: 't-teal', flutter: 't-purple', sdk: 't-indigo' }[t] || 't-gray';
   return tag(cls, (t || '').toUpperCase());
 }
 function tagsHTML(tags) {
   const arr = (tags || '').split(',').map((t) => t.trim()).filter(Boolean);
-  // 语义色（2026-10-23 颜色区分）：优先级（含「高」）=橙、批次（第 N 批）=灰；窄容器长组合自动换行
-  const cls = (t) => t.includes('高') ? 't-warn' : 't-gray';
+  // 语义色（2026-10-23 颜色区分）：优先级（含「高」）=橙、第一批=绿、第二批=蓝灰、其他=灰；窄容器长组合自动换行
+  const cls = (t) => t.includes('高') ? 't-warn' : t.includes('一批') ? 't-ok' : t.includes('二批') ? 't-slate' : 't-gray';
   return arr.length ? `<div class="btags" style="max-width:110px">${arr.map((t) => `<span class="tag ${cls(t)}">${esc(t)}</span>`).join('')}</div>` : '<span class="mono">—</span>';
 }
 // ---- 归属方（库的供应商归属；一等属性：所有按库展示的列表统一有「归属方」列 + 筛选） ----
@@ -910,7 +910,7 @@ function route() {
 PG.dashFilter = PG.dashFilter || { type: '', vendor: '', owner: '', todo: [], q: '', branch: '', pusher: '', sort: '', desc: false };
 // DASH_COLUMNS 工作台库列表列定义（客户端排序用 sortVal）
 const DASH_COLUMNS = [
-  { key: 'name', label: '库', sortable: true, sortVal: (r) => r.l.name, thStyle: 'min-width:250px', render: (r) => `<div class="lib-flex"><b style="white-space:nowrap"><a href="${esc(r.href)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">${esc(r.l.name)}</a></b>${r.l.project_type ? libTypeTag(r.l.project_type) : ''}</div><a class="mono" href="${esc(r.href)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()" style="font-size:11px;display:block;max-width:260px;white-space:normal;word-break:break-all">${esc(r.path)}</a>` },
+  { key: 'name', label: '库', sortable: true, sortVal: (r) => r.l.name, thStyle: 'min-width:290px', render: (r) => `<div class="lib-flex"><b style="white-space:nowrap"><a href="${esc(r.href)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">${esc(r.l.name)}</a></b>${r.l.project_type ? libTypeTag(r.l.project_type) : ''}</div><a class="mono" href="${esc(r.href)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()" style="font-size:11px;display:block;max-width:300px;white-space:normal;word-break:break-all">${esc(r.path)}</a>` },
   { key: 'vendor', label: '归属方', sortable: true, defVisible: false, sortVal: (r) => r.l.vendor_name || '', render: (r) => r.l.vendor_name ? tag('t-purple', r.l.vendor_name) : tag('t-gray', '平台方') },
   { key: 'tags', label: '标签', render: (r) => tagsHTML(r.l.tags) },
   { key: 'owners', label: '责任人', sortable: true, sortVal: (r) => r.l.dev_owner || '', render: (r) => ownerCell(r.l.dev_owner, r.l.test_owner) },
@@ -1101,7 +1101,7 @@ async function pageDash() {
             const pb = batches.find((x) => x.product_path);
             return pb ? `${u}/tree/${pb.branch_name}/${pb.product_path}` : u;
           })(),
-          path: (l.private_repo_url || '').replace(/^https?:\/\/gitcode\.com\//, '') +
+          path: '../' + (l.private_repo_url || '').replace(/^https?:\/\/gitcode\.com\/[^/]+\//, '') +
             ((batches.find((x) => x.product_path) || {}).product_path ? '/' + batches.find((x) => x.product_path).product_path : ''),
           batchTags: batches.length
             ? `<div class="btags">${batches.map((x) => `<span class="tag t-pri btag" title="${esc(x.branch_name)}" style="cursor:pointer" onclick="event.stopPropagation();go('#/batch/${x.id}')">${esc(x.branch_name)}</span>`).join('')}</div>`
@@ -3406,7 +3406,7 @@ PG.afFilter = PG.afFilter || { library_id: '', lib_type: '', vendor: '', tags: [
 const AF_COLUMNS = [
   { key: 'finding_key', label: '编号', sortable: true, cls: 'mono', thStyle: 'white-space:nowrap;min-width:150px', render: (x) => `<span class="link mono" onclick="go('#/issue/${x.id}')"><b>${esc(x.finding_key)}</b></span>` },
   { key: 'title', label: '标题', sortable: true, cls: 'desc-cell', title: (x) => x.title, render: (x) => `<div class="clamp2"><b>${esc(x.title)}</b></div>` },
-  { key: 'library', label: '库 / 分支', sortable: true, cls: 'lib-col', render: (x) => `<span style="font-size:12px;font-weight:600">${esc(x.library_name || '')}</span><div style="font-size:11px">${x.framework_version ? `<span class="tag t-gray" style="font-size:10px">${esc(x.framework_version)}</span> ` : ''}<span class="mono btag" style="color:var(--sub)" title="${esc(x.branch_name || '')}">${esc(x.branch_name || '')}</span></div>` },
+  { key: 'library', label: '库 / 分支', sortable: true, thStyle: 'min-width:210px', render: (x) => `<span style="font-size:12px;font-weight:600;white-space:nowrap">${esc(x.library_name || '')}</span><div style="font-size:11px">${x.framework_version ? `<span class="tag t-gray" style="font-size:10px">${esc(x.framework_version)}</span> ` : ''}<span class="mono btag" style="color:var(--sub)" title="${esc(x.branch_name || '')}">${esc(x.branch_name || '')}</span></div>` },
   { key: 'vendor', label: '归属方', render: (x) => vendorTag((PG._afVendor || {})[x.library_id]) },
   { key: 'problem_type', label: '扫描类型', render: (x) => problemTypeTag(x.problem_type) },
   { key: 'severity', label: '等级', sortable: true, render: (x) => x.dev_severity ? severityTag(x.dev_severity) : '' },
