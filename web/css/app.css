@@ -56,6 +56,7 @@ tr:hover td{background:#fafbfc}
 .t-ok{background:var(--ok-bg);color:var(--ok)}.t-bad{background:var(--bad-bg);color:var(--bad)}
 .t-warn{background:var(--warn-bg);color:var(--warn)}.t-gray{background:var(--gray-bg);color:var(--gray)}
 .t-pri{background:var(--pri-bg);color:var(--pri)}.t-purple{background:var(--purple-bg);color:var(--purple)}
+.t-teal{background:#ccfbf1;color:#0f766e}
 .btn{border:1px solid var(--line);background:#fff;border-radius:6px;padding:5px 14px;cursor:pointer;font-size:13px}
 .btn:hover{border-color:var(--pri);color:var(--pri)}
 .btn-pri{background:var(--pri);color:#fff;border-color:var(--pri)}
@@ -115,6 +116,7 @@ textarea{resize:vertical;min-height:64px}
 .stat .num{font-size:24px;font-weight:700}
 .stat .lbl{font-size:12px;color:var(--sub);white-space:nowrap}
 .stat.warn .num{color:var(--warn)}.stat.bad .num{color:var(--bad)}.stat.ok .num{color:var(--ok)}
+.stat.pri .num{color:var(--pri)}.stat.purple .num{color:var(--purple)}.stat.teal .num{color:#0f766e}.stat.pink .num{color:#db2777}
 .kv{display:grid;grid-template-columns:110px 1fr;gap:6px 12px;font-size:13px}
 .kv .k{color:var(--sub)}
 .commit{border:1px solid var(--line);border-radius:8px;padding:10px 14px;margin-bottom:10px;background:#fafbfc}
@@ -175,12 +177,20 @@ th[data-sort]:hover{color:var(--pri)}
 .lib-flt:hover{text-decoration:underline}
 .lib-flt:hover::after{content:'点击按此库筛选';position:absolute;bottom:100%;left:0;background:#111827;color:#fff;font-size:11px;padding:3px 8px;border-radius:4px;white-space:nowrap;z-index:10}
 /* 库/目标分支列宽约束：长库名/长分支名换行不撑列（td 级 break 兜裸文本，子元素级兜块内容） */
-.lib-col{max-width:190px;word-break:break-all;overflow-wrap:anywhere}
-.lib-col>*{display:block;white-space:normal;word-break:break-all;overflow-wrap:anywhere}
+.lib-col{max-width:260px;word-break:break-all;overflow-wrap:anywhere}
+.lib-col>div{display:block;white-space:normal;word-break:break-all;overflow-wrap:anywhere}
+/* 多行单元格顶对齐（行高被长内容撑开时短内容不悬空）+ 数字列右对齐（计数逐行可比） */
+td{vertical-align:top}
+.num-col{text-align:right}
+/* 复合计数单元格（测：X/Y 开：X/Y）居中——非纯数字不适用右对齐 */
+.cell-c{text-align:center}
+.lib-col>div.lib-flex{display:flex;align-items:flex-start;gap:6px;white-space:normal;word-break:normal;overflow-wrap:normal}
+.lib-flex>b{min-width:0;word-break:break-all}
+.lib-flex .tag{flex-shrink:0}
 /* mono 长文本限宽（文件路径/包路径/URL 等） */
 .mono-cell{max-width:240px;word-break:break-all;overflow-wrap:anywhere}
 /* 负责人/作者堆叠行限宽（任意长 git author 不撑列） */
-.own-row{max-width:180px;overflow:hidden;text-overflow:ellipsis}
+.own-row{max-width:140px;overflow:hidden;text-overflow:ellipsis}
 /* 批次 tag 列宽约束（防长分支名撑破表格；table-layout:auto 下列宽由内容驱动） */
 .btags{display:flex;flex-wrap:wrap;gap:4px;max-width:280px}
 .btags.tight{max-width:200px}
