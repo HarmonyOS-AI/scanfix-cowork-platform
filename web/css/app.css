@@ -183,6 +183,7 @@ th[data-sort]:hover{color:var(--pri)}
 .own-row{max-width:180px;overflow:hidden;text-overflow:ellipsis}
 /* 批次 tag 列宽约束（防长分支名撑破表格；table-layout:auto 下列宽由内容驱动） */
 .btags{display:flex;flex-wrap:wrap;gap:4px;max-width:280px}
+.btags.tight{max-width:200px}
 .btag{white-space:normal;word-break:break-all}
 .link:hover{text-decoration:underline}
 .hidden{display:none!important}

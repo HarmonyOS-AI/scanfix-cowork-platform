@@ -691,8 +691,25 @@ async function changePwSubmit(e) {
     const p = loadAliases();
     showMain();
     await p;
+    maybeAliasHint();
   } catch (e2) { err.textContent = e2.message; }
   return false;
+}
+// maybeAliasHint 开发角色未建 GitCode 映射时的顶部提醒（登录/改密/刷新后各评估一次；
+// 会话内可关，下次登录再提醒——直到建映射为止；supplier 侧名册由 vendor_admin 管，dev 也可自助）
+function maybeAliasHint() {
+  if (!me || me.role !== 'dev') return;
+  if (sessionStorage.getItem('aliasHintOff')) return;
+  if ((PG.aliases || []).some((a) => a.platform_username === me.username)) return;
+  if (document.getElementById('aliasHintBar')) return;
+  const bar = document.createElement('div');
+  bar.id = 'aliasHintBar';
+  bar.className = 'hint blue';
+  bar.style.cssText = 'border-radius:0;margin:0;display:flex;align-items:center;gap:8px';
+  bar.innerHTML = '<span>你还没有维护 GitCode 映射（修复 commit / PR 无法归到你名下）。点右上角「GitCode 映射」创建；<b>GitCode 登录名填你个人主页 @ 后面的名称</b>。</span><div class="spacer"></div><button class="btn btn-sm">知道了</button>';
+  const topbar = document.querySelector('.topbar');
+  topbar.parentNode.insertBefore(bar, topbar.nextSibling);
+  bar.querySelector('button').onclick = () => { sessionStorage.setItem('aliasHintOff', '1'); bar.remove(); };
 }
 // toggleSide 侧栏收缩/展开（收缩后只留图标，label 由 CSS 隐藏；nav-item title 悬浮全文；状态存 localStorage）
 function toggleSide() {
@@ -755,6 +772,7 @@ async function login(e) {
     const p = loadAliases();
     showMain();
     await p;
+    maybeAliasHint();
   } catch (err) {
     document.getElementById('loginErr').textContent = err.message;
   }
@@ -2946,9 +2964,9 @@ const FG_COLUMNS = [
     ? (safeUrl(g.pr_url) ? `<a href="${esc(g.pr_url)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">${tag('t-purple', 'PR #' + g.pr_number)}</a>` : tag('t-purple', 'PR'))
     : tag('t-gray', '扫描') },
   { key: 'batches', label: '覆盖分支/批次', render: (g) => g.source === 'pr'
-    ? (g.pr_base_branch ? `<div class="btags"><span class="tag t-gray btag">${esc(g.pr_base_branch)}</span></div>` : '<span class="mono">—</span>')
+    ? (g.pr_base_branch ? `<div class="btags tight"><span class="tag t-gray btag">${esc(g.pr_base_branch)}</span></div>` : '<span class="mono">—</span>')
     : ((g.batch_labels || []).length
-      ? `<div class="btags">${(g.batch_labels || []).map((b) => `<span class="tag t-gray btag">${esc(b)}</span>`).join('')}</div>`
+      ? `<div class="btags tight">${(g.batch_labels || []).map((b) => `<span class="tag t-gray btag">${esc(b)}</span>`).join('')}</div>`
       : '<span class="mono">—</span>') },
   { key: 'authors', label: '作者', sortable: true, sortVal: (g) => (g.authors || []).join(','), render: (g) => (g.authors || []).map((a) => `<div class="own-row">${esc(aliasName(a))}</div>`).join('') || '<span class="mono">—</span>' },
   { key: 'commit_count', label: 'commit', sortable: true, sortVal: (g) => g.source === 'pr' ? g.pr_commit_count : g.commit_count, cls: 'mono', render: (g) => String(g.source === 'pr' ? g.pr_commit_count : g.commit_count) },
@@ -4970,6 +4988,7 @@ initSide(); // 恢复侧栏收缩状态
     const p = loadAliases(); // 与首屏数据拉取并发
     showMain();
     await p;
+    maybeAliasHint();
   } catch {
     showLogin();
   }
