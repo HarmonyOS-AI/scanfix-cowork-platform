@@ -49,6 +49,7 @@ const code = [
   extractFn(SRC, 'async function addPtypeQuick('),
   extractFn(SRC, 'function aliasName('),
   extractFn(SRC, 'function batchLabelsText('),
+  extractFn(SRC, 'function dashAgg('),
 ].join('\n');
 
 // 每个用例一个干净沙盒（PG/me 等全局态隔离）。
@@ -63,7 +64,7 @@ function makeSandbox(overrides = {}) {
     ...overrides,
   });
   vm.runInContext(
-    code + '\nglobalThis.__f = { esc, jsStr, ptypeOptions, ptypeLabel, ptypeSelectHTML, addPtypeQuick, aliasName, batchLabelsText };',
+    code + '\nglobalThis.__f = { esc, jsStr, ptypeOptions, ptypeLabel, ptypeSelectHTML, addPtypeQuick, aliasName, batchLabelsText, dashAgg };',
     ctx,
   );
   return ctx;
@@ -247,4 +248,30 @@ test('batchLabelsText：空/缺省标签为空串', () => {
   assert.equal(batchLabelsText(undefined), '');
   assert.equal(batchLabelsText(null), '');
   assert.equal(batchLabelsText([]), '');
+});
+
+// ---------- dashAgg（工作台统计卡随筛选聚合） ----------
+
+test('dashAgg：多库求和（用例待测试/问题/PR/修复组/批次）', () => {
+  const { dashAgg } = makeSandbox().__f;
+  const a = dashAgg([
+    { p: { bb_pending: 3, bb_total: 10, gb_pending: 1, gb_total: 4, demo_pending: 2, demo_total: 5, findings_total: 8, findings_confirmed: 6, findings_valid: 2, pr_open: 1, pr_merged: 2, pr_closed: 1, pending_groups: 3 }, batches: [{}, {}] },
+    { p: { bb_pending: 0, bb_total: 2, gb_pending: 0, gb_total: 0, demo_pending: 1, demo_total: 1, findings_total: 4, findings_confirmed: 4, findings_valid: 1, pr_open: 0, pr_merged: 0, pr_closed: 0, pending_groups: 0 }, batches: [{}] },
+  ]);
+  assert.equal(a.libs, 2);
+  assert.equal(a.batches, 3);
+  assert.equal(a.bbPend, 3); assert.equal(a.bbTot, 12);
+  assert.equal(a.gbPend, 1); assert.equal(a.gbTot, 4);
+  assert.equal(a.dmPend, 3); assert.equal(a.dmTot, 6);
+  assert.equal(a.fTot, 12); assert.equal(a.fDone, 10); assert.equal(a.fValid, 3);
+  assert.equal(a.prTot, 4); assert.equal(a.prRev, 1);
+  assert.equal(a.fgPend, 3);
+});
+
+test('dashAgg：空筛选结果全零；字段缺失按 0 计', () => {
+  const { dashAgg } = makeSandbox().__f;
+  const a0 = dashAgg([]);
+  assert.equal(a0.libs, 0); assert.equal(a0.bbPend, 0); assert.equal(a0.prTot, 0);
+  const a1 = dashAgg([{ p: {}, batches: undefined }]);
+  assert.equal(a1.libs, 1); assert.equal(a1.batches, 0); assert.equal(a1.fgPend, 0);
 });

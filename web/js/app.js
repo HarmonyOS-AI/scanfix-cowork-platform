@@ -132,7 +132,7 @@ function tableHTML(listKey, columns, rows, sortState, rowAttrs) {
     return `<th data-sort="${c.key}" style="${c.thStyle || ''}">${esc(c.label)}${arrow}</th>`;
   };
   const body = rows.map((r) => r.__grp
-    ? `<tr class="grp-row"><td colspan="${Math.max(1, cols.length)}">${esc(r.__grp)} <span class="mono">${r.__n} 条</span></td></tr>`
+    ? `<tr class="grp-row" data-grp="${esc(r.__grp)}" title="点击折叠/展开" style="cursor:pointer"><td colspan="${Math.max(1, cols.length)}"><span class="mono">${r.__collapsed ? '▸' : '▾'}</span> ${esc(r.__grp)} <span class="mono">${r.__n} 条</span></td></tr>`
     : `<tr ${rowAttrs ? rowAttrs(r) : ''}>${cols.map((c) =>
       `<td class="${c.cls || ''}"${c.title ? ` title="${esc(c.title(r))}"` : ''}>${c.render(r)}</td>`).join('')}</tr>`).join('');
   const tcls = (LISTCOLS[listKey] && LISTCOLS[listKey].tableCls) || '';
@@ -221,10 +221,14 @@ function ownerCell(dev, test) {
   if (test) parts.push(`<div class="own-row"><span class="own-l">测试</span>${esc(test)}</div>`);
   return parts.join('') || '<span class="mono">未指派</span>';
 }
+// hasOwnAlias 本人是否已有映射（用户名或姓名命中；申请制账号可能用户名≠姓名）
+function hasOwnAlias() {
+  return (PG.aliases || []).some((a) => a.platform_username === me.username || (me.name && a.platform_username === me.name));
+}
 // openMyAlias 我的 GitCode 映射（dev/test 自助入口，顶栏）：已有映射行可编辑/再增，没有则新建；
 // 平台用户名固定为本人（后端同样强校验：非本人 403），只能填自己的不能填别人的。
 function openMyAlias() {
-  const own = (PG.aliases || []).filter((x) => x.platform_username === me.username);
+  const own = (PG.aliases || []).filter((x) => x.platform_username === me.username || (me.name && x.platform_username === me.name));
   const rows = own.map((a) => `<tr>
     <td class="mono">${esc(a.gitcode_login || '—')}</td>
     <td class="mono">${esc(a.git_author || '—')}</td>
@@ -269,12 +273,16 @@ async function submitAlias(id) {
   try {
     if (id) await apiPut(`/api/user-aliases/${id}`, body);
     else await apiPost('/api/user-aliases', body);
-    closeModal(); await loadAliases(); (PG._aliasRefresh || pageAccounts)(); // 各入口页自定刷新（账号管理 / 供应商管理员页）
+    closeModal(); await loadAliases();
+    // 本人已有映射则摘掉顶部提醒条（否则本会话一直挂着，下次登录才消失）
+    const bar = document.getElementById('aliasHintBar');
+    if (bar && hasOwnAlias()) bar.remove();
+    if (PG._aliasRefresh) PG._aliasRefresh(); // 仅当前页设置的回调；勿 fallback pageAccounts（会把 dev 当前页劫持成账户管理页）
   } catch (err) { alert(err.message); }
 }
 async function delAlias(id, name) {
   if (!confirm(`删除「${name}」的映射？（仅影响展示与统计口径，历史数据不动）`)) return;
-  try { await apiDel(`/api/user-aliases/${id}`); await loadAliases(); (PG._aliasRefresh || pageAccounts)(); } catch (err) { alert(err.message); }
+  try { await apiDel(`/api/user-aliases/${id}`); await loadAliases(); if (PG._aliasRefresh) PG._aliasRefresh(); } catch (err) { alert(err.message); }
 }
 
 // ---------- 人员别名（GitCode login / git author → 平台用户名；todo/20260909.md） ----------
@@ -707,7 +715,7 @@ async function changePwSubmit(e) {
 function maybeAliasHint() {
   if (!me || me.role !== 'dev') return;
   if (sessionStorage.getItem('aliasHintOff')) return;
-  if ((PG.aliases || []).some((a) => a.platform_username === me.username)) return;
+  if ((PG.aliases || []).some((a) => a.platform_username === me.username || (me.name && a.platform_username === me.name))) return;
   if (document.getElementById('aliasHintBar')) return;
   const bar = document.createElement('div');
   bar.id = 'aliasHintBar';
@@ -865,6 +873,7 @@ function route() {
   if (!me) return;
   PG._seq = (PG._seq || 0) + 1; // 每次路由换代次令牌
   PG.confirmDirty = false; // 页面重渲染即丢弃旧面板的脏标记
+  PG._aliasRefresh = null; // 映射保存后的页面刷新回调随路由失效，由各页面自行重设
   closeModal(); // 关掉悬挂弹窗
   // 同页重载（确认保存等）保持滚动位置；真正跳页回顶部
   const h0 = location.hash || '#/dash';
@@ -1030,21 +1039,38 @@ async function revokeVendor() {
     alert(`已收回 ${r.assigned} 个库`); pageDash();
   } catch (err) { alert(err.message); }
 }
+// dashAgg 工作台顶部统计卡聚合：对「筛选后的库行」求和（libraries-progress 每库明细），统计随筛选刷新。
+// rows 元素需带 p（该库 LibraryProgress）与 batches（该库批次数组）。
+function dashAgg(rows) {
+  const a = {
+    libs: rows.length, batches: 0,
+    bbPend: 0, bbTot: 0, gbPend: 0, gbTot: 0, dmPend: 0, dmTot: 0,
+    fTot: 0, fDone: 0, fValid: 0, prTot: 0, prRev: 0, fgPend: 0,
+  };
+  rows.forEach(({ p, batches }) => {
+    a.batches += (batches || []).length;
+    a.bbPend += p.bb_pending || 0; a.bbTot += p.bb_total || 0;
+    a.gbPend += p.gb_pending || 0; a.gbTot += p.gb_total || 0;
+    a.dmPend += p.demo_pending || 0; a.dmTot += p.demo_total || 0;
+    a.fTot += p.findings_total || 0; a.fDone += p.findings_confirmed || 0; a.fValid += p.findings_valid || 0;
+    a.prTot += (p.pr_open || 0) + (p.pr_merged || 0) + (p.pr_closed || 0); a.prRev += p.pr_open || 0;
+    a.fgPend += p.pending_groups || 0;
+  });
+  return a;
+}
 async function pageDash() {
   const _s = PG._seq;
   setNav('dash'); setCrumb('工作台');
   renderIntoS(_s, '<div class="empty">加载中…</div>');
   try {
-    // 四个请求互相独立，一轮并发全发（原先后台串两轮，高 RTT 网络下白白多等一个往返）
-    const [stats, libs, progAll, batchArr] = await Promise.all([
-      getStats(), api('/api/libraries'), api('/api/libraries-progress'), api('/api/batches'),
+    // 三个请求互相独立，一轮并发全发（统计卡改为对筛选结果前端聚合，不再拉全局 /api/stats）
+    const [libs, progAll, batchArr] = await Promise.all([
+      api('/api/libraries'), api('/api/libraries-progress'), api('/api/batches'),
     ]);
     const batchesMap = {};
     batchArr.forEach((b) => (batchesMap[b.library_id] = batchesMap[b.library_id] || []).push(b));
     const exMap = Object.fromEntries(libs.map((l) => [l.id, { prog: progAll[l.id] || {}, batches: batchesMap[l.id] || [] }]));
     PG.libs = libs;
-    // 待确认口径统一开发单侧（终版单一口径：白盒问题仅开发判）
-    const pend = stats.findings - stats.findings_dev_done;
     const df = PG.dashFilter;
     if (!Array.isArray(df.todo)) df.todo = df.todo ? [df.todo] : []; // 兼容旧的单值状态
     if (!Array.isArray(df.tags)) df.tags = [];
@@ -1094,7 +1120,7 @@ async function pageDash() {
         const total = p.findings_total || 0, done = p.findings_confirmed || 0;
         const pct = total ? Math.round((done / total) * 100) : 0;
         return {
-          l, p, pct, done, total,
+          l, p, pct, done, total, batches,
           // 链接行：example-scan/<repo>[/<子包路径>]；库名点击跳 gitcode（多包到子包 tree 页）
           href: (() => {
             const u = l.private_repo_url || '';
@@ -1111,16 +1137,17 @@ async function pageDash() {
         };
       });
     const sorted = applyClientSort(rows, DASH_COLUMNS, df);
+    const agg = dashAgg(rows); // 统计卡口径=当前筛选结果
     renderIntoS(_s, `
-      <div class="stats">
-        <div class="stat"><div class="num">${stats.libraries}</div><div class="lbl">在管库 · 扫描批次 ${stats.batches}</div></div>
-        <div class="stat teal"><div class="num">${stats.blackbox_pending ?? 0}</div><div class="lbl">黑盒用例待测试（已测 ${(stats.blackbox_total || 0) - (stats.blackbox_pending || 0)}/${stats.blackbox_total || 0}）</div></div>
-        <div class="stat purple"><div class="num">${stats.graybox_pending ?? 0}</div><div class="lbl">灰盒用例待测试（已测 ${(stats.graybox_total || 0) - (stats.graybox_pending || 0)}/${stats.graybox_total || 0}）</div></div>
-        <div class="stat pri"><div class="num">${stats.demos_pending ?? 0}</div><div class="lbl">白盒用例待测试（已测 ${(stats.demos_total || 0) - (stats.demos_pending || 0)}/${stats.demos_total || 0}）</div></div>
-        <div class="stat warn"><div class="num">${pend}</div><div class="lbl">白盒问题待确认（开发 ${stats.findings_dev_done}/${stats.findings}）</div></div>
-        <div class="stat ok"><div class="num">${stats.findings_valid ?? 0}</div><div class="lbl">确认问题 · 候选 ${(stats.findings || 0) - (stats.findings_valid || 0)}</div></div>
-        <div class="stat pink"><div class="num">${stats.prs_total ?? 0}</div><div class="lbl">目标库 PR · 评审中 ${stats.prs_reviewing ?? 0}</div></div>
-        <div class="stat bad"><div class="num">${stats.fix_groups_pending}</div><div class="lbl">待确认修复组</div></div>
+      <div class="stats" title="统计口径 = 当前筛选结果（随筛选刷新）">
+        <div class="stat"><div class="num">${agg.libs}</div><div class="lbl">在管库 · 扫描批次 ${agg.batches}</div></div>
+        <div class="stat teal"><div class="num">${agg.bbPend}</div><div class="lbl">黑盒用例待测试（已测 ${agg.bbTot - agg.bbPend}/${agg.bbTot}）</div></div>
+        <div class="stat purple"><div class="num">${agg.gbPend}</div><div class="lbl">灰盒用例待测试（已测 ${agg.gbTot - agg.gbPend}/${agg.gbTot}）</div></div>
+        <div class="stat pri"><div class="num">${agg.dmPend}</div><div class="lbl">白盒用例待测试（已测 ${agg.dmTot - agg.dmPend}/${agg.dmTot}）</div></div>
+        <div class="stat warn"><div class="num">${agg.fTot - agg.fDone}</div><div class="lbl">白盒问题待确认（开发 ${agg.fDone}/${agg.fTot}）</div></div>
+        <div class="stat ok"><div class="num">${agg.fValid}</div><div class="lbl">确认问题 · 候选 ${agg.fTot - agg.fValid}</div></div>
+        <div class="stat pink"><div class="num">${agg.prTot}</div><div class="lbl">目标库 PR · 评审中 ${agg.prRev}</div></div>
+        <div class="stat bad"><div class="num">${agg.fgPend}</div><div class="lbl">待确认修复组</div></div>
       </div>
       <div class="filter-bar">
         ${fItem('库类型', `<select id="d_type" style="width:auto"><option value="">全部</option>${['rn', 'flutter', 'sdk'].map((t) => `<option value="${t}" ${df.type === t ? 'selected' : ''}>${t.toUpperCase()}</option>`).join('')}</select>`)}
@@ -3686,19 +3713,24 @@ async function pagePRs() {
       (!pf.branch || (p.target_branch || '').toLowerCase().includes(pf.branch.toLowerCase())) &&
       (!pf.q || (p.pr_title + p.pr_url + (p.pr_author || '') + ' ' + aliasName(p.pr_author)).toLowerCase().includes(pf.q.toLowerCase())));
     const sorted = applyClientSort(filtered, PR_COLUMNS, pf);
-    // 按库分组排列：组按库名升序，组内沿用当前排序（全局排序后分组，组内相对序即排序键序）；
-    // 组间插分隔行（tableHTML 识别 __grp 渲染分组头）
+    // 按库分组排列：组间按「组内最新 PR 录入时间」降序（新提 PR 的库在上，活动最早的库沉底），组内沿用当前排序；
+    // 组头可点击折叠（折叠态存 PG.prGrpCollapsed，会话内有效）；组间插分隔行（tableHTML 识别 __grp 渲染分组头）
+    PG.prGrpCollapsed = PG.prGrpCollapsed || {};
     const byLib = new Map();
     sorted.forEach((p) => {
       const k = p.library_name || '(未知库)';
       if (!byLib.has(k)) byLib.set(k, []);
       byLib.get(k).push(p);
     });
+    const groups = [...byLib.entries()].map(([k, g]) => ({
+      k, g, latest: Math.max(0, ...g.map((p) => p.submitted_at || 0)),
+    }));
+    groups.sort((a, b) => b.latest - a.latest || a.k.localeCompare(b.k, 'zh'));
     const groupedRows = [];
-    [...byLib.keys()].sort((a, b) => a.localeCompare(b, 'zh')).forEach((k) => {
-      const g = byLib.get(k);
-      groupedRows.push({ __grp: k, __n: g.length });
-      groupedRows.push(...g);
+    groups.forEach(({ k, g }) => {
+      const collapsed = !!PG.prGrpCollapsed[k];
+      groupedRows.push({ __grp: k, __n: g.length, __collapsed: collapsed });
+      if (!collapsed) groupedRows.push(...g);
     });
     // 待我评审：评审人=我 且 状态=评审中（按钮一键进入该口径）
     const myPending = prs.filter((p) => p._reviewer === me.username && p.status === '评审中').length;
@@ -3731,6 +3763,10 @@ async function pagePRs() {
     if (_s !== PG._seq) return;
     bindMS(document.getElementById('content'));
     bindSort(document.getElementById('prTableBox'), pf, pagePRs);
+    // 组头点击折叠/展开（直接重渲，不走路由，滚动位置不变）
+    document.querySelectorAll('#prTableBox .grp-row').forEach((tr) => {
+      tr.onclick = () => { const k = tr.dataset.grp; PG.prGrpCollapsed[k] = !PG.prGrpCollapsed[k]; pagePRs(); };
+    });
     const apply = () => {
       pf.library_id = document.getElementById('pr_lib_f').value;
       pf.lib_type = document.getElementById('pr_type').value;
