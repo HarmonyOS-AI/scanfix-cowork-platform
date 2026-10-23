@@ -7,11 +7,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"log/slog"
 	"net/http"
-	"strings"
+	"regexp"
+	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"scanfix/internal/aggregate"
@@ -307,43 +308,81 @@ func SyncAll(ctx context.Context, st *store.Store, token, authorWhitelist string
 	return added, updated, skipped, events, nil
 }
 
-// pickOwnerLib 多包仓 PR 归属子库判定：base 分支精确命中子库批次分支/基础分支 → 该库；
-// 其次 base 含包名（批次 product_path 末段）或库名去常见前缀；兜底第一个库。
-func pickOwnerLib(rl []store.Library, batchesByLib map[string][]store.ScanBatch, base string) store.Library {
+// LibPickInfo 归属判定的子库视图（纯数据，pickOwnerLib 可单测）。
+type LibPickInfo struct {
+	Lib      store.Library
+	Branches []string // 批次分支 + 基础分支
+	PkgPaths []string // 批次 product_path（如 packages/share_plus）
+	DevOwner string   // 开发责任人（平台用户名）
+}
+
+// pickOwnerLib 多包仓 PR 归属子库判定（按优先级序）：
+// 1) base 精确命中子库批次分支/基础分支
+// 2) base 含包名（product_path 末段）或库名去常见前缀
+// 3) PR 作者经名册映射的人员是某子库开发责任人（2026-10-23 用户定：责任人信号）
+// 4) PR 改动文件路径前缀命中子库 product_path（裸 master 分支的判包手段）
+// 5) 兜底：库名排序后的第一个（稳定；不再随 Go map 序随机）
+// 返回 (命中库, 是否前四规则命中)。未命中时调用方可在拿到 PR 文件清单后用 files 再试一次（规则 4）。
+func pickOwnerLib(rl []LibPickInfo, base, authorLogin string, aliasToUser map[string]string, files []string) (store.Library, bool) {
 	if len(rl) == 1 {
-		return rl[0]
+		return rl[0].Lib, true
 	}
-	for _, l := range rl {
-		for _, b := range batchesByLib[l.ID] {
-			if b.BranchName == base || (b.BaseBranch != "" && b.BaseBranch == base) {
-				return l
+	// 兜底稳定：输入拷贝按库名排序（调用方/map 序不确定，曾致同 PR 归属漂移）
+	sorted := append([]LibPickInfo{}, rl...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Lib.Name < sorted[j].Lib.Name })
+	rl = sorted
+	// 规则 1：分支精确
+	for _, li := range rl {
+		for _, br := range li.Branches {
+			if br == base {
+				return li.Lib, true
 			}
 		}
 	}
-	for _, l := range rl {
-		for _, b := range batchesByLib[l.ID] {
-			if b.ProductPath != "" {
-				pkg := b.ProductPath[strings.LastIndex(b.ProductPath, "/")+1:]
-				if pkg != "" && strings.Contains(base, pkg) {
-					return l
-				}
+	// 规则 2：base 含包名 / 库名去前缀
+	for _, li := range rl {
+		for _, pp := range li.PkgPaths {
+			if pkg := pp[strings.LastIndex(pp, "/")+1:]; pkg != "" && strings.Contains(base, pkg) {
+				return li.Lib, true
 			}
 		}
 	}
-	for _, l := range rl {
-		n := l.Name
+	for _, li := range rl {
+		n := li.Lib.Name
 		for _, p := range []string{"rntpc_", "fluttertpc_", "ohos_"} {
 			n = strings.TrimPrefix(n, p)
 		}
 		if n != "" && strings.Contains(base, n) {
-			return l
+			return li.Lib, true
 		}
 	}
-	return rl[0]
+	// 规则 3：作者 → 名册人员 → 子库开发责任人
+	if authorLogin != "" {
+		if person, ok := aliasToUser[strings.ToLower(authorLogin)]; ok && person != "" {
+			for _, li := range rl {
+				if li.DevOwner != "" && li.DevOwner == person {
+					return li.Lib, true
+				}
+			}
+		}
+	}
+	// 规则 4：改动文件路径前缀命中子库包路径
+	for _, f := range files {
+		for _, li := range rl {
+			for _, pp := range li.PkgPaths {
+				if pp != "" && (f == pp || strings.HasPrefix(f, pp+"/")) {
+					return li.Lib, true
+				}
+			}
+		}
+	}
+	return rl[0].Lib, false
 }
 
 // syncRepo 拉一个仓的 PR（仓级一次拉取，PR 按目标分支归属到正确子库）。
 func syncRepo(ctx context.Context, c *Client, st *store.Store, rl []store.Library, wlByLib map[string]map[string]bool, sinceDays int, grouping bool) (int, int, int, []GroupEvent, error) {
+	// 兜底归属稳定：子库按名称排序（Go map 遍历序随机，曾致同 PR 归属漂移）
+	sort.Slice(rl, func(i, j int) bool { return rl[i].Name < rl[j].Name })
 	owner, repo, err := RepoCoords(rl[0].PrivateRepoURL) // 扫描仓（目标仓字段已统一=扫描仓）
 	if err != nil {
 		return 0, 0, 0, nil, err
@@ -392,6 +431,27 @@ func syncRepo(ctx context.Context, c *Client, st *store.Store, rl []store.Librar
 	// 组清单/已入库 PR 按子库懒加载缓存（组标题匹配在子库范围内）
 	groupsByLib := map[string][]store.FixGroup{}
 	existingByLib := map[string]map[string]bool{}
+	// 归属判定输入：子库视图（分支/包路径/开发责任人）+ 名册作者映射（一次查询全仓复用）
+	pickInfos := make([]LibPickInfo, 0, len(rl))
+	for _, l := range rl {
+		pi := LibPickInfo{Lib: l, DevOwner: l.DevOwner}
+		for _, b := range batchesByLib[l.ID] {
+			if b.BranchName != "" {
+				pi.Branches = append(pi.Branches, b.BranchName)
+			}
+			if b.BaseBranch != "" {
+				pi.Branches = append(pi.Branches, b.BaseBranch)
+			}
+			if b.ProductPath != "" {
+				pi.PkgPaths = append(pi.PkgPaths, b.ProductPath)
+			}
+		}
+		pickInfos = append(pickInfos, pi)
+	}
+	aliasToUser, err := st.AliasUserByKeys(ctx)
+	if err != nil {
+		return 0, 0, 0, nil, err
+	}
 	loadFor := func(lib store.Library) error {
 		if _, ok := groupsByLib[lib.ID]; !ok {
 			g, err := st.ListFixGroups(ctx, lib.ID, "", store.LibScope{})
@@ -421,7 +481,17 @@ func syncRepo(ctx context.Context, c *Client, st *store.Store, rl []store.Librar
 		if i := strings.IndexByte(head, ':'); i >= 0 {
 			head = head[i+1:]
 		}
-		lib := pickOwnerLib(rl, batchesByLib, base)
+		lib, confident := pickOwnerLib(pickInfos, base, pr.User.Login, aliasToUser, nil)
+		if !confident && len(rl) > 1 {
+			// 分支无线索（裸 master 等）：拉改动文件清单按包路径判包
+			if fs, ferr := c.PRFiles(ctx, owner, repo, pr.Number); ferr == nil {
+				names := make([]string, 0, len(fs))
+				for _, f := range fs {
+					names = append(names, f.Filename)
+				}
+				lib, _ = pickOwnerLib(pickInfos, base, pr.User.Login, aliasToUser, names)
+			}
+		}
 		if err := loadFor(lib); err != nil {
 			return added, updated, skipped, nil, err
 		}

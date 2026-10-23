@@ -183,3 +183,29 @@ func (s *Store) AliasMaps(ctx context.Context) (byLogin, byGitAuthor map[string]
 type errAlias string
 
 func (e errAlias) Error() string { return string(e) }
+
+// AliasUserByKeys 全部映射的「匹配键（login/git_author/平台用户名，小写）→ 平台用户名」表
+//（PR 归属判定的作者→责任人信号用；含双方阵营，人员归属判断只看同名责任人）。
+func (s *Store) AliasUserByKeys(ctx context.Context) (map[string]string, error) {
+	rows, err := s.DB.QueryContext(ctx,
+		`SELECT platform_username, COALESCE(gitcode_login,''), COALESCE(git_author,'') FROM user_aliases WHERE deleted_at IS NULL`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var u, l, g string
+		if err := rows.Scan(&u, &l, &g); err != nil {
+			return nil, err
+		}
+		for _, k := range []string{l, g, u} {
+			if k = strings.ToLower(strings.TrimSpace(k)); k != "" {
+				if _, ok := out[k]; !ok {
+					out[k] = u
+				}
+			}
+		}
+	}
+	return out, rows.Err()
+}

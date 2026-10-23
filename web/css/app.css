@@ -186,6 +186,8 @@ td{vertical-align:top}
 .num-col{text-align:right}
 /* 复合计数单元格（测：X/Y 开：X/Y）居中——非纯数字不适用右对齐 */
 .cell-c{text-align:center}
+/* 库名+角标同行（独立类，任何容器生效；名可折行、角标永驻首行右侧） */
+.lib-flex{display:flex;align-items:flex-start;gap:6px}
 .lib-col>div.lib-flex{display:flex;align-items:flex-start;gap:6px;white-space:normal;word-break:normal;overflow-wrap:normal}
 .lib-flex>b{min-width:0;word-break:break-all}
 .lib-flex .tag{flex-shrink:0}
