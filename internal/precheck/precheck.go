@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os/exec"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -208,21 +209,21 @@ func (p *Prechecker) precheckGroup(ctx context.Context, lib store.Library, g que
 		diffs.WriteString("--- commit " + cm.SHA[:8] + "（分支 " + cm.BranchName + "）---\n" + d + "\n")
 	}
 
-	// 候选条目：相关度初筛 + 上限
-	cands, err := p.st.PrecheckCandidates(ctx, lib.ID)
+	// 候选条目：一次全量查询，拷贝上筛（相关度初筛 + 上限），原切片留作 key→id 解析
+	all, err := p.st.PrecheckCandidates(ctx, lib.ID)
 	if err != nil {
 		return p.fail(ctx, g.groupID, err)
 	}
-	cands = filterCandidates(cands, grp.Commits, p.maxEntries)
+	cands := filterCandidates(append([]store.PrecheckCandidate{}, all...), grp.Commits, p.maxEntries)
 
 	res, raw, err := p.run(ctx, buildPrompt(lib.Name, grp, diffs.String(), cands))
 	if err != nil {
 		return p.fail(ctx, g.groupID, err)
 	}
 
-	// key → id 解析
+	// key → id 解析（与候选初筛同一次查询结果，不再二次全表）
 	keyID := map[string]map[string]string{}
-	for _, c := range candsAll(ctx, p, lib.ID) {
+	for _, c := range all {
 		if keyID[c.TargetType] == nil {
 			keyID[c.TargetType] = map[string]string{}
 		}
@@ -289,21 +290,21 @@ func (p *Prechecker) precheckPRGroup(ctx context.Context, lib store.Library, grp
 		fmt.Fprintf(&diffs, "--- %s（+%d -%d）---\n%s\n", f.Filename, f.Additions, f.Deletions, patch)
 	}
 
-	// 候选条目：复用相关度初筛（把 PR 文件名包成 FixCommit.Files 口径）
-	cands, err := p.st.PrecheckCandidates(ctx, lib.ID)
+	// 候选条目：一次全量查询，拷贝上筛（把 PR 文件名包成 FixCommit.Files 口径），原切片留作 key→id 解析
+	all, err := p.st.PrecheckCandidates(ctx, lib.ID)
 	if err != nil {
 		return p.fail(ctx, grp.ID, err)
 	}
-	cands = filterCandidates(cands, []store.FixCommit{{Files: filenames}}, p.maxEntries)
+	cands := filterCandidates(append([]store.PrecheckCandidate{}, all...), []store.FixCommit{{Files: filenames}}, p.maxEntries)
 
 	res, raw, err := p.run(ctx, buildPRPrompt(lib.Name, grp, body, diffs.String(), cands))
 	if err != nil {
 		return p.fail(ctx, grp.ID, err)
 	}
 
-	// key → id 解析（与 commit 组同路径）
+	// key → id 解析（与 commit 组同路径；与候选初筛同一次查询结果，不再二次全表）
 	keyID := map[string]map[string]string{}
-	for _, c2 := range candsAll(ctx, p, lib.ID) {
+	for _, c2 := range all {
 		if keyID[c2.TargetType] == nil {
 			keyID[c2.TargetType] = map[string]string{}
 		}
@@ -490,6 +491,7 @@ func parseOutput(raw string) (*Result, error) {
 }
 
 // filterCandidates 相关度初筛：commit 改动文件与条目 hint 的文本重叠打分，取前 n。
+// 不就地改传入切片（打分包装在 ss 上排序，输入切片保持原序，调用方可复用）。
 func filterCandidates(cands []store.PrecheckCandidate, commits []store.FixCommit, n int) []store.PrecheckCandidate {
 	if len(cands) <= n {
 		return cands
@@ -497,7 +499,6 @@ func filterCandidates(cands []store.PrecheckCandidate, commits []store.FixCommit
 	type scored struct {
 		c     store.PrecheckCandidate
 		score int
-		idx   int
 	}
 	files := []string{}
 	for _, cm := range commits {
@@ -514,16 +515,10 @@ func filterCandidates(cands []store.PrecheckCandidate, commits []store.FixCommit
 				sc++
 			}
 		}
-		ss[i] = scored{c: c, score: sc, idx: i}
+		ss[i] = scored{c: c, score: sc}
 	}
-	// 稳定排序：分高优先，同分保持原序
-	for i := 0; i < len(ss)-1; i++ {
-		for j := i + 1; j < len(ss); j++ {
-			if ss[j].score > ss[i].score {
-				ss[i], ss[j] = ss[j], ss[i]
-			}
-		}
-	}
+	// 稳定排序：分高优先，同分保持原序（与原手写选择排序口径一致）
+	sort.SliceStable(ss, func(i, j int) bool { return ss[i].score > ss[j].score })
 	out := make([]store.PrecheckCandidate, n)
 	for i := 0; i < n; i++ {
 		out[i] = ss[i].c
@@ -546,15 +541,6 @@ func firstWord(s string) string {
 		return string([]rune(s)[:8])
 	}
 	return s
-}
-
-// candsAll 全量候选（key→id 解析用；条目多时只查 id/key 两列也行，这里复用清单）。
-func candsAll(ctx context.Context, p *Prechecker, libraryID string) []store.PrecheckCandidate {
-	c, err := p.st.PrecheckCandidates(ctx, libraryID)
-	if err != nil {
-		return nil
-	}
-	return c
 }
 
 // buildPrompt 组预审 prompt（规模受控：候选 ≤ maxEntries，diff 已截断）。

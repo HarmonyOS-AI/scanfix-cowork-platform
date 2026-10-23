@@ -167,6 +167,15 @@ function bindPager(box, q, total, reload) {
     else el.onchange = () => { q.page_size = Number(el.value); q.page = 1; reload(); };
   });
 }
+// pageSlice：客户端分页切片（页码越界自动收敛到 [1, maxPage]）。
+// 注意只切渲染层——全量数组仍在 PG.findings/demos/bbs/gbs，详情页「上一条/下一条」依赖全量。
+function pageSlice(list, q) {
+  const ps = q.page_size || 50;
+  const maxPage = Math.max(1, Math.ceil(list.length / ps));
+  if (!q.page || q.page < 1) q.page = 1;
+  if (q.page > maxPage) q.page = maxPage;
+  return list.slice((q.page - 1) * ps, q.page * ps);
+}
 // ---------- 多选下拉（枚举筛选；勾选不刷新页面，统一由「筛选」按钮读取 msValue） ----------
 // options 元素为字符串（值=文案）或 [value, label] 对。
 function msHTML(name, options, selectedArr) {
@@ -185,21 +194,38 @@ function msValue(box, name) {
 function bindMS(box) {
   (box || document).querySelectorAll('.ms').forEach((ms) => {
     const toggle = ms.querySelector('.ms-toggle'), pop = ms.querySelector('.ms-pop');
-    toggle.onclick = () => { pop.hidden = !pop.hidden; };
+    toggle.onclick = () => { pop.hidden = !pop.hidden; openFloats[pop.hidden ? 'delete' : 'add'](pop); };
     pop.querySelectorAll('input').forEach((cb) => cb.onchange = () => {
       const n = pop.querySelectorAll('input:checked').length;
       toggle.textContent = n ? `已选 ${n} 项` : '全部';
     });
   });
 }
-// 点击下拉外部收起所有多选面板
-// 全局点击收浮层：多选下拉 .ms-pop、chips 面板 .ms-panel、单选 .pick-pop
-document.addEventListener('click', (e) => {
-  document.querySelectorAll('.ms .ms-pop:not([hidden])').forEach((pop) => {
-    if (!pop.parentElement.contains(e.target)) pop.hidden = true;
+// openFloats：当前展开中的浮层登记（多选下拉 .ms-pop / chips 面板 .ms-panel / 单选 .pick-pop）。
+// 展开/收起时增删；元素随 innerHTML 重渲移除后遍历时按 isConnected 清理。
+const openFloats = new Set();
+// closePickPops 收起全部单选浮层（pickToggle/pickChoose 共用，走登记表不做全文档扫描）
+function closePickPops() {
+  openFloats.forEach((el) => {
+    if (!el.isConnected || el.classList.contains('pick-pop')) { el.hidden = true; openFloats.delete(el); }
   });
-  if (!e.target.closest('.ms')) document.querySelectorAll('.ms-panel.show').forEach((p) => p.classList.remove('show'));
-  if (!e.target.closest('.pick')) document.querySelectorAll('.pick-pop').forEach((p) => { p.hidden = true; });
+}
+// 点击下拉外部收起所有多选面板
+// 全局点击收浮层：先沿祖先链 closest 判断落点（不命中组件的点击占绝大多数），
+// 再只遍历 openFloats 登记表（通常为空或极短），不再每次点击做三次全文档 querySelectorAll；
+// 关闭规则与原实现逐条一致（.ms-pop 按父容器包含判断、.ms-panel/.pick-pop 按组件外点击收起）。
+document.addEventListener('click', (e) => {
+  if (!openFloats.size) return;
+  const inMs = e.target.closest('.ms');
+  const inPick = e.target.closest('.pick');
+  openFloats.forEach((el) => {
+    if (!el.isConnected) { openFloats.delete(el); return; }
+    if (el.classList.contains('ms-pop')) {
+      if (!el.parentElement.contains(e.target)) { el.hidden = true; openFloats.delete(el); }
+    } else if (el.classList.contains('ms-panel')) {
+      if (!inMs) { el.classList.remove('show'); openFloats.delete(el); }
+    } else if (!inPick) { el.hidden = true; openFloats.delete(el); }
+  });
 });
 // ---------- 筛选项/单元格展示辅助 ----------
 // fItem：带小标签的筛选项（对齐姊妹工程 filterbar：控件上方标注字段名）
@@ -590,9 +616,10 @@ function pickToggle(e, pid) {
   const pop = document.getElementById('pickpop_' + pid);
   if (!pop) return;
   const show = pop.hidden;
-  document.querySelectorAll('.pick-pop').forEach((p) => { p.hidden = true; });
+  closePickPops();
   if (show) {
     pop.hidden = false;
+    openFloats.add(pop);
     const q = pop.querySelector('input');
     q.value = '';
     pickRender(pid, '');
@@ -612,7 +639,7 @@ function pickRender(pid, q) {
 }
 function pickChoose(pid, id) {
   const P = PG._picks[pid];
-  document.querySelectorAll('.pick-pop').forEach((p) => { p.hidden = true; });
+  closePickPops();
   if (!P) return;
   P.cur = id;
   P.cb(id);
@@ -1069,8 +1096,18 @@ async function pageDash() {
     ]);
     const batchesMap = {};
     batchArr.forEach((b) => (batchesMap[b.library_id] = batchesMap[b.library_id] || []).push(b));
-    const exMap = Object.fromEntries(libs.map((l) => [l.id, { prog: progAll[l.id] || {}, batches: batchesMap[l.id] || [] }]));
     PG.libs = libs;
+    PG.dashEx = Object.fromEntries(libs.map((l) => [l.id, { prog: progAll[l.id] || {}, batches: batchesMap[l.id] || [] }])); // 库 id → 进度+批次
+    renderDash(_s);
+  } catch (err) { pageError(err); }
+}
+// renderDash 纯渲染（数据在 PG.libs/PG.dashEx，renderAdmin 同模式）：
+// 表头排序只重渲不 refetch；筛选应用/清空/只看我的仍走 pageDash 重拉（口径未变）。
+function renderDash(_s) {
+  _s = _s || PG._seq;
+  PG._keepScroll = window.scrollY; // 页内重渲保持滚动位置
+  try {
+    const libs = PG.libs, exMap = PG.dashEx;
     const df = PG.dashFilter;
     if (!Array.isArray(df.todo)) df.todo = df.todo ? [df.todo] : []; // 兼容旧的单值状态
     if (!Array.isArray(df.tags)) df.tags = [];
@@ -1184,7 +1221,7 @@ async function pageDash() {
       </div>`);
     if (_s !== PG._seq) return;
     bindMS(document.getElementById('content'));
-    bindSort(document.getElementById('dashTableBox'), df, pageDash);
+    bindSort(document.getElementById('dashTableBox'), df, renderDash);
     // 全选/计数：表头框勾选当前筛选结果全部行；行框变化联动表头半选态与计数
     const libchkAll = document.getElementById('libchkAll');
     if (libchkAll) libchkAll.onchange = () => {
@@ -1300,25 +1337,29 @@ async function savePtypes(reload) {
 }
 
 // ==================== 2. 批次详情 #/batch/{id} ====================
+// 性能：四类条目列表按 tab 懒加载（首屏只拉当前 tab；黑盒单批次可达 3000 行），
+// tab 内客户端分页（每页默认 50）。数据仍全量缓存在 PG.findings/demos/bbs/gbs，
+// 详情页「上一条/下一条」与导出依赖全量数组，分页只是渲染切片，勿改成服务端分页。
 async function pageBatch(batchId) {
   const _s = PG._seq;
   setNav('dash');
   renderIntoS(_s, '<div class="empty">加载中…</div>');
   try {
     const b = await api(`/api/batches/${batchId}`);
-    // 库信息 + 批次切换器 + 四个标签页数据全部只依赖 batchId/b.library_id，一轮并发
-    const [lib, libBatches, findings, demos, bbs, gbs] = await Promise.all([
+    // 库信息 + 批次切换器只依赖 batchId/b.library_id；四类条目列表改由 switchBatchTab 懒加载
+    const [lib, libBatches] = await Promise.all([
       api(`/api/libraries/${b.library_id}`),
       api(`/api/libraries/${b.library_id}/batches`),
-      api(`/api/batches/${batchId}/findings`),
-      api(`/api/batches/${batchId}/cases?tab=demo`),
-      api(`/api/batches/${batchId}/cases?tab=blackbox`),
-      api(`/api/batches/${batchId}/cases?tab=graybox`),
     ]);
     PG.lib = lib;
+    if (PG.batchId !== batchId) {
+      // 换批次：清掉上一批次的列表缓存（否则用例详情会复用到错批次的缓存）
+      PG.findings = null; PG.findingsBatch = null;
+      PG.demos = null; PG.bbs = null; PG.gbs = null;
+      PG.caseList = null; PG.caseListBatch = null; PG.caseListType = null;
+      PG._batchLoading = {}; PG._batchErr = {};
+    }
     PG.batchId = batchId;
-    PG.findings = findings; PG.findingsBatch = batchId;
-    PG.demos = demos; PG.bbs = bbs; PG.gbs = gbs;
     PG.caseListBatch = batchId;
     PG.batchTab = PG.batchTab || 'bb';
     setCrumb(`${esc(lib.name)} · 批次 ${esc(b.branch_name)}`);
@@ -1347,33 +1388,95 @@ async function pageBatch(batchId) {
         </div>
       </div></div>
       <div class="tabs">
-        <div class="tab" data-btab="bb" onclick="switchBatchTab('bb')">黑盒用例 <span class="badge">${bbs.length}</span></div>
-        <div class="tab" data-btab="gb" onclick="switchBatchTab('gb')">灰盒用例 <span class="badge">${gbs.length}</span></div>
-        <div class="tab" data-btab="demo" onclick="switchBatchTab('demo')">白盒 Demo <span class="badge">${demos.length}</span></div>
-        <div class="tab" data-btab="wb" onclick="switchBatchTab('wb')">白盒问题 <span class="badge">${findings.filter((x) => x.problem_type !== 'case_found').length}</span></div>
+        <div class="tab" data-btab="bb" onclick="switchBatchTab('bb')">黑盒用例 <span class="badge" id="btabN-bb">${batchTabCount('bb')}</span></div>
+        <div class="tab" data-btab="gb" onclick="switchBatchTab('gb')">灰盒用例 <span class="badge" id="btabN-gb">${batchTabCount('gb')}</span></div>
+        <div class="tab" data-btab="demo" onclick="switchBatchTab('demo')">白盒 Demo <span class="badge" id="btabN-demo">${batchTabCount('demo')}</span></div>
+        <div class="tab" data-btab="wb" onclick="switchBatchTab('wb')">白盒问题 <span class="badge" id="btabN-wb">${batchTabCount('wb')}</span></div>
         <div class="tab" data-btab="report" onclick="switchBatchTab('report')">报告</div>
-        <div class="tab" data-btab="confirm" onclick="switchBatchTab('confirm')">确认问题 <span class="badge">${findings.filter((x) => x.dev_verdict === '是问题').length}</span></div>
+        <div class="tab" data-btab="confirm" onclick="switchBatchTab('confirm')">确认问题 <span class="badge" id="btabN-confirm">${batchTabCount('confirm')}</span></div>
       </div>
       ${b.sync_status === 'failed' ? `<div class="hint">⚠ 本批次同步失败（${esc(b.sync_error || '未知原因')}），四类条目可能无数据或停留在旧数据。修复后可在 admin 页重新同步；force push 导致的基线失效可用重置基线接口。</div>` : ''}
       <div id="batchTabBody"></div>`);
     switchBatchTab(PG.batchTab);
   } catch (err) { pageError(err); }
 }
+// tabDataKey 批次页 tab → 列表缓存键（report 自管理懒加载返回 null；confirm 复用 findings）
+function tabDataKey(tab) {
+  if (tab === 'wb' || tab === 'confirm') return 'findings';
+  if (tab === 'demo') return 'demos';
+  if (tab === 'bb') return 'bbs';
+  if (tab === 'gb') return 'gbs';
+  return null;
+}
+// batchTabCount 批次页 tab 徽标计数（数据未加载返回空串，加载后由 updateBatchBadges 回填）
+function batchTabCount(tab) {
+  if (tab === 'bb') return PG.bbs ? PG.bbs.length : '';
+  if (tab === 'gb') return PG.gbs ? PG.gbs.length : '';
+  if (tab === 'demo') return PG.demos ? PG.demos.length : '';
+  if (tab === 'wb') return PG.findings ? PG.findings.filter((x) => x.problem_type !== 'case_found').length : '';
+  if (tab === 'confirm') return PG.findings ? PG.findings.filter((x) => x.dev_verdict === '是问题').length : '';
+  return '';
+}
+// updateBatchBadges 懒加载完成后回填各 tab 计数徽标（页面已跳走时元素不存在，静默跳过）
+function updateBatchBadges() {
+  ['bb', 'gb', 'demo', 'wb', 'confirm'].forEach((t) => {
+    const el = document.getElementById('btabN-' + t);
+    if (el) el.textContent = batchTabCount(t);
+  });
+}
+// ensureBatchTabData 按 tab 懒加载列表数据（在途去重；完成后当前 tab 依赖该数据则重渲）
+function ensureBatchTabData(tab) {
+  const key = tabDataKey(tab);
+  if (!key || PG[key]) return true;
+  const bid = PG.batchId;
+  PG._batchLoading = PG._batchLoading || {};
+  if (PG._batchLoading[key]) return false;
+  PG._batchLoading[key] = true;
+  const url = key === 'findings' ? `/api/batches/${bid}/findings`
+    : `/api/batches/${bid}/cases?tab=${{ demos: 'demo', bbs: 'blackbox', gbs: 'graybox' }[key]}`;
+  api(url).then((list) => {
+    PG[key] = list || [];
+    if (key === 'findings') PG.findingsBatch = bid;
+    (PG._batchErr = PG._batchErr || {})[key] = '';
+  }).catch((err) => {
+    (PG._batchErr = PG._batchErr || {})[key] = err.message || '加载失败';
+  }).finally(() => {
+    PG._batchLoading[key] = false;
+    updateBatchBadges();
+    if (PG.batchId === bid && tabDataKey(PG.batchTab) === key && document.getElementById('batchTabBody')) switchBatchTab(PG.batchTab);
+  });
+  return false;
+}
+// retryBatchTabData 当前 tab 数据加载失败后重试（清错误标记重走懒加载）
+function retryBatchTabData() {
+  const key = tabDataKey(PG.batchTab);
+  if (key && PG._batchErr) PG._batchErr[key] = '';
+  switchBatchTab(PG.batchTab);
+}
 function switchBatchTab(tab) {
   PG.batchTab = tab;
   document.querySelectorAll('[data-btab]').forEach((e) => e.classList.toggle('on', e.dataset.btab === tab));
   const body = document.getElementById('batchTabBody');
   if (!body) return;
-  if (tab === 'wb') { body.innerHTML = wbTabHTML(); bindSort(body, PG.wbFilter, () => switchBatchTab('wb')); }
-  else if (tab === 'demo') { body.innerHTML = demoTabHTML(); bindSort(body, PG.demoFilter, () => switchBatchTab('demo')); }
-  else if (tab === 'bb') { body.innerHTML = bbTabHTML(); bindSort(body, PG.bbFilter, () => switchBatchTab('bb')); }
+  // wb 的复核台账视图自带懒加载（loadLedger），不要求 findings 就绪
+  const key = (tab === 'wb' && PG.wbView === 'ledger') ? null : tabDataKey(tab);
+  if (key && !PG[key]) {
+    const err = (PG._batchErr || {})[key];
+    if (err) { body.innerHTML = `<div class="empty">加载失败：${esc(err)}　<button class="btn btn-sm" onclick="retryBatchTabData()">重试</button></div>`; return; }
+    body.innerHTML = '<div class="empty">加载中…</div>';
+    ensureBatchTabData(tab);
+    return;
+  }
+  if (tab === 'wb') { body.innerHTML = wbTabHTML(); bindSort(body, PG.wbFilter, () => switchBatchTab('wb')); bindPager(body, PG.wbFilter, PG._tabPagerTotal || 0, () => switchBatchTab('wb')); }
+  else if (tab === 'demo') { body.innerHTML = demoTabHTML(); bindSort(body, PG.demoFilter, () => switchBatchTab('demo')); bindPager(body, PG.demoFilter, PG._tabPagerTotal || 0, () => switchBatchTab('demo')); }
+  else if (tab === 'bb') { body.innerHTML = bbTabHTML(); bindSort(body, PG.bbFilter, () => switchBatchTab('bb')); bindPager(body, PG.bbFilter, PG._tabPagerTotal || 0, () => switchBatchTab('bb')); }
   else if (tab === 'report') { body.innerHTML = reportTabHTML(); }
-  else if (tab === 'confirm') { body.innerHTML = confirmTabHTML(); bindSort(body, PG.wbFilter, () => switchBatchTab('confirm')); }
-  else { body.innerHTML = gbTabHTML(); bindSort(body, PG.gbFilter, () => switchBatchTab('gb')); }
+  else if (tab === 'confirm') { body.innerHTML = confirmTabHTML(); bindSort(body, PG.wbFilter, () => switchBatchTab('confirm')); bindPager(body, PG.wbFilter, PG._tabPagerTotal || 0, () => switchBatchTab('confirm')); }
+  else { body.innerHTML = gbTabHTML(); bindSort(body, PG.gbFilter, () => switchBatchTab('gb')); bindPager(body, PG.gbFilter, PG._tabPagerTotal || 0, () => switchBatchTab('gb')); }
 }
 
 // ---------- 批次页：白盒问题 tab ----------
-PG.wbFilter = { status: '', ptype: '', sev: '', verdict: '', cby: '', q: '', sort: '', desc: false };
+PG.wbFilter = { status: '', ptype: '', sev: '', verdict: '', cby: '', q: '', sort: '', desc: false, page: 1, page_size: 50 };
 // 列表筛选（详情页上一条/下一条沿用同口径）
 function filteredFindings() {
   const f = PG.wbFilter || { status: '', ptype: '', sev: '', verdict: '', cby: '', q: '' };
@@ -1393,21 +1496,21 @@ function filteredFindings() {
     return true;
   });
 }
-// WB_COLUMNS 批次白盒问题列定义
+// WB_COLUMNS 批次白盒问题列定义（fixed-tbl：各列显式宽度，多卡片对齐）
 const WB_COLUMNS = [
-  { key: 'finding_key', label: '编号', sortable: true, sortVal: (x) => x.finding_key, cls: 'mono', thStyle: 'white-space:nowrap;min-width:150px', render: (x) => `<span class="link mono" onclick="go('#/issue/${x.id}')">${esc(x.finding_key)}</span>` },
+  { key: 'finding_key', label: '编号', sortable: true, sortVal: (x) => x.finding_key, cls: 'mono', thStyle: 'white-space:nowrap;width:150px', render: (x) => `<span class="link mono" onclick="go('#/issue/${x.id}')">${esc(x.finding_key)}</span>` },
   { key: 'title', label: '标题', sortable: true, sortVal: (x) => x.title, cls: 'desc-cell', title: (x) => x.title, render: (x) => `<div class="clamp2"><b>${esc(x.title)}</b></div>
     ${x.checklist_category ? `<div style="font-size:12px;color:var(--sub)">${esc(x.checklist_category)}</div>` : ''}` },
-  { key: 'problem_type', label: '扫描类型', sortable: true, sortVal: (x) => x.problem_type, render: (x) => problemTypeTag(x.problem_type) },
-  { key: 'severity', label: '等级', sortable: true, sortVal: (x) => x.dev_severity || '', render: (x) => x.dev_severity ? severityTag(x.dev_severity) : '' },
+  { key: 'problem_type', label: '扫描类型', sortable: true, sortVal: (x) => x.problem_type, thStyle: 'width:90px', render: (x) => problemTypeTag(x.problem_type) },
+  { key: 'severity', label: '等级', sortable: true, sortVal: (x) => x.dev_severity || '', thStyle: 'width:60px', render: (x) => x.dev_severity ? severityTag(x.dev_severity) : '' },
   { key: 'file', label: '位置', defVisible: false, cls: 'mono mono-cell', title: (x) => (x.file || '') + (x.line ? ':' + x.line : ''), render: (x) => `${esc(x.file || '')}${x.line ? ':' + x.line : ''}` },
-  { key: 'dev_verdict', label: '开发确认', thStyle: 'white-space:nowrap', render: (x) => ccFindCell(x) },
-  { key: 'dev_ptype', label: '判定类型', sortable: true, sortVal: (x) => x.dev_problem_type || '', render: (x) => devTypeText(x) },
-  { key: 'dev_by', label: '确认人', sortable: true, sortVal: (x) => x.dev_confirmed_by || '', render: (x) => confirmerText(x.dev_confirmed_by) },
-  { key: 'dev_at', label: '确认时间', sortable: true, sortVal: (x) => x.dev_confirmed_at || 0, render: (x) => timeCell(x.dev_confirmed_at) },
-  { key: 'derived_status', label: '综合状态', render: (x) => statusTag(x.derived_status) + (x.needs_review ? ' ' + tag('t-warn', '需复核') : '') },
+  { key: 'dev_verdict', label: '开发确认', thStyle: 'white-space:nowrap;width:110px', render: (x) => ccFindCell(x) },
+  { key: 'dev_ptype', label: '判定类型', sortable: true, sortVal: (x) => x.dev_problem_type || '', thStyle: 'width:90px', render: (x) => devTypeText(x) },
+  { key: 'dev_by', label: '确认人', sortable: true, sortVal: (x) => x.dev_confirmed_by || '', thStyle: 'width:100px', render: (x) => confirmerText(x.dev_confirmed_by) },
+  { key: 'dev_at', label: '确认时间', sortable: true, sortVal: (x) => x.dev_confirmed_at || 0, thStyle: 'width:90px', render: (x) => timeCell(x.dev_confirmed_at) },
+  { key: 'derived_status', label: '综合状态', thStyle: 'width:110px', render: (x) => statusTag(x.derived_status) + (x.needs_review ? ' ' + tag('t-warn', '需复核') : '') },
 ];
-LISTCOLS.batch_wb = { label: '批次 · 白盒问题', columns: WB_COLUMNS };
+LISTCOLS.batch_wb = { label: '批次 · 白盒问题', columns: WB_COLUMNS, tableCls: 'fixed-tbl' };
 // confirmedFindings 确认问题口径（终版单一规则：dev_verdict='是问题'）。
 // 独立函数，不写进 filteredFindings——详情页上一条/下一条复用它做导航口径。
 function confirmedFindings() {
@@ -1425,7 +1528,10 @@ function wbListHTML(base, tabName, hint, total) {
   const statuses = [...new Set(PG.findings.map((x) => x.derived_status || '待确认')), '需复核'];
   const ptypes = [...new Set(PG.findings.map((x) => x.problem_type).filter(Boolean))];
   const list = applyClientSort(base, WB_COLUMNS, f);
-  const rerender = `switchBatchTab('${tabName}')`;
+  PG._tabPagerTotal = list.length; // switchBatchTab 据此 bindPager
+  const pageRows = pageSlice(list, f);
+  // 筛选变更回第 1 页（翻页/排序走 bindPager/bindSort，不经此串）
+  const rerender = `PG.wbFilter.page=1;switchBatchTab('${tabName}')`;
   return `
     <div class="filter-bar">
       ${fItem('综合状态', `<select style="width:auto" onchange="PG.wbFilter.status=this.value;${rerender}">${sel(f.status, statuses, '全部')}</select>`)}
@@ -1436,12 +1542,13 @@ function wbListHTML(base, tabName, hint, total) {
         onkeydown="if(event.key==='Enter'){PG.wbFilter.cby=this.value;${rerender}}">`)}
       ${fItem('关键字', `<input type="text" id="wbSearch" placeholder="标题/文件/编号" style="width:200px" value="${esc(f.q)}"
         onkeydown="if(event.key==='Enter'){PG.wbFilter.q=this.value;${rerender}}">`)}
-      <div class="f-actions"><button class="btn btn-sm" onclick="PG.wbFilter={status:'',ptype:'',sev:'',verdict:'',cby:'',q:'',sort:'',desc:false};${rerender}">清空</button>
+      <div class="f-actions"><button class="btn btn-sm" onclick="PG.wbFilter={status:'',ptype:'',sev:'',verdict:'',cby:'',q:'',sort:'',desc:false,page:1,page_size:50};switchBatchTab('${tabName}')">清空</button>
       ${hint || ''}
       <span class="mono">${list.length} / ${total} 条</span></div>
     </div>
     <div class="card"><div class="card-b" style="padding:0">
-    ${tableHTML('batch_wb', WB_COLUMNS, list, f)}
+    ${tableHTML('batch_wb', WB_COLUMNS, pageRows, f)}
+    ${pagerHTML(f, list.length)}
     </div></div>`;
 }
 function wbTabHTML() {
@@ -1463,7 +1570,7 @@ function confirmTabHTML() {
   const base = scope === 'yes' ? confirmedFindings()
     : scope === 'candidate' ? filteredFindings().filter((x) => (x.dev_verdict || '待确认') !== '是问题')
     : filteredFindings();
-  const scopeSel = `<select style="width:auto" onchange="PG.confirmScope=this.value;switchBatchTab('confirm')">${[['yes', '确认问题'], ['candidate', '候选'], ['', '全部']].map(([v, t]) => `<option value="${v}" ${scope === v ? 'selected' : ''}>${t}</option>`).join('')}</select>`;
+  const scopeSel = `<select style="width:auto" onchange="PG.confirmScope=this.value;PG.wbFilter.page=1;switchBatchTab('confirm')">${[['yes', '确认问题'], ['candidate', '候选'], ['', '全部']].map(([v, t]) => `<option value="${v}" ${scope === v ? 'selected' : ''}>${t}</option>`).join('')}</select>`;
   return wbListHTML(base, 'confirm', fItem('口径', scopeSel), PG.findings.length);
 }
 
@@ -1627,7 +1734,7 @@ async function saveSuiteEditor(caseId, role) {
 }
 
 // ---------- 批次页：白盒 Demo tab ----------
-PG.demoFilter = PG.demoFilter || { compile: '', dev: '', test: '', link: '', q: '', sort: '', desc: false };
+PG.demoFilter = PG.demoFilter || { compile: '', dev: '', test: '', link: '', q: '', sort: '', desc: false, page: 1, page_size: 50 };
 // caseLinkState 用例关联状态（中文值直通 sel 下拉）：已转出问题 / 已关联问题 / 未关联（demo 产物直关联不算操作关联）
 function caseLinkState(c) {
   const ls = c.linked_issues || [];
@@ -1650,39 +1757,43 @@ function filteredDemos() {
   });
 }
 // DEMO_COLUMNS 白盒 Demo 列定义（HAP 路径是批次级产物、整列雷同，不单列；详情页 Demo 信息里看）
+// fixed-tbl：各列显式宽度，多卡片对齐
 const DEMO_COLUMNS = [
-  { key: 'case_key', label: '用例', sortable: true, sortVal: (c) => c.case_key, cls: 'mono', render: (c) => `<span class="link mono" onclick="go('#/case/demo/${c.id}')">${esc(c.case_key)}</span>${c.title ? `<div style="font-size:12px;color:var(--sub)">${esc(c.title)}</div>` : ''}` },
-  { key: 'finding_key', label: '关联问题', cls: 'mono', render: (c) => c.finding_id
+  { key: 'case_key', label: '用例', sortable: true, sortVal: (c) => c.case_key, cls: 'mono', thStyle: 'width:200px', render: (c) => `<span class="link mono" onclick="go('#/case/demo/${c.id}')">${esc(c.case_key)}</span>${c.title ? `<div style="font-size:12px;color:var(--sub)">${esc(c.title)}</div>` : ''}` },
+  { key: 'finding_key', label: '关联问题', cls: 'mono', thStyle: 'width:150px', render: (c) => c.finding_id
     ? `<span class="link mono" onclick="go('#/issue/${c.finding_id}')">${esc(c.finding_key)}</span>`
     : esc(c.finding_key || '—') },
-  { key: 'compile', label: '编译', sortable: true, sortVal: (c) => c.compile_status || '', render: (c) => compileTag(c.compile_status) },
-  { key: 'test', label: '测试结果', render: (c) => ccCaseCell(c, 'demo') },
-  { key: 'test_by', label: '测试操作人', render: (c) => confirmerText(c.test_by) },
-  { key: 'test_at', label: '测试时间', render: (c) => timeCell(c.test_at) },
-  { key: 'dev', label: '开发确认', render: (c) => ccDevCaseCell(c, 'demo') },
-  { key: 'confirm_type', label: '确认类型', render: (c) => ccConfirmTypeCell(c) },
-  { key: 'dev_by', label: '开发操作人', render: (c) => confirmerText(c.dev_by) },
-  { key: 'dev_at', label: '开发时间', render: (c) => timeCell(c.dev_at) },
+  { key: 'compile', label: '编译', sortable: true, sortVal: (c) => c.compile_status || '', thStyle: 'width:80px', render: (c) => compileTag(c.compile_status) },
+  { key: 'test', label: '测试结果', thStyle: 'width:110px', render: (c) => ccCaseCell(c, 'demo') },
+  { key: 'test_by', label: '测试操作人', thStyle: 'width:100px', render: (c) => confirmerText(c.test_by) },
+  { key: 'test_at', label: '测试时间', thStyle: 'width:90px', render: (c) => timeCell(c.test_at) },
+  { key: 'dev', label: '开发确认', thStyle: 'width:110px', render: (c) => ccDevCaseCell(c, 'demo') },
+  { key: 'confirm_type', label: '确认类型', thStyle: 'width:90px', render: (c) => ccConfirmTypeCell(c) },
+  { key: 'dev_by', label: '开发操作人', thStyle: 'width:100px', render: (c) => confirmerText(c.dev_by) },
+  { key: 'dev_at', label: '开发时间', thStyle: 'width:90px', render: (c) => timeCell(c.dev_at) },
 ];
-LISTCOLS.batch_demo = { label: '批次 · 白盒 Demo', columns: DEMO_COLUMNS };
+LISTCOLS.batch_demo = { label: '批次 · 白盒 Demo', columns: DEMO_COLUMNS, tableCls: 'fixed-tbl' };
 function demoTabHTML() {
   const f = PG.demoFilter;
   const list = applyClientSort(filteredDemos(), DEMO_COLUMNS, f);
+  PG._tabPagerTotal = list.length; // switchBatchTab 据此 bindPager
+  const pageRows = pageSlice(list, f);
   const compiles = [...new Set(PG.demos.map((c) => c.compile_status).filter(Boolean))];
   return `
     <div class="hint blue">白盒 Bug Demo：针对白盒 Finding 生成的复现 Demo（编译产物 HAP 路径见列）。开发/测试分别点选执行结果。</div>
     <div class="filter-bar">
-      ${fItem('编译', `<select style="width:auto" onchange="PG.demoFilter.compile=this.value;switchBatchTab('demo')">${sel(f.compile, compiles, '全部')}</select>`)}
-      ${fItem('开发结果', `<select style="width:auto" onchange="PG.demoFilter.dev=this.value;switchBatchTab('demo')">${sel(f.dev, ['通过', '不通过', '待测试'], '全部')}</select>`)}
-      ${fItem('测试结果', `<select style="width:auto" onchange="PG.demoFilter.test=this.value;switchBatchTab('demo')">${sel(f.test, ['通过', '不通过', '待测试'], '全部')}</select>`)}
-      ${fItem('关联状态', `<select style="width:auto" onchange="PG.demoFilter.link=this.value;switchBatchTab('demo')">${sel(f.link, ['已转出问题', '已关联问题', '未关联'], '全部')}</select>`)}
+      ${fItem('编译', `<select style="width:auto" onchange="PG.demoFilter.compile=this.value;PG.demoFilter.page=1;switchBatchTab('demo')">${sel(f.compile, compiles, '全部')}</select>`)}
+      ${fItem('开发结果', `<select style="width:auto" onchange="PG.demoFilter.dev=this.value;PG.demoFilter.page=1;switchBatchTab('demo')">${sel(f.dev, ['通过', '不通过', '待测试'], '全部')}</select>`)}
+      ${fItem('测试结果', `<select style="width:auto" onchange="PG.demoFilter.test=this.value;PG.demoFilter.page=1;switchBatchTab('demo')">${sel(f.test, ['通过', '不通过', '待测试'], '全部')}</select>`)}
+      ${fItem('关联状态', `<select style="width:auto" onchange="PG.demoFilter.link=this.value;PG.demoFilter.page=1;switchBatchTab('demo')">${sel(f.link, ['已转出问题', '已关联问题', '未关联'], '全部')}</select>`)}
       ${fItem('关键字', `<input type="text" id="demoSearch" placeholder="用例/标题/关联问题" style="width:200px" value="${esc(f.q)}"
-        onkeydown="if(event.key==='Enter'){PG.demoFilter.q=this.value;switchBatchTab('demo')}">`)}
-      <div class="f-actions"><button class="btn btn-sm" onclick="PG.demoFilter={compile:'',dev:'',test:'',link:'',q:'',sort:'',desc:false};switchBatchTab('demo')">清空</button>
+        onkeydown="if(event.key==='Enter'){PG.demoFilter.q=this.value;PG.demoFilter.page=1;switchBatchTab('demo')}">`)}
+      <div class="f-actions"><button class="btn btn-sm" onclick="PG.demoFilter={compile:'',dev:'',test:'',link:'',q:'',sort:'',desc:false,page:1,page_size:50};switchBatchTab('demo')">清空</button>
       <span class="mono">${list.length} / ${PG.demos.length} 条</span></div>
     </div>
     <div class="card"><div class="card-b" style="padding:0">
-    ${tableHTML('batch_demo', DEMO_COLUMNS, list, f)}
+    ${tableHTML('batch_demo', DEMO_COLUMNS, pageRows, f)}
+    ${pagerHTML(f, list.length)}
     </div></div>`;
 }
 
@@ -1779,7 +1890,7 @@ function mdToHTML(src) {
 }
 
 // ---------- 批次页：黑盒用例 tab（按模块分组） ----------
-PG.bbFilter = PG.bbFilter || { module: '', level: '', dev: '', test: '', link: '', q: '', sort: '', desc: false };
+PG.bbFilter = PG.bbFilter || { module: '', level: '', dev: '', test: '', link: '', q: '', sort: '', desc: false, page: 1, page_size: 50 };
 // 列表筛选（用例详情上一条/下一条沿用同口径）
 function filteredBbs() {
   const f = PG.bbFilter;
@@ -1816,35 +1927,40 @@ LISTCOLS.batch_bb = { label: '批次 · 黑盒用例', columns: BB_COLUMNS, tabl
 function bbTabHTML() {
   const f = PG.bbFilter;
   const list = applyClientSort(filteredBbs(), BB_COLUMNS, f);
+  PG._tabPagerTotal = list.length; // switchBatchTab 据此 bindPager
   const modules = [...new Set(PG.bbs.map((c) => `${c.module_code || '未分组'} ${c.module_name || ''}`.trim()))];
   const levels = [...new Set(PG.bbs.map((c) => c.level).filter(Boolean))];
+  // 分页在分组前（切片仅影响渲染，PG.bbs 全量保留）；组头计数按筛选后全量，避免被当成本页条数
+  const grpTotals = {};
+  list.forEach((c) => { const k = `${c.module_code || '未分组'} ${c.module_name || ''}`.trim(); grpTotals[k] = (grpTotals[k] || 0) + 1; });
   const groups = {};
-  list.forEach((c) => {
+  pageSlice(list, f).forEach((c) => {
     const k = `${c.module_code || '未分组'} ${c.module_name || ''}`.trim();
     (groups[k] = groups[k] || []).push(c);
   });
   const blocks = Object.entries(groups).map(([g, gs]) => `
-    <div class="subttl">${esc(g)} <span class="tag t-gray">${gs.length} 用例</span></div>
+    <div class="subttl">${esc(g)} <span class="tag t-gray">${grpTotals[g]} 用例</span></div>
     <div class="card"><div class="card-b" style="padding:0">
     ${tableHTML('batch_bb', BB_COLUMNS, gs, null)}
     </div></div>`).join('');
   return `
     <div class="filter-bar">
-      ${fItem('模块', `<select style="width:auto" onchange="PG.bbFilter.module=this.value;switchBatchTab('bb')">${sel(f.module, modules, '全部')}</select>`)}
-      ${fItem('等级', `<select style="width:auto" onchange="PG.bbFilter.level=this.value;switchBatchTab('bb')">${sel(f.level, levels, '全部')}</select>`)}
-      ${fItem('开发结果', `<select style="width:auto" onchange="PG.bbFilter.dev=this.value;switchBatchTab('bb')">${sel(f.dev, ['通过', '不通过', '待测试'], '全部')}</select>`)}
-      ${fItem('测试结果', `<select style="width:auto" onchange="PG.bbFilter.test=this.value;switchBatchTab('bb')">${sel(f.test, ['通过', '不通过', '待测试'], '全部')}</select>`)}
-      ${fItem('关联状态', `<select style="width:auto" onchange="PG.bbFilter.link=this.value;switchBatchTab('bb')">${sel(f.link, ['已转出问题', '已关联问题', '未关联'], '全部')}</select>`)}
+      ${fItem('模块', `<select style="width:auto" onchange="PG.bbFilter.module=this.value;PG.bbFilter.page=1;switchBatchTab('bb')">${sel(f.module, modules, '全部')}</select>`)}
+      ${fItem('等级', `<select style="width:auto" onchange="PG.bbFilter.level=this.value;PG.bbFilter.page=1;switchBatchTab('bb')">${sel(f.level, levels, '全部')}</select>`)}
+      ${fItem('开发结果', `<select style="width:auto" onchange="PG.bbFilter.dev=this.value;PG.bbFilter.page=1;switchBatchTab('bb')">${sel(f.dev, ['通过', '不通过', '待测试'], '全部')}</select>`)}
+      ${fItem('测试结果', `<select style="width:auto" onchange="PG.bbFilter.test=this.value;PG.bbFilter.page=1;switchBatchTab('bb')">${sel(f.test, ['通过', '不通过', '待测试'], '全部')}</select>`)}
+      ${fItem('关联状态', `<select style="width:auto" onchange="PG.bbFilter.link=this.value;PG.bbFilter.page=1;switchBatchTab('bb')">${sel(f.link, ['已转出问题', '已关联问题', '未关联'], '全部')}</select>`)}
       ${fItem('关键字', `<input type="text" id="bbSearch" placeholder="用例/标题" style="width:180px" value="${esc(f.q)}"
-        onkeydown="if(event.key==='Enter'){PG.bbFilter.q=this.value;switchBatchTab('bb')}">`)}
-      <div class="f-actions" style="align-self:flex-end"><button class="btn btn-sm" onclick="PG.bbFilter={module:'',level:'',dev:'',test:'',link:'',q:'',sort:'',desc:false};switchBatchTab('bb')">清空</button>
+        onkeydown="if(event.key==='Enter'){PG.bbFilter.q=this.value;PG.bbFilter.page=1;switchBatchTab('bb')}">`)}
+      <div class="f-actions" style="align-self:flex-end"><button class="btn btn-sm" onclick="PG.bbFilter={module:'',level:'',dev:'',test:'',link:'',q:'',sort:'',desc:false,page:1,page_size:50};switchBatchTab('bb')">清空</button>
       <span class="mono">${list.length} / ${PG.bbs.length} 条</span></div>
     </div>
-    ${blocks || '<div class="card"><div class="empty">暂无数据</div></div>'}`;
+    ${blocks || '<div class="card"><div class="empty">暂无数据</div></div>'}
+    <div class="card"><div class="card-b" style="padding:0">${pagerHTML(f, list.length)}</div></div>`;
 }
 
 // ---------- 批次页：灰盒用例 tab（按类分组） ----------
-PG.gbFilter = PG.gbFilter || { cls: '', dev: '', test: '', link: '', q: '', sort: '', desc: false };
+PG.gbFilter = PG.gbFilter || { cls: '', dev: '', test: '', link: '', q: '', sort: '', desc: false, page: 1, page_size: 50 };
 // 列表筛选（用例详情上一条/下一条沿用同口径）
 function filteredGbs() {
   const f = PG.gbFilter;
@@ -1864,7 +1980,7 @@ function filteredGbs() {
 const GB_COLUMNS = [
   { key: 'case_key', label: '用例', sortable: true, sortVal: (c) => c.case_key, cls: 'mono', thStyle: 'width:130px', render: (c) => `<span class="link mono" onclick="go('#/case/graybox/${c.id}')">${esc(c.case_key)}</span>` },
   { key: 'title', label: '场景', sortable: true, sortVal: (c) => c.title, cls: 'desc-cell', title: (c) => c.title, render: (c) => `<div class="clamp2">${esc(c.title)}</div>` },
-  { key: 'class', label: '归属类', cls: 'mono', thStyle: 'width:230px', title: (c) => { let n = ''; try { n = JSON.parse(c.raw || '{}').class_name || ''; } catch {} return n || c.class_code || ''; }, render: (c) => { let n = ''; try { n = JSON.parse(c.raw || '{}').class_name || ''; } catch {} return esc(n || c.class_code || '—'); } },
+  { key: 'class', label: '归属类', cls: 'mono', thStyle: 'width:230px', title: (c) => c.class_name || '', render: (c) => esc(c.class_name || '—') },
   { key: 'test', label: '测试结果', thStyle: 'width:110px', render: (c) => ccCaseCell(c, 'graybox') },
   { key: 'test_by', label: '测试操作人', thStyle: 'width:100px', render: (c) => confirmerText(c.test_by) },
   { key: 'test_at', label: '测试时间', thStyle: 'width:90px', render: (c) => timeCell(c.test_at) },
@@ -1877,30 +1993,35 @@ LISTCOLS.batch_gb = { label: '批次 · 灰盒用例', columns: GB_COLUMNS, tabl
 function gbTabHTML() {
   const f = PG.gbFilter;
   const list = applyClientSort(filteredGbs(), GB_COLUMNS, f);
+  PG._tabPagerTotal = list.length; // switchBatchTab 据此 bindPager
   const classes = [...new Set(PG.gbs.map((c) => c.class_code || '未分组'))];
+  // 分页在分组前（同 bb tab）；组头计数按筛选后全量，避免被当成本页条数
+  const grpTotals = {};
+  list.forEach((c) => { const k = c.class_code || '未分组'; grpTotals[k] = (grpTotals[k] || 0) + 1; });
   const groups = {};
-  list.forEach((c) => {
+  pageSlice(list, f).forEach((c) => {
     const k = c.class_code || '未分组';
     (groups[k] = groups[k] || []).push(c);
   });
   const blocks = Object.entries(groups).map(([g, gs]) => `
-    <div class="subttl">${esc(g)} <span class="tag t-gray">${gs.length} 用例</span></div>
+    <div class="subttl">${esc(g)} <span class="tag t-gray">${grpTotals[g]} 用例</span></div>
     <div class="card"><div class="card-b" style="padding:0">
     ${tableHTML('batch_gb', GB_COLUMNS, gs, null)}
     </div></div>`).join('');
   return `
     <div class="hint blue">灰盒集成测试：用例编号 GB-C&lt;类&gt;-NNN，按类分组。点用例编号查看详情。</div>
     <div class="filter-bar">
-      ${fItem('类', `<select style="width:auto" onchange="PG.gbFilter.cls=this.value;switchBatchTab('gb')">${sel(f.cls, classes, '全部')}</select>`)}
-      ${fItem('开发结果', `<select style="width:auto" onchange="PG.gbFilter.dev=this.value;switchBatchTab('gb')">${sel(f.dev, ['通过', '不通过', '待测试'], '全部')}</select>`)}
-      ${fItem('测试结果', `<select style="width:auto" onchange="PG.gbFilter.test=this.value;switchBatchTab('gb')">${sel(f.test, ['通过', '不通过', '待测试'], '全部')}</select>`)}
-      ${fItem('关联状态', `<select style="width:auto" onchange="PG.gbFilter.link=this.value;switchBatchTab('gb')">${sel(f.link, ['已转出问题', '已关联问题', '未关联'], '全部')}</select>`)}
+      ${fItem('类', `<select style="width:auto" onchange="PG.gbFilter.cls=this.value;PG.gbFilter.page=1;switchBatchTab('gb')">${sel(f.cls, classes, '全部')}</select>`)}
+      ${fItem('开发结果', `<select style="width:auto" onchange="PG.gbFilter.dev=this.value;PG.gbFilter.page=1;switchBatchTab('gb')">${sel(f.dev, ['通过', '不通过', '待测试'], '全部')}</select>`)}
+      ${fItem('测试结果', `<select style="width:auto" onchange="PG.gbFilter.test=this.value;PG.gbFilter.page=1;switchBatchTab('gb')">${sel(f.test, ['通过', '不通过', '待测试'], '全部')}</select>`)}
+      ${fItem('关联状态', `<select style="width:auto" onchange="PG.gbFilter.link=this.value;PG.gbFilter.page=1;switchBatchTab('gb')">${sel(f.link, ['已转出问题', '已关联问题', '未关联'], '全部')}</select>`)}
       ${fItem('关键字', `<input type="text" id="gbSearch" placeholder="用例/场景" style="width:180px" value="${esc(f.q)}"
-        onkeydown="if(event.key==='Enter'){PG.gbFilter.q=this.value;switchBatchTab('gb')}">`)}
-      <div class="f-actions" style="align-self:flex-end"><button class="btn btn-sm" onclick="PG.gbFilter={cls:'',dev:'',test:'',link:'',q:'',sort:'',desc:false};switchBatchTab('gb')">清空</button>
+        onkeydown="if(event.key==='Enter'){PG.gbFilter.q=this.value;PG.gbFilter.page=1;switchBatchTab('gb')}">`)}
+      <div class="f-actions" style="align-self:flex-end"><button class="btn btn-sm" onclick="PG.gbFilter={cls:'',dev:'',test:'',link:'',q:'',sort:'',desc:false,page:1,page_size:50};switchBatchTab('gb')">清空</button>
       <span class="mono">${list.length} / ${PG.gbs.length} 条</span></div>
     </div>
-    ${blocks || '<div class="card"><div class="empty">暂无数据</div></div>'}`;
+    ${blocks || '<div class="card"><div class="empty">暂无数据</div></div>'}
+    <div class="card"><div class="card-b" style="padding:0">${pagerHTML(f, list.length)}</div></div>`;
 }
 
 // ==================== 4. 问题详情 #/issue/{id} ====================
@@ -2999,7 +3120,7 @@ const FG_AI_OPTS = [['done', '已预审'], ['pending', '预审中'], ['failed', 
 const FG_COLUMNS = [
   { key: 'title', label: '修复组', sortable: true, sortVal: (g) => g.title, cls: 'desc-cell', title: (g) => g.title, render: (g) => `<div class="clamp2"><span class="link" onclick="go('#/fixgroup/${g.id}')"><b>${esc(g.title)}</b></span></div><div class="mono" style="font-size:11px">${esc(g.id.slice(0, 8))}</div>` },
   { key: 'library', label: '库', sortable: true, sortVal: (g) => g.library_name, cls: 'lib-col', thStyle: 'min-width:130px', render: (g) => esc(g.library_name) },
-  { key: 'vendor', label: '归属方', sortable: true, sortVal: (g) => g._vendor || '', render: (g) => vendorTag(g._vendor) },
+  { key: 'vendor', label: '归属方', sortable: true, defVisible: false, sortVal: (g) => g._vendor || '', render: (g) => vendorTag(g._vendor) },
   { key: 'reviewer', label: '评审人', sortable: true, sortVal: (g) => g._reviewer || '', render: (g) => g._reviewer ? esc(g._reviewer) : '<span class="mono">—</span>' },
   { key: 'source', label: '来源', sortable: true, sortVal: (g) => g.source || 'commit', render: (g) => g.source === 'pr'
     ? (safeUrl(g.pr_url) ? `<a href="${esc(g.pr_url)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">${tag('t-purple', 'PR #' + g.pr_number)}</a>` : tag('t-purple', 'PR'))
@@ -3024,6 +3145,17 @@ async function pageFixGroups() {
   renderIntoS(_s, '<div class="empty">加载中…</div>');
   try {
     const [groups, libs] = await Promise.all([api('/api/fix-groups'), api('/api/libraries')]);
+    PG.fgGroups = groups; PG.fgLibs = libs;
+    renderFixGroups(_s);
+  } catch (err) { pageError(err); }
+}
+// renderFixGroups 纯渲染（数据在 PG.fgGroups/PG.fgLibs，renderAdmin 同模式）：
+// 表头排序只重渲不 refetch；筛选应用/清空/AI 并组等仍走 pageFixGroups 重拉（口径未变）。
+function renderFixGroups(_s) {
+  _s = _s || PG._seq;
+  PG._keepScroll = window.scrollY; // 页内重渲保持滚动位置
+  try {
+    const groups = PG.fgGroups, libs = PG.fgLibs;
     const ff = PG.fgFilter;
     const lt = libTypeMap(libs);
     if (!Array.isArray(ff.source)) ff.source = [];
@@ -3081,7 +3213,7 @@ async function pageFixGroups() {
       </div>`);
     if (_s !== PG._seq) return;
     bindMS(document.getElementById('content'));
-    bindSort(document.getElementById('fgTableBox'), ff, pageFixGroups);
+    bindSort(document.getElementById('fgTableBox'), ff, renderFixGroups);
     const apply = () => {
       ff.library_id = document.getElementById('fg_lib').value;
       ff.lib_type = document.getElementById('fg_type').value;
@@ -3147,6 +3279,7 @@ async function pageFixGroup(id) {
     // 评审人展示（列表页同源：libraries.reviewer）
     const fgReviewer = ((fgLibs || []).find((l) => l.id === g.library_id) || {}).reviewer || '';
     PG.fgPrs = (libPrs || []).filter((p) => p.fix_group_id === g.id);
+    PG.fgCand = cand || {}; // 关联候选（懒渲染：首次展开面板才进 DOM）
     // 已选关联：{target_type: [{target_id, target_key, source}]}
     PG.fgLinks = {};
     (g.links || []).filter((l) => l.owner_type === 'group').forEach((l) => {
@@ -3241,9 +3374,7 @@ async function pageFixGroup(id) {
                 </div>
                 ${editable ? `<div class="ms-panel" id="msp-${t}">
                   <input class="ms-search" type="text" placeholder="搜索编号/标题" oninput="filterCand(this,'${t}')">
-                  ${(cand[t] || []).map((cd) => `<label class="ms-item"><input type="checkbox" data-t="${t}" value="${cd.id}"
-                      ${(PG.fgLinks[t] || []).some((l) => l.target_id === cd.id) ? 'checked' : ''} data-key="${esc(cd.key)}" onchange="toggleLinkEl(this)">
-                    <span class="k">${esc(cd.key)}</span><span class="t">${esc(cd.title || '')}</span></label>`).join('') || '<div class="empty">无候选</div>'}
+                  <div id="msc-${t}"></div>
                 </div>` : ''}
               </div>
             </div>`).join('')}
@@ -3262,7 +3393,23 @@ async function pageFixGroup(id) {
 }
 function toggleMsPanel(t) {
   const p = document.getElementById('msp-' + t);
-  if (p) p.classList.toggle('show');
+  if (!p) return;
+  // 懒渲染：首次展开时才渲候选条目（大库四类候选数千个 label 不随页面首渲进 DOM）
+  if (!p.dataset.loaded) { renderCandItems(t); p.dataset.loaded = '1'; }
+  p.classList.toggle('show');
+  openFloats[p.classList.contains('show') ? 'add' : 'delete'](p);
+}
+// renderCandItems 候选面板条目填充（勾选态与 PG.fgLinks 已选集合同步）
+function renderCandItems(t) {
+  const box = document.getElementById('msc-' + t);
+  if (box) box.innerHTML = fgCandItemsHTML(t);
+}
+// fgCandItemsHTML 候选条目 HTML（独立于 DOM，便于测试；checked 口径=已选集合含该 id）
+function fgCandItemsHTML(t) {
+  const links = PG.fgLinks[t] || [];
+  return (((PG.fgCand || {})[t]) || []).map((cd) => `<label class="ms-item"><input type="checkbox" data-t="${t}" value="${cd.id}"
+      ${links.some((l) => l.target_id === cd.id) ? 'checked' : ''} data-key="${esc(cd.key)}" onchange="toggleLinkEl(this)">
+    <span class="k">${esc(cd.key)}</span><span class="t">${esc(cd.title || '')}</span></label>`).join('') || '<div class="empty">无候选</div>';
 }
 // 勾选候选 → 更新已选集合并重绘 chips
 async function jumpRelated(key) {
@@ -3363,8 +3510,14 @@ function redrawChips(t) {
     wrap.insertBefore(s, add);
   });
 }
-// filterCand：添加关联面板的文字过滤（编号/标题模糊匹配）
+// filterCand：添加关联面板的文字过滤（编号/标题模糊匹配）；150ms 防抖，避免大面板每键全量翻 display
+let _filterCandTimer = null;
 function filterCand(input, t) {
+  clearTimeout(_filterCandTimer);
+  _filterCandTimer = setTimeout(() => filterCandNow(input, t), 150);
+}
+function filterCandNow(input, t) {
+  if (!input.isConnected) return; // 面板已随重渲销毁，丢弃过期回调
   const q = input.value.trim().toLowerCase();
   const panel = document.getElementById('msp-' + t);
   if (!panel) return;
@@ -3438,7 +3591,7 @@ const AF_COLUMNS = [
   { key: 'finding_key', label: '编号', sortable: true, cls: 'mono', thStyle: 'white-space:nowrap;min-width:150px', render: (x) => `<span class="link mono" onclick="go('#/issue/${x.id}')"><b>${esc(x.finding_key)}</b></span>` },
   { key: 'title', label: '标题', sortable: true, cls: 'desc-cell', title: (x) => x.title, render: (x) => `<div class="clamp2"><b>${esc(x.title)}</b></div>` },
   { key: 'library', label: '库 / 分支', sortable: true, thStyle: 'min-width:210px', render: (x) => `<span style="font-size:12px;font-weight:600;white-space:nowrap">${esc(x.library_name || '')}</span><div style="font-size:11px">${x.framework_version ? `<span class="tag t-gray" style="font-size:10px">${esc(x.framework_version)}</span> ` : ''}<span class="mono btag" style="color:var(--sub)" title="${esc(x.branch_name || '')}">${esc(x.branch_name || '')}</span></div>` },
-  { key: 'vendor', label: '归属方', render: (x) => vendorTag((PG._afVendor || {})[x.library_id]) },
+  { key: 'vendor', label: '归属方', defVisible: false, render: (x) => vendorTag((PG._afVendor || {})[x.library_id]) },
   { key: 'problem_type', label: '扫描类型', render: (x) => problemTypeTag(x.problem_type) },
   { key: 'severity', label: '等级', sortable: true, render: (x) => x.dev_severity ? severityTag(x.dev_severity) : '' },
   { key: 'owners', label: '负责人', render: (x) => ownerCell(x.dev_owner, x.test_owner) },
@@ -3586,10 +3739,12 @@ async function pageTestSuites() {
       api('/api/test-suites/counts').catch(() => ({})), // 各批次测试集条数（批量接口，一次请求）
       api('/api/libraries'), // 归属方筛选用（库 id → 归属）
     ]);
+    PG.tsBatches = batches; PG.tsCounts = counts; PG.tsLibs = tsLibs;
     const tsLibById = {}; tsLibs.forEach((l) => { tsLibById[l.id] = l; });
     PG.tsType = PG.tsType ?? '';
     PG.tsVendor = PG.tsVendor ?? '';
     const viewBatches = batches.filter((b) => (!PG.tsType || b.library_type === PG.tsType) && (!PG.tsLibId || b.library_id === PG.tsLibId) && matchVendor(tsLibById[b.library_id] || {}, PG.tsVendor));
+    PG.tsViewBatches = viewBatches;
     if (!PG.tsBatch || !viewBatches.some((b) => b.id === PG.tsBatch)) {
       const withData = viewBatches.find((b) => counts[b.id] > 0);
       PG.tsBatch = withData ? withData.id : (viewBatches[0] && viewBatches[0].id);
@@ -3599,7 +3754,19 @@ async function pageTestSuites() {
       PG.tsBatch ? api(`/api/batches/${PG.tsBatch}`).catch(() => null) : Promise.resolve(null),
     ]);
     PG.tsLib = tsBatchInfo ? tsBatchInfo.library_id : '';
+    PG.tsSuites = suites;
     PG.suiteCases = suites.flatMap((s) => s.cases || []);
+    renderTestSuites(_s);
+  } catch (err) { pageError(err); }
+}
+// renderTestSuites 纯渲染（数据在 PG.tsBatches/tsSuites 等，renderAdmin 同模式）：
+// 表头排序只重渲不 refetch；筛选应用/清空/批次与库切换仍走 pageTestSuites 重拉（口径未变）。
+function renderTestSuites(_s) {
+  _s = _s || PG._seq;
+  PG._keepScroll = window.scrollY; // 页内重渲保持滚动位置
+  try {
+    const batches = PG.tsBatches, counts = PG.tsCounts, tsLibs = PG.tsLibs;
+    const viewBatches = PG.tsViewBatches, suites = PG.tsSuites;
     const tf = PG.tsFilter;
     if (!Array.isArray(tf.result)) tf.result = tf.result ? [tf.result] : []; // 兼容旧单值
     if (!Array.isArray(tf.devResult)) tf.devResult = tf.devResult ? [tf.devResult] : [];
@@ -3646,7 +3813,7 @@ async function pageTestSuites() {
       ${cards || `<div class="card"><div class="empty">${filtering ? '无匹配用例（可清空筛选条件）' : '该批次暂无验证测试集'}</div></div>`}`);
     if (_s !== PG._seq) return;
     bindMS(document.getElementById('content'));
-    document.querySelectorAll('#content .card-b').forEach((b2) => bindSort(b2, tf, pageTestSuites));
+    document.querySelectorAll('#content .card-b').forEach((b2) => bindSort(b2, tf, renderTestSuites));
     const apply = () => {
       PG.tsType = document.getElementById('ts_type').value;
       PG.tsVendor = (document.getElementById('ts_vendor') || {}).value || '';
@@ -3669,7 +3836,7 @@ const PR_COLUMNS = [
   { key: 'title', label: 'PR', sortable: true, sortVal: (p) => p.pr_title || p.pr_url, cls: 'desc-cell', title: (p) => p.pr_title || p.pr_url, render: (p) => `<div class="clamp2"><b>${esc(p.pr_title || p.pr_url)}</b></div><div class="mono" style="font-size:11px">${safeUrl(p.pr_url) ? `<a href="${esc(p.pr_url)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">${esc(p.pr_url.replace(/^https?:\/\//, ''))}</a>` : esc(p.pr_url)}</div>` },
   { key: 'author', label: '作者', sortable: true, sortVal: (p) => p.pr_author || '', render: (p) => esc(aliasName(p.pr_author)) },
   { key: 'library', label: '库 / 目标分支', sortable: true, sortVal: (p) => p.library_name, cls: 'lib-col', render: (p) => `<span class="lib-flt" onclick="event.stopPropagation();prFilterLib('${p.library_id}')">${esc(p.library_name)}</span><div class="mono" style="font-size:11px">${esc(p.target_branch || '')}</div>` },
-  { key: 'vendor', label: '归属方', sortable: true, sortVal: (p) => p._vendor || '', render: (p) => vendorTag(p._vendor) },
+  { key: 'vendor', label: '归属方', sortable: true, defVisible: false, sortVal: (p) => p._vendor || '', render: (p) => vendorTag(p._vendor) },
   { key: 'reviewer', label: '评审人', sortable: true, sortVal: (p) => p._reviewer || '', render: (p) => p._reviewer ? esc(p._reviewer) : '<span class="mono">—</span>' },
   { key: 'group', label: '关联修复组', cls: 'desc-cell', render: (p) => p.fix_group_id
     ? `<div class="clamp2"><span class="link" onclick="event.stopPropagation();go('#/fixgroup/${p.fix_group_id}')">${esc(p.fix_group_title || p.fix_group_id.slice(0, 8))}</span></div>` : '<span class="mono">—</span>' },
@@ -3691,7 +3858,17 @@ async function pagePRs() {
   renderIntoS(_s, '<div class="empty">加载中…</div>');
   try {
     const [prs, libs] = await Promise.all([api('/api/upstream-prs'), api('/api/libraries')]);
-    PG.prs = prs;
+    PG.prs = prs; PG.prLibs = libs;
+    renderPRs(_s);
+  } catch (err) { pageError(err); }
+}
+// renderPRs 纯渲染（数据在 PG.prs/PG.prLibs，renderAdmin 同模式）：
+// 表头排序与组折叠只重渲不 refetch；筛选应用/清空/待我评审/库名快捷筛选仍走 pagePRs 重拉（口径未变）。
+function renderPRs(_s) {
+  _s = _s || PG._seq;
+  PG._keepScroll = window.scrollY; // 页内重渲保持滚动位置
+  try {
+    const prs = PG.prs, libs = PG.prLibs;
     const pf = PG.prFilter;
     if (!Array.isArray(pf.tags)) pf.tags = [];
     const lt = libTypeMap(libs);
@@ -3762,10 +3939,10 @@ async function pagePRs() {
       </div>`);
     if (_s !== PG._seq) return;
     bindMS(document.getElementById('content'));
-    bindSort(document.getElementById('prTableBox'), pf, pagePRs);
-    // 组头点击折叠/展开（直接重渲，不走路由，滚动位置不变）
+    bindSort(document.getElementById('prTableBox'), pf, renderPRs);
+    // 组头点击折叠/展开（纯重渲，不重拉数据不跳滚动）
     document.querySelectorAll('#prTableBox .grp-row').forEach((tr) => {
-      tr.onclick = () => { const k = tr.dataset.grp; PG.prGrpCollapsed[k] = !PG.prGrpCollapsed[k]; pagePRs(); };
+      tr.onclick = () => { const k = tr.dataset.grp; PG.prGrpCollapsed[k] = !PG.prGrpCollapsed[k]; renderPRs(); };
     });
     const apply = () => {
       pf.library_id = document.getElementById('pr_lib_f').value;
@@ -5023,13 +5200,25 @@ curl -k -H "Authorization: Bearer <token>" "$BASE/api/stats"</pre>
 }
 // fitApiDocFrame：同源 iframe 按内容撑高（去掉内层滚动条，避免与页面滚动嵌套）；
 // Swagger 展开/折叠端点会改内容高度，用 MutationObserver 跟随。
+// 性能：只监听 childList（展开折叠是节点增删，attributes 不需要）；rAF 合帧避免每次 mutation
+// 强制同步布局；高度相同守卫避免重复写 style 触发整页 reflow。
 function fitApiDocFrame() {
   const f = document.getElementById('apiDocFrame');
   if (!f || !f.contentDocument) return;
   const doc = f.contentDocument;
-  const fit = () => { f.style.height = (doc.documentElement.scrollHeight + 20) + 'px'; };
+  let scheduled = false;
+  const fit = () => {
+    if (scheduled) return;
+    scheduled = true;
+    requestAnimationFrame(() => {
+      scheduled = false;
+      if (!f.isConnected) return;
+      const h = (doc.documentElement.scrollHeight + 20) + 'px';
+      if (f.style.height !== h) f.style.height = h;
+    });
+  };
   fit();
-  new MutationObserver(fit).observe(doc.body, { childList: true, subtree: true, attributes: true });
+  new MutationObserver(fit).observe(doc.body, { childList: true, subtree: true });
 }
 
 // ---------- 初始化：已登录则直接进主界面 ----------

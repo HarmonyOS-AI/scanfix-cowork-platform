@@ -22,6 +22,7 @@ type reader struct {
 	m      *gitfetch.Mirror
 	branch string
 	prefix string
+	cf     *gitfetch.CatFile // cat-file --batch 批读进程（nil=逐文件 git show）
 }
 
 func newReader(ctx context.Context, gm *gitfetch.Manager, m *gitfetch.Mirror, branch, productPath string) *reader {
@@ -29,11 +30,31 @@ func newReader(ctx context.Context, gm *gitfetch.Manager, m *gitfetch.Mirror, br
 	if productPath != "" {
 		p = strings.TrimSuffix(productPath, "/") + "/"
 	}
-	return &reader{ctx: ctx, gm: gm, m: m, branch: branch, prefix: p}
+	r := &reader{ctx: ctx, gm: gm, m: m, branch: branch, prefix: p}
+	// 一个解析会话一个批读进程（每读一文件省一次 fork/exec）；启动失败不致命，退回逐文件 git show
+	if cf, err := m.StartCatFile(gm); err != nil {
+		slog.Warn("cat-file 批读启动失败，退回逐文件 git show", "branch", branch, "err", err.Error())
+	} else {
+		r.cf = cf
+	}
+	return r
+}
+
+// close 回收批读进程（防僵尸）。
+func (r *reader) close() {
+	if r.cf != nil {
+		if err := r.cf.Close(); err != nil {
+			slog.Warn("cat-file 批读进程关闭异常", "branch", r.branch, "err", err.Error())
+		}
+		r.cf = nil
+	}
 }
 
 // show 读分支上某文件；不存在返回 (nil, false, nil)。
 func (r *reader) show(path string) ([]byte, bool, error) {
+	if r.cf != nil {
+		return r.cf.Read(r.ctx, r.branch, r.prefix+path)
+	}
 	return r.m.Show(r.ctx, r.gm, r.branch, r.prefix+path)
 }
 
@@ -56,6 +77,7 @@ func (r *reader) ls(prefix string) ([]string, error) {
 // ParseBatch 编排五类产物解析并入库。单类失败记日志继续其他类，最后返回首个错误。
 func ParseBatch(ctx context.Context, st *store.Store, gm *gitfetch.Manager, m *gitfetch.Mirror, b store.ScanBatch) error {
 	r := newReader(ctx, gm, m, b.BranchName, b.ProductPath)
+	defer r.close()
 	var firstErr error
 	fail := func(kind string, err error) {
 		if err == nil {

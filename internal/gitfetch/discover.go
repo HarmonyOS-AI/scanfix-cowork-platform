@@ -57,8 +57,9 @@ func matchPkgBranch(branch string, p treeProbe) (string, string) {
 		return "", ""
 	}
 	stripped := strings.ToLower(datedBranchRe.ReplaceAllString(branch, ""))
+	dirs := p.dirs(branch) // 每分支只探一次（两次遍历复用同一结果）
 	best := ""
-	for _, dir := range p.dirs(branch) {
+	for _, dir := range dirs {
 		base := dir[strings.LastIndex(dir, "/")+1:]
 		if len(base) <= len(best) {
 			continue // 多个匹配取最长包名（share_plus 优先于 share）
@@ -71,7 +72,7 @@ func matchPkgBranch(branch string, p treeProbe) (string, string) {
 		return "", ""
 	}
 	// 产物路径 = 命中的目录全路径
-	for _, dir := range p.dirs(branch) {
+	for _, dir := range dirs {
 		if dir[strings.LastIndex(dir, "/")+1:] == best {
 			return best, dir
 		}
@@ -207,6 +208,7 @@ func Discover(ctx context.Context, st *store.Store, gm *Manager, token, org, exc
 	}
 
 	// ② 已登记库（mirror 分支发现 + 拆包归属 + 未确认自动批次回填）
+	probeCache := newMirrorProbeCache() // 单轮作用域：同仓多子库共享 mirror 时合并缓存
 	for _, ls := range byURL {
 		for _, l := range ls {
 			m, err := gm.OpenExisting(l.MirrorName())
@@ -218,7 +220,7 @@ func Discover(ctx context.Context, st *store.Store, gm *Manager, token, org, exc
 				slog.Error("分支发现失败", "library", l.Name, "err", err.Error())
 				continue
 			}
-			probe := mirrorProbe(ctx, gm, m)
+			probe := mirrorProbe(ctx, gm, m, probeCache)
 			for _, br := range filterDatedBranches(branches) {
 				pkg, pp := matchPkgBranch(br, probe)
 				if l.Pkg != "" {
@@ -391,13 +393,29 @@ func apiListAny(ctx context.Context, token, org, repo, branch, path string) []st
 	return out
 }
 
-// mirrorProbe 本地 mirror 探测（已登记库）。
-func mirrorProbe(ctx context.Context, gm *Manager, m *Mirror) treeProbe {
+// mirrorProbeCache Discover 单轮内的 mirror 结构探测缓存（对照 apiProbe 的 dirCache）。
+// 一轮内 mirror 刚 update 完、结构视为不变，跨轮不缓存；
+// key 带 mirror 目录：同仓多子库共享 mirror 时合并缓存（②循环按库逐个建 probe）。
+type mirrorProbeCache struct {
+	dirs map[string][]string // key: mirrorDir + "\x00" + branch
+	scan map[string]bool     // key: mirrorDir + "\x00" + branch + "\x00" + dir
+}
+
+func newMirrorProbeCache() *mirrorProbeCache {
+	return &mirrorProbeCache{dirs: map[string][]string{}, scan: map[string]bool{}}
+}
+
+// mirrorProbe 本地 mirror 探测（已登记库）。cache 为 Discover 单轮作用域缓存。
+func mirrorProbe(ctx context.Context, gm *Manager, m *Mirror, cache *mirrorProbeCache) treeProbe {
 	return treeProbe{
 		dirs: func(branch string) []string {
+			key := m.Dir + "\x00" + branch
+			if v, ok := cache.dirs[key]; ok {
+				return v
+			}
 			tops, err := m.LsTreeDirs(ctx, gm, branch, "")
 			if err != nil {
-				return nil
+				return nil // 不缓存失败：下个分支/库可重试
 			}
 			out := []string{}
 			for _, d := range tops {
@@ -410,11 +428,18 @@ func mirrorProbe(ctx context.Context, gm *Manager, m *Mirror) treeProbe {
 			if err == nil {
 				out = append(out, subs...) // 返回已带 packages/ 前缀
 			}
+			cache.dirs[key] = out
 			return out
 		},
 		hasScan: func(branch, dir string) bool {
+			key := m.Dir + "\x00" + branch + "\x00" + dir
+			if v, ok := cache.scan[key]; ok {
+				return v
+			}
 			files, err := m.LsTree(ctx, gm, branch, dir+"/.ohos-scan")
-			return err == nil && len(files) > 0
+			v := err == nil && len(files) > 0
+			cache.scan[key] = v
+			return v
 		},
 	}
 }

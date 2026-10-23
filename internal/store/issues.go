@@ -413,15 +413,16 @@ func (s *Store) GetIssue(ctx context.Context, id string) (*IssueDetail, error) {
 	}
 
 	// 验证链：demo（产物 finding_id 或 links）、黑盒/灰盒（links）；含已删条目（标「已下架」，不静默隐藏）
+	// withRaw=true：详情页左栏复用用例详情渲染（demoBodyHTML/blackboxBodyHTML/grayboxBodyHTML 都吃 raw）
 	d.Demos, err = s.queryCases(ctx, "demo",
-		`t.finding_id=? OR t.id IN (SELECT case_id FROM case_issue_links WHERE case_type='demo' AND finding_id=?)`, true, d.ID, d.ID)
+		`t.finding_id=? OR t.id IN (SELECT case_id FROM case_issue_links WHERE case_type='demo' AND finding_id=?)`, true, true, d.ID, d.ID)
 	if err != nil {
 		return nil, err
 	}
 	d.Cases = []Case{}
 	for _, typ := range []string{"blackbox", "graybox"} {
 		cs, err := s.queryCases(ctx, typ,
-			`t.id IN (SELECT case_id FROM case_issue_links WHERE case_type='`+typ+`' AND finding_id=?)`, true, d.ID)
+			`t.id IN (SELECT case_id FROM case_issue_links WHERE case_type='`+typ+`' AND finding_id=?)`, true, true, d.ID)
 		if err != nil {
 			return nil, err
 		}

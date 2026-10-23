@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -64,25 +65,176 @@ func fileLine(file string, line int) string {
 	return file
 }
 
-// latestPRForFinding 问题经 fix_links→fix_groups→upstream_prs 的最新一条关联 PR。
+// latestPRBatch 批量取多条问题各自经 fix_links→fix_groups→upstream_prs 的最新一条关联 PR。
 // 口径与 loadFindingChain/loadChainsBatch 一致：组级 + commit 级关联、只认 source='dev'
-//（AI 预审预选不推进状态机，不计入导出；设计 8.2）。无关联返回 ok=false。
-func (s *Store) latestPRForFinding(ctx context.Context, findingID string) (url, status string, ok bool, err error) {
-	err = s.DB.QueryRowContext(ctx, `
-		SELECT p.pr_url, COALESCE(p.status,'')
-		FROM upstream_prs p WHERE p.deleted_at IS NULL AND p.fix_group_id IN (
-			SELECT l.owner_id FROM fix_links l WHERE l.owner_type='group' AND l.target_type='whitebox_finding' AND l.target_id=? AND l.source='dev'
-			UNION
-			SELECT c.fix_group_id FROM fix_links l JOIN fix_commits c ON c.id=l.owner_id
-			WHERE l.owner_type='commit' AND l.target_type='whitebox_finding' AND l.target_id=? AND l.source='dev' AND c.deleted_at IS NULL
-		) ORDER BY p.created_at DESC LIMIT 1`, findingID, findingID).Scan(&url, &status)
-	if err == sql.ErrNoRows {
-		return "", "", false, nil
+//（AI 预审预选不推进状态机，不计入导出；设计 8.2）；最新 = 关联组内 created_at 最大的 PR。
+// 返回 finding_id → [pr_url, status]；无关联的问题不出现在 map 里。
+// 导出去 N+1（2026-10-23）：先批量取 finding→组 id 集，再按组集一次拉 PR 按 created_at DESC 分组取首条。
+func (s *Store) latestPRBatch(ctx context.Context, findingIDs []string) (map[string][2]string, error) {
+	out := map[string][2]string{}
+	if len(findingIDs) == 0 {
+		return out, nil
 	}
+	idsJSON := toJSON(findingIDs)
+	// 1) finding → 关联组 id 集（组级 + commit 级 dev 关联；UNION 两段各一份占位符）
+	lrows, err := s.DB.QueryContext(ctx, `
+		SELECT l.target_id, l.owner_id FROM fix_links l
+		WHERE l.owner_type='group' AND l.target_type='whitebox_finding' AND l.source='dev'
+		  AND l.target_id IN (SELECT value FROM json_each(?))
+		UNION ALL
+		SELECT l.target_id, c.fix_group_id FROM fix_links l
+		JOIN fix_commits c ON c.id=l.owner_id AND c.deleted_at IS NULL
+		WHERE l.owner_type='commit' AND l.target_type='whitebox_finding' AND l.source='dev'
+		  AND l.target_id IN (SELECT value FROM json_each(?))`, idsJSON, idsJSON)
 	if err != nil {
-		return "", "", false, err
+		return nil, err
 	}
-	return url, status, true, nil
+	groupsByFinding := map[string]map[string]bool{}
+	for lrows.Next() {
+		var fid, gid string
+		if err := lrows.Scan(&fid, &gid); err != nil {
+			lrows.Close()
+			return nil, err
+		}
+		if groupsByFinding[fid] == nil {
+			groupsByFinding[fid] = map[string]bool{}
+		}
+		groupsByFinding[fid][gid] = true
+	}
+	lrows.Close()
+	if err := lrows.Err(); err != nil {
+		return nil, err
+	}
+	if len(groupsByFinding) == 0 {
+		return out, nil
+	}
+	// 2) 相关组的 PR 一次拉取按 created_at DESC：每组首条即最新（含 created_at 供跨组比新）
+	gidSet := map[string]bool{}
+	gids := []string{}
+	for _, gs := range groupsByFinding {
+		for gid := range gs {
+			if !gidSet[gid] {
+				gidSet[gid] = true
+				gids = append(gids, gid)
+			}
+		}
+	}
+	prows, err := s.DB.QueryContext(ctx, `
+		SELECT p.fix_group_id, p.pr_url, COALESCE(p.status,''), p.created_at
+		FROM upstream_prs p
+		WHERE p.deleted_at IS NULL AND p.fix_group_id IN (SELECT value FROM json_each(?))
+		ORDER BY p.created_at DESC`, toJSON(gids))
+	if err != nil {
+		return nil, err
+	}
+	type prInfo struct {
+		url, status string
+		at          int64
+	}
+	latestByGroup := map[string]prInfo{}
+	for prows.Next() {
+		var gid, url, st string
+		var at int64
+		if err := prows.Scan(&gid, &url, &st, &at); err != nil {
+			prows.Close()
+			return nil, err
+		}
+		if _, ok := latestByGroup[gid]; !ok { // DESC 首条即最新
+			latestByGroup[gid] = prInfo{url, st, at}
+		}
+	}
+	prows.Close()
+	if err := prows.Err(); err != nil {
+		return nil, err
+	}
+	// 3) 组装：finding 在其关联组集中取 created_at 最大者（等价原 ORDER BY created_at DESC LIMIT 1）
+	atByFinding := map[string]int64{}
+	for fid, gs := range groupsByFinding {
+		for gid := range gs {
+			pi, ok := latestByGroup[gid]
+			if !ok {
+				continue
+			}
+			if cur, has := atByFinding[fid]; !has || pi.at > cur {
+				atByFinding[fid] = pi.at
+				out[fid] = [2]string{pi.url, pi.status}
+			}
+		}
+	}
+	return out, nil
+}
+
+// caseLinkCountsBatch 批量取多条问题的关联用例数（case_issue_links 计数，转出+关联都算）。
+func (s *Store) caseLinkCountsBatch(ctx context.Context, findingIDs []string) (map[string]int, error) {
+	out := map[string]int{}
+	if len(findingIDs) == 0 {
+		return out, nil
+	}
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT finding_id, COUNT(*) FROM case_issue_links
+		WHERE finding_id IN (SELECT value FROM json_each(?)) GROUP BY finding_id`, toJSON(findingIDs))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var fid string
+		var cnt int
+		if err := rows.Scan(&fid, &cnt); err != nil {
+			return nil, err
+		}
+		out[fid] = cnt
+	}
+	return out, rows.Err()
+}
+
+// groupsOfFindingsBatch 批量取多条问题的关联修复组（标题+状态；组级 + commit 级 dev 关联，
+// 口径同 exportConfirmedRows 原内嵌查询：按 (title,status) 去重、按标题排序）。
+func (s *Store) groupsOfFindingsBatch(ctx context.Context, findingIDs []string) (map[string][][2]string, error) {
+	out := map[string][][2]string{}
+	if len(findingIDs) == 0 {
+		return out, nil
+	}
+	idsJSON := toJSON(findingIDs)
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT l.target_id, g.title, g.status FROM fix_links l
+		JOIN fix_groups g ON g.id=l.owner_id AND g.deleted_at IS NULL
+		WHERE l.owner_type='group' AND l.target_type='whitebox_finding' AND l.source='dev'
+		  AND l.target_id IN (SELECT value FROM json_each(?))
+		UNION ALL
+		SELECT l.target_id, g.title, g.status FROM fix_links l
+		JOIN fix_commits c ON c.id=l.owner_id AND c.deleted_at IS NULL
+		JOIN fix_groups g ON g.id=c.fix_group_id AND g.deleted_at IS NULL
+		WHERE l.owner_type='commit' AND l.target_type='whitebox_finding' AND l.source='dev'
+		  AND l.target_id IN (SELECT value FROM json_each(?))`, idsJSON, idsJSON)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]map[[2]string]bool{}
+	for rows.Next() {
+		var fid, title, status string
+		if err := rows.Scan(&fid, &title, &status); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if seen[fid] == nil {
+			seen[fid] = map[[2]string]bool{}
+		}
+		pair := [2]string{title, status}
+		if !seen[fid][pair] { // DISTINCT (title,status) 口径
+			seen[fid][pair] = true
+			out[fid] = append(out[fid], pair)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	for fid := range out { // ORDER BY g.title 口径（SQLite BINARY 排序 = Go 字节序）
+		sort.Slice(out[fid], func(i, j int) bool { return out[fid][i][0] < out[fid][j][0] })
+	}
+	return out, nil
 }
 
 // prColumns PR 三列：是否已提交PR、PR链接、PR是否已合入（无 PR 时 否/空/空）。
@@ -133,7 +285,6 @@ func (s *Store) ExportWhiteboxRows(ctx context.Context, filter FindingFilter) ([
 		needsReview bool
 		updatedAt   int64
 		base        []string // 第 1~26 列（修复轮次列之前）
-		tail        []string // PR 3 列
 	}
 	list := []wbRow{}
 	for rows.Next() {
@@ -155,11 +306,6 @@ func (s *Store) ExportWhiteboxRows(ctx context.Context, filter FindingFilter) ([
 		if desc != "" {
 			title = title + "\n" + desc
 		}
-		prURL, prStatus, prOK, err := s.latestPRForFinding(ctx, id)
-		if err != nil {
-			return nil, err
-		}
-		prSub, prLink, prMerged := prColumns(prURL, prStatus, prOK)
 		list = append(list, wbRow{
 			id: id, verdict: devVerdict, needsReview: needsReview, updatedAt: updatedAt,
 			base: []string{
@@ -170,19 +316,17 @@ func (s *Store) ExportWhiteboxRows(ctx context.Context, filter FindingFilter) ([
 				devVerdict, devPtype, devSev, devRC, devRL, devPA, devIA, devPRA, devFP, devNote,
 				devBy, fmtT(devAt),
 			},
-			tail: []string{
-				prSub, prLink, prMerged,
-			},
 		})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	rows.Close() // 先放行主查询游标再做批量预取（防 rows 未关占连接）
 	ids := make([]string, len(list))
 	for i := range list {
 		ids[i] = list[i].id
 	}
-	// 综合状态（批量链式派生，与列表页同一状态机，含修复轮次反哺）+ 修复轮次摘要
+	// 综合状态（批量链式派生，与列表页同一状态机，含修复轮次反哺）+ 修复轮次摘要 + 最新关联 PR
 	chains, err := s.loadChainsBatch(ctx, ids)
 	if err != nil {
 		return nil, err
@@ -192,6 +336,10 @@ func (s *Store) ExportWhiteboxRows(ctx context.Context, filter FindingFilter) ([
 		return nil, err
 	}
 	links, err := s.roundsLinksBatch(ctx, "whitebox_finding", ids)
+	if err != nil {
+		return nil, err
+	}
+	prs, err := s.latestPRBatch(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -213,7 +361,9 @@ func (s *Store) ExportWhiteboxRows(ctx context.Context, filter FindingFilter) ([
 			continue
 		}
 		lk := links[r.id]
-		row := append(append(append(append([]string{}, r.base...), rounds[r.id]), lk[0], lk[1]), r.tail...)
+		pr, prOK := prs[r.id]
+		prSub, prLink, prMerged := prColumns(pr[0], pr[1], prOK)
+		row := append(append(append(append([]string{}, r.base...), rounds[r.id]), lk[0], lk[1]), prSub, prLink, prMerged)
 		out = append(out, append(row, derived, fmtT(r.updatedAt)))
 	}
 	return out, nil
@@ -259,9 +409,9 @@ func (s *Store) ExportBlackboxRows(ctx context.Context, filter ExportFilter) ([]
 	}
 	defer rows.Close()
 	type bbRow struct {
-		id   string
-		base []string // 第 1~36 列（修复轮次列之前）
-		tail []string // PR/issue 6 列
+		id        string
+		linkedFID string // 关联/转出的问题 id（PR 列批量预取用；空=无关联）
+		base      []string // 第 1~36 列（修复轮次列之前）
 	}
 	list := []bbRow{}
 	for rows.Next() {
@@ -296,17 +446,14 @@ func (s *Store) ExportBlackboxRows(ctx context.Context, filter ExportFilter) ([]
 		} else if role == "source" {
 			hit = "是（转出）"
 		}
-		prSub, prLink, prMerged := "否", "", ""
-		if linkedID.Valid && linkedID.String != "" {
-			prURL, prStatus, prOK, err := s.latestPRForFinding(ctx, linkedID.String)
-			if err != nil {
-				return nil, nil, err
-			}
-			prSub, prLink, prMerged = prColumns(prURL, prStatus, prOK)
+		linkedFID := ""
+		if linkedID.Valid {
+			linkedFID = linkedID.String
 		}
 		module := strings.TrimSpace(moduleCode + " " + moduleName)
 		list = append(list, bbRow{
-			id: id,
+			id:        id,
+			linkedFID: linkedFID,
 			base: []string{
 				// 已知信息：来源/编号/库/责任人/用例产物字段
 				"VOD-SCAN", key, libName, libURL, testOwner, devOwner,
@@ -320,17 +467,28 @@ func (s *Store) ExportBlackboxRows(ctx context.Context, filter ExportFilter) ([]
 				devPtype, devSev, devRC, devRL, devPA, devIA, devPRA, devFP,
 				devNote, devBy, fmtT(devAt),
 			},
-			tail: []string{
-				prSub, prLink, prMerged,
-			},
 		})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, nil, err
 	}
+	rows.Close() // 先放行主查询游标再做批量预取（防 rows 未关占连接）
 	ids := make([]string, len(list))
 	for i := range list {
 		ids[i] = list[i].id
+	}
+	// 关联问题的最新 PR 批量预取（按关联问题 id 去重，避免同问题被多用例关联时重复查）
+	linkedSet := map[string]bool{}
+	linkedIDs := []string{}
+	for i := range list {
+		if fid := list[i].linkedFID; fid != "" && !linkedSet[fid] {
+			linkedSet[fid] = true
+			linkedIDs = append(linkedIDs, fid)
+		}
+	}
+	prs, err := s.latestPRBatch(ctx, linkedIDs)
+	if err != nil {
+		return nil, nil, err
 	}
 	rounds, err := s.roundsTextBatch(ctx, "blackbox_case", ids)
 	if err != nil {
@@ -348,7 +506,9 @@ func (s *Store) ExportBlackboxRows(ctx context.Context, filter ExportFilter) ([]
 	for _, r := range list {
 		r.base[14] = attCountText(atts[r.id]) // 测试图片计数
 		lk := links[r.id]
-		row := append(append(append(append([]string{}, r.base...), rounds[r.id]), lk[0], lk[1]), r.tail...)
+		pr, prOK := prs[r.linkedFID]
+		prSub, prLink, prMerged := prColumns(pr[0], pr[1], prOK)
+		row := append(append(append(append([]string{}, r.base...), rounds[r.id]), lk[0], lk[1]), prSub, prLink, prMerged)
 		out = append(out, row)
 	}
 	return out, rowImagesFrom(atts, ids), nil
@@ -406,11 +566,8 @@ func demoExportRow(c Case, rounds, attText string, links [2]string) []string {
 // grayboxExportRow 灰盒用例导出行（25 列，列序同 demo；归属类带 raw 里的 class_name：名称（编码））。
 func grayboxExportRow(c Case, rounds, attText string, links [2]string) []string {
 	className := c.ClassCode
-	var ro struct {
-		ClassName string `json:"class_name"`
-	}
-	if json.Unmarshal([]byte(c.Raw), &ro) == nil && ro.ClassName != "" && ro.ClassName != c.ClassCode {
-		className = ro.ClassName + "（" + c.ClassCode + "）"
+	if c.ClassName != "" && c.ClassName != c.ClassCode {
+		className = c.ClassName + "（" + c.ClassCode + "）"
 	}
 	return []string{
 		// 已知信息
@@ -485,7 +642,7 @@ func (s *Store) ExportBatch(ctx context.Context, batchID string) (*ExportBatchDa
 		return nil, err
 	}
 	// 2) 白盒 Demo：关联问题 = 产物 finding_id 的 key（标注「产物」）+ links（转出/关联）
-	demos, err := s.queryCases(ctx, string(CaseDemo), `t.batch_id=?`, false, batchID)
+	demos, err := s.queryCases(ctx, string(CaseDemo), `t.batch_id=?`, false, false, batchID)
 	if err != nil {
 		return nil, err
 	}
@@ -510,7 +667,7 @@ func (s *Store) ExportBatch(ctx context.Context, batchID string) (*ExportBatchDa
 		return nil, err
 	}
 	// 4) 灰盒用例
-	grays, err := s.queryCases(ctx, string(CaseGraybox), `t.batch_id=?`, false, batchID)
+	grays, err := s.queryCases(ctx, string(CaseGraybox), `t.batch_id=?`, false, false, batchID)
 	if err != nil {
 		return nil, err
 	}
@@ -589,7 +746,7 @@ func (s *Store) ExportCaseRows(ctx context.Context, typ CaseType, filter ExportF
 	}
 	cases, err := s.queryCases(ctx, string(typ),
 		`t.batch_id IN (SELECT b.id FROM scan_batches b JOIN libraries l ON l.id=b.library_id
-			WHERE b.deleted_at IS NULL AND l.deleted_at IS NULL`+scope+`)`, false, args...)
+			WHERE b.deleted_at IS NULL AND l.deleted_at IS NULL`+scope+`)`, false, false, args...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -688,42 +845,30 @@ func (s *Store) exportConfirmedRows(ctx context.Context, batchID string) ([][]st
 	if err != nil {
 		return nil, err
 	}
+	// 关联用例数 / 关联修复组 / 最新关联 PR 全部批量预取（去逐行 3 条 N+1 查询）
+	linkCnts, err := s.caseLinkCountsBatch(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	groupPairs, err := s.groupsOfFindingsBatch(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	prs, err := s.latestPRBatch(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
 	out := [][]string{}
 	for _, r := range list {
-		// 关联用例数（case_issue_links 计数，转出+关联都算）
-		var linkCnt int
-		if err := s.DB.QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM case_issue_links WHERE finding_id=?`, r.id).Scan(&linkCnt); err != nil {
-			return nil, err
-		}
 		// 关联修复组（标题+状态；组级 + commit 级 dev 关联，口径同 loadFindingChain）
-		grows, err := s.DB.QueryContext(ctx, `
-			SELECT DISTINCT g.title, g.status FROM fix_groups g WHERE g.deleted_at IS NULL AND g.id IN (
-				SELECT l.owner_id FROM fix_links l WHERE l.owner_type='group' AND l.target_type='whitebox_finding' AND l.target_id=? AND l.source='dev'
-				UNION
-				SELECT c.fix_group_id FROM fix_links l JOIN fix_commits c ON c.id=l.owner_id
-				WHERE l.owner_type='commit' AND l.target_type='whitebox_finding' AND l.target_id=? AND l.source='dev' AND c.deleted_at IS NULL
-			) ORDER BY g.title`, r.id, r.id)
-		if err != nil {
-			return nil, err
-		}
 		groups := []string{}
-		for grows.Next() {
-			var t, st string
-			if err := grows.Scan(&t, &st); err != nil {
-				grows.Close()
-				return nil, err
-			}
-			groups = append(groups, t+"（"+st+"）")
+		for _, gp := range groupPairs[r.id] {
+			groups = append(groups, gp[0]+"（"+gp[1]+"）")
 		}
-		grows.Close()
 		// 最新关联 PR 状态（无 PR 留空）
-		_, prStatus, prOK, err := s.latestPRForFinding(ctx, r.id)
-		if err != nil {
-			return nil, err
-		}
-		if !prOK {
-			prStatus = ""
+		prStatus := ""
+		if pr, ok := prs[r.id]; ok {
+			prStatus = pr[1]
 		}
 		ptype := mapProblemType(r.ptype)
 		if ptype == "" {
@@ -738,7 +883,7 @@ func (s *Store) exportConfirmedRows(ctx context.Context, batchID string) ([][]st
 		out = append(out, []string{
 			r.key, r.title, ptype, r.sev, r.rc, r.fp,
 			r.by, fmtT(r.at),
-			strconv.Itoa(linkCnt), rounds[r.id], links[r.id][0], links[r.id][1], strings.Join(groups, "\n"), prStatus,
+			strconv.Itoa(linkCnts[r.id]), rounds[r.id], links[r.id][0], links[r.id][1], strings.Join(groups, "\n"), prStatus,
 			derived,
 		})
 	}

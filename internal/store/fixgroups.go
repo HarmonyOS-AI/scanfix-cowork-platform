@@ -125,15 +125,20 @@ func (s *Store) ListFixGroups(ctx context.Context, libraryID, status string, sc 
 		cond += ` AND g.status=?`
 		args = append(args, status)
 	}
-	return s.queryFixGroups(ctx, cond, args)
+	return s.queryFixGroups(ctx, cond, args, false)
 }
 
 // queryFixGroups 修复组查询共用实现（列表与单组详情同口径，单组直查避免拉全量再内存找）。
-func (s *Store) queryFixGroups(ctx context.Context, cond string, args []any) ([]FixGroup, error) {
+// withAIResult=false（列表）时剔除 ai_precheck_result 大字段（含 AI 预审原文；详情页单独取，2026-10-23 列表瘦身）。
+func (s *Store) queryFixGroups(ctx context.Context, cond string, args []any, withAIResult bool) ([]FixGroup, error) {
+	aiCol := ""
+	if withAIResult {
+		aiCol = `COALESCE(g.ai_precheck_result,''),`
+	}
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT g.id,g.library_id,COALESCE(lib.name,''),g.title,COALESCE(g.status,''),
 		       COALESCE(g.dev_confirmed_by,''),COALESCE(g.dev_confirmed_at,0),
-		       COALESCE(g.ai_precheck_status,''),COALESCE(g.ai_precheck_result,''),g.created_at,
+		       COALESCE(g.ai_precheck_status,''),`+aiCol+`g.created_at,
 		       (SELECT COUNT(*) FROM fix_commits c WHERE c.fix_group_id=g.id AND c.deleted_at IS NULL),
 		       COALESCE((SELECT GROUP_CONCAT(DISTINCT b.branch_name)
 		         FROM fix_commits c JOIN scan_batches b ON b.id=c.batch_id
@@ -155,10 +160,14 @@ func (s *Store) queryFixGroups(ctx context.Context, cond string, args []any) ([]
 	for rows.Next() {
 		var g FixGroup
 		var labels, authors string
-		if err := rows.Scan(&g.ID, &g.LibraryID, &g.LibraryName, &g.Title, &g.Status,
-			&g.DevConfirmedBy, &g.DevConfirmedAt, &g.AIPrecheckStatus, &g.AIPrecheckResult,
-			&g.CreatedAt, &g.CommitCount, &labels, &authors,
-			&g.Source, &g.PRURL, &g.PRNumber, &g.PRBaseBranch, &g.PRCommitCount, &g.VendorID, &g.PRStatus); err != nil {
+		dest := []any{&g.ID, &g.LibraryID, &g.LibraryName, &g.Title, &g.Status,
+			&g.DevConfirmedBy, &g.DevConfirmedAt, &g.AIPrecheckStatus}
+		if withAIResult {
+			dest = append(dest, &g.AIPrecheckResult)
+		}
+		dest = append(dest, &g.CreatedAt, &g.CommitCount, &labels, &authors,
+			&g.Source, &g.PRURL, &g.PRNumber, &g.PRBaseBranch, &g.PRCommitCount, &g.VendorID, &g.PRStatus)
+		if err := rows.Scan(dest...); err != nil {
 			return nil, err
 		}
 		g.BatchLabels = splitNonEmpty(labels)
@@ -168,9 +177,31 @@ func (s *Store) queryFixGroups(ctx context.Context, cond string, args []any) ([]
 	return out, rows.Err()
 }
 
+// OpenFixGroupIDs 库下未关闭（修复完成之外）未删组 id 列表，按 created_at DESC（与 ListFixGroups 同序）。
+// 聚合候选缓存的存活集轻量校验用（单列单条件，替代每 commit 一次的 ListFixGroups 全列+子查询）。
+func (s *Store) OpenFixGroupIDs(ctx context.Context, libraryID string) ([]string, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT id FROM fix_groups
+		WHERE library_id=? AND deleted_at IS NULL AND COALESCE(status,'')<>'修复完成'
+		ORDER BY created_at DESC`, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
 // GetFixGroup 组详情：组 + commits + 组级 links（commit 级覆盖随 commits 的 override 返回）。
 func (s *Store) GetFixGroup(ctx context.Context, id string) (*FixGroup, error) {
-	list, err := s.queryFixGroups(ctx, `g.deleted_at IS NULL AND g.id=?`, []any{id})
+	list, err := s.queryFixGroups(ctx, `g.deleted_at IS NULL AND g.id=?`, []any{id}, true)
 	if err != nil {
 		return nil, err
 	}
@@ -629,10 +660,13 @@ func (s *Store) AttachPRToGroup(ctx context.Context, groupID, prURL string, prNu
 }
 
 // SetPRGroupID 显式回写 PR 所属组（按 pr_url 定位，全库内唯一）。
+// 值变化守卫（2026-10-23 性能批次）：fix_group_id 未变时不写——每轮同步对每个在跟踪 PR 无条件重写
+// 会刷 updated_at 并产生无用 WAL 写放大。
 func (s *Store) SetPRGroupID(ctx context.Context, groupID, prURL string) error {
 	prURL = NormalizePRURL(prURL)
 	_, err := s.DB.ExecContext(ctx, `
-		UPDATE upstream_prs SET fix_group_id=? WHERE pr_url=? AND deleted_at IS NULL`, groupID, prURL)
+		UPDATE upstream_prs SET fix_group_id=? WHERE pr_url=? AND deleted_at IS NULL
+		  AND COALESCE(fix_group_id,'') != COALESCE(?, '')`, groupID, prURL, groupID)
 	return err
 }
 

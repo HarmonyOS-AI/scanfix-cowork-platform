@@ -50,6 +50,10 @@ const code = [
   extractFn(SRC, 'function aliasName('),
   extractFn(SRC, 'function batchLabelsText('),
   extractFn(SRC, 'function dashAgg('),
+  extractFn(SRC, 'function tabDataKey('),
+  extractFn(SRC, 'function batchTabCount('),
+  extractFn(SRC, 'function pageSlice('),
+  extractFn(SRC, 'function fgCandItemsHTML('),
 ].join('\n');
 
 // 每个用例一个干净沙盒（PG/me 等全局态隔离）。
@@ -64,7 +68,7 @@ function makeSandbox(overrides = {}) {
     ...overrides,
   });
   vm.runInContext(
-    code + '\nglobalThis.__f = { esc, jsStr, ptypeOptions, ptypeLabel, ptypeSelectHTML, addPtypeQuick, aliasName, batchLabelsText, dashAgg };',
+    code + '\nglobalThis.__f = { esc, jsStr, ptypeOptions, ptypeLabel, ptypeSelectHTML, addPtypeQuick, aliasName, batchLabelsText, dashAgg, tabDataKey, batchTabCount, pageSlice, fgCandItemsHTML };',
     ctx,
   );
   return ctx;
@@ -274,4 +278,84 @@ test('dashAgg：空筛选结果全零；字段缺失按 0 计', () => {
   assert.equal(a0.libs, 0); assert.equal(a0.bbPend, 0); assert.equal(a0.prTot, 0);
   const a1 = dashAgg([{ p: {}, batches: undefined }]);
   assert.equal(a1.libs, 1); assert.equal(a1.batches, 0); assert.equal(a1.fgPend, 0);
+});
+
+// ---------- tabDataKey（批次页 tab → 懒加载缓存键） ----------
+
+test('tabDataKey：wb/confirm 共用 findings，demo/bb/gb 各自独立，report 自管理', () => {
+  const { tabDataKey } = makeSandbox().__f;
+  assert.equal(tabDataKey('wb'), 'findings');
+  assert.equal(tabDataKey('confirm'), 'findings');
+  assert.equal(tabDataKey('demo'), 'demos');
+  assert.equal(tabDataKey('bb'), 'bbs');
+  assert.equal(tabDataKey('gb'), 'gbs');
+  assert.equal(tabDataKey('report'), null);
+  assert.equal(tabDataKey('unknown'), null);
+});
+
+// ---------- batchTabCount（批次页 tab 徽标，未加载为空串） ----------
+
+test('batchTabCount：未加载返回空串，加载后按口径计数', () => {
+  const PG = {
+    findings: [
+      { problem_type: 'crash', dev_verdict: '是问题' },
+      { problem_type: 'case_found', dev_verdict: '是问题' },
+      { problem_type: 'malfunction', dev_verdict: '待确认' },
+    ],
+    bbs: [{}, {}],
+    gbs: [{}],
+    demos: [],
+  };
+  const { batchTabCount } = makeSandbox({ PG }).__f;
+  assert.equal(batchTabCount('wb'), 2); // 白盒问题 tab 排除 case_found
+  assert.equal(batchTabCount('confirm'), 2); // 确认问题口径 dev_verdict='是问题'（含 case_found）
+  assert.equal(batchTabCount('bb'), 2);
+  assert.equal(batchTabCount('gb'), 1);
+  assert.equal(batchTabCount('demo'), 0);
+  assert.equal(batchTabCount('report'), '');
+  const empty = makeSandbox({ PG: {} }).__f;
+  assert.equal(empty.batchTabCount('bb'), '');
+  assert.equal(empty.batchTabCount('wb'), '');
+});
+
+// ---------- pageSlice（批次页客户端分页切片） ----------
+
+test('pageSlice：按页切片，页码越界自动收敛', () => {
+  const { pageSlice } = makeSandbox().__f;
+  const list = Array.from({ length: 120 }, (_, i) => i);
+  const q = { page: 2, page_size: 50 };
+  assert.deepEqual(pageSlice(list, q), list.slice(50, 100));
+  assert.equal(q.page, 2);
+  const q2 = { page: 99, page_size: 50 };
+  assert.deepEqual(pageSlice(list, q2), list.slice(100, 120));
+  assert.equal(q2.page, 3, '越界页码收敛到末页');
+  const q3 = { page: 0, page_size: 50 };
+  assert.deepEqual(pageSlice(list, q3), list.slice(0, 50));
+  assert.equal(q3.page, 1, '非法页码收敛到第 1 页');
+  const q4 = {};
+  assert.equal(pageSlice([], q4).length, 0);
+  assert.equal(q4.page, 1, '空列表也有第 1 页');
+});
+
+// ---------- fgCandItemsHTML（修复组详情候选面板懒渲染） ----------
+
+test('fgCandItemsHTML：已选勾中、标题/key 转义、空候选占位', () => {
+  const PG = {
+    fgCand: {
+      blackbox_case: [
+        { id: 'id-1', key: 'F-01-01', title: '<img src=x onerror=alert(1)>' },
+        { id: 'id-2', key: 'F-01-02', title: '正常用例' },
+      ],
+    },
+    fgLinks: { blackbox_case: [{ target_id: 'id-2', target_key: 'F-01-02', source: 'dev' }] },
+  };
+  const out = makeSandbox({ PG }).__f.fgCandItemsHTML('blackbox_case');
+  assert.ok(!out.includes('<img'), '不得含未转义的 <img');
+  assert.ok(out.includes('&lt;img src=x onerror=alert(1)&gt;'), '恶意标题应转义呈现');
+  const items = out.match(/class="ms-item"/g) || [];
+  assert.equal(items.length, 2);
+  assert.ok(/value="id-2"\s*\n?\s*checked/.test(out), '已选候选应带 checked');
+  assert.ok(!/value="id-1"[^>]*checked/.test(out), '未选候选不带 checked');
+  const empty = makeSandbox({ PG: { fgCand: {}, fgLinks: {} } }).__f;
+  assert.ok(empty.fgCandItemsHTML('whitebox_finding').includes('无候选'), '空候选渲染占位');
 });

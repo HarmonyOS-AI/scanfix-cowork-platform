@@ -54,6 +54,7 @@ type Case struct {
 	ModuleCode        string `json:"module_code"` // 黑盒 F-01
 	ModuleName        string `json:"module_name"`
 	ClassCode         string `json:"class_code"` // 灰盒 C01
+	ClassName         string `json:"class_name"` // 灰盒归属类名（raw 里的 class_name 提取下发，列表不必带 raw 原文）
 	Level             string `json:"level"`      // 黑盒 L0/L1
 	CompileStatus     string `json:"compile_status"`
 	HapPath           string `json:"hap_path"`
@@ -84,7 +85,9 @@ type Case struct {
 }
 
 // caseCols 统一基础列（t=用例表；关联问题走 case_issue_links 单独查，不进主查询）。
-const caseCols = `t.id,t.batch_id,t.case_key,COALESCE(t.title,''),COALESCE(t.raw,''),
+// 产物原文 raw 不进基础列（单批次数千条×几 KB，列表全量下发太沉）——列表只带 raw 里提取的 class_name，
+// 详情/问题详情内嵌用例经 withRaw=true 补带 raw（2026-10-23 列表瘦身）。
+const caseCols = `t.id,t.batch_id,t.case_key,COALESCE(t.title,''),COALESCE(json_extract(t.raw,'$.class_name'),''),
 	COALESCE(t.dev_result,'待测试'),COALESCE(t.dev_note,''),COALESCE(t.dev_by,''),COALESCE(t.dev_at,0),
 	COALESCE(t.test_result,'待测试'),COALESCE(t.test_note,''),COALESCE(t.test_by,''),COALESCE(t.test_at,0),
 	COALESCE(t.dev_ptype,''),COALESCE(t.dev_severity,''),COALESCE(t.dev_root_cause,''),COALESCE(t.dev_ref_links,''),
@@ -92,11 +95,15 @@ const caseCols = `t.id,t.batch_id,t.case_key,COALESCE(t.title,''),COALESCE(t.raw
 	COALESCE(t.dev_confirm_type,''),
 	(SELECT b.library_id FROM scan_batches b WHERE b.id=t.batch_id)`
 
-// caseQuery 按类型拼查询：基础列 + 9 个类型特定槽位（demo: compile/hap/finding_key/finding_id；
+// caseQuery 按类型拼查询：基础列 + 可选 raw 原文列 + 9 个类型特定槽位（demo: compile/hap/finding_key/finding_id；
 // blackbox: module_code/module_name/level/steps/expected/compile；graybox: class_code）。
-func caseQuery(typ, cond string, includeDeleted bool) (string, error) {
+func caseQuery(typ, cond string, includeDeleted, withRaw bool) (string, error) {
 	if _, err := caseTable(typ); err != nil {
 		return "", err
+	}
+	rawCol := ""
+	if withRaw {
+		rawCol = `,COALESCE(t.raw,'')`
 	}
 	slots := ""
 	from := ""
@@ -111,7 +118,7 @@ func caseQuery(typ, cond string, includeDeleted bool) (string, error) {
 		slots = `,'','','','','','','','',COALESCE(t.class_code,'')`
 		from = ` FROM graybox_cases t`
 	}
-	return `SELECT ` + caseCols + slots + `,t.deleted_at` + from + ` WHERE ` + cond + func() string {
+	return `SELECT ` + caseCols + rawCol + slots + `,t.deleted_at` + from + ` WHERE ` + cond + func() string {
 		if includeDeleted {
 			return "" // 关联展示允许含已删条目（标「已下架」），不静默隐藏
 		}
@@ -119,8 +126,10 @@ func caseQuery(typ, cond string, includeDeleted bool) (string, error) {
 	}() + ` ORDER BY t.case_key`, nil
 }
 
-func (s *Store) queryCases(ctx context.Context, typ, cond string, includeDeleted bool, args ...any) ([]Case, error) {
-	q, err := caseQuery(typ, cond, includeDeleted)
+// queryCases 用例统一查询。withRaw=true 时带产物原文 raw（详情页结构化渲染用）；
+// false 只带 class_name 提取列（列表/导出，raw 原文不出库）。
+func (s *Store) queryCases(ctx context.Context, typ, cond string, includeDeleted, withRaw bool, args ...any) ([]Case, error) {
+	q, err := caseQuery(typ, cond, includeDeleted, withRaw)
 	if err != nil {
 		return nil, err
 	}
@@ -133,13 +142,17 @@ func (s *Store) queryCases(ctx context.Context, typ, cond string, includeDeleted
 	for rows.Next() {
 		var c Case
 		var s1, s2, s3, s4, s5, s6, s7, s8, s9 string
-		if err := rows.Scan(&c.ID, &c.BatchID, &c.CaseKey, &c.Title, &c.Raw,
+		dest := []any{&c.ID, &c.BatchID, &c.CaseKey, &c.Title, &c.ClassName,
 			&c.DevResult, &c.DevNote, &c.DevBy, &c.DevAt,
 			&c.TestResult, &c.TestNote, &c.TestBy, &c.TestAt,
 			&c.DevPtype, &c.DevSeverity, &c.DevRootCause, &c.DevRefLinks,
 			&c.DevPtypeAnalysis, &c.DevImpactAnalysis, &c.DevPriorityAnalysis, &c.DevFixPlan,
-			&c.DevConfirmType, &c.LibraryID,
-			&s1, &s2, &s3, &s4, &s5, &s6, &s7, &s8, &s9, &c.DeletedAt); err != nil {
+			&c.DevConfirmType, &c.LibraryID}
+		if withRaw {
+			dest = append(dest, &c.Raw)
+		}
+		dest = append(dest, &s1, &s2, &s3, &s4, &s5, &s6, &s7, &s8, &s9, &c.DeletedAt)
+		if err := rows.Scan(dest...); err != nil {
 			return nil, err
 		}
 		switch CaseType(typ) {
@@ -201,14 +214,14 @@ func (s *Store) loadCaseLinks(ctx context.Context, typ string, caseIDs []string)
 	return out, rows.Err()
 }
 
-// ListCases 批次内某类用例列表。
+// ListCases 批次内某类用例列表（不带 raw 原文，灰盒归属类走 class_name 提取列）。
 func (s *Store) ListCases(ctx context.Context, batchID, typ string) ([]Case, error) {
-	return s.queryCases(ctx, typ, `t.batch_id=?`, false, batchID)
+	return s.queryCases(ctx, typ, `t.batch_id=?`, false, false, batchID)
 }
 
-// GetCase 单条用例详情（不存在返回 nil, nil）。
+// GetCase 单条用例详情（不存在返回 nil, nil；带 raw 原文供详情页结构化渲染）。
 func (s *Store) GetCase(ctx context.Context, typ, id string) (*Case, error) {
-	list, err := s.queryCases(ctx, typ, `t.id=?`, false, id)
+	list, err := s.queryCases(ctx, typ, `t.id=?`, false, true, id)
 	if err != nil {
 		return nil, err
 	}

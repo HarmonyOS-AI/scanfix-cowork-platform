@@ -108,24 +108,40 @@ func (s *Service) Path(name string) (string, error) {
 	return p, nil
 }
 
-// prune 每个 app-*.db 保留最近 keep 份。
+// premigrateKeep 迁移前快照（premigrate- 前缀）保留份数，与 app- 的 keep 独立计数。
+// 此前 prune 只收 app- 前缀，premigrate- 每加一个迁移多留一份整库快照永不裁剪（实测 31 份 1.9GB）。
+const premigrateKeep = 5
+
+// prune app-*.db 保留最近 keep 份；premigrate-*.db（迁移前快照）独立保留最近 premigrateKeep 份。
+// keep<=0（备份关停）时 app- 不裁剪，premigrate- 仍按固定份数裁剪（其膨胀与定时备份开关无关）。
 func (s *Service) prune() {
-	if s.keep <= 0 {
-		return
-	}
 	entries, err := os.ReadDir(s.dir)
 	if err != nil {
 		return
 	}
-	var names []string
+	var apps, pres []string
 	for _, e := range entries {
 		n := e.Name()
-		if strings.HasPrefix(n, "app-") && strings.HasSuffix(n, ".db") {
-			names = append(names, n)
+		if !strings.HasSuffix(n, ".db") {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(n, "app-"):
+			apps = append(apps, n)
+		case strings.HasPrefix(n, "premigrate-"):
+			pres = append(pres, n)
 		}
 	}
-	sort.Sort(sort.Reverse(sort.StringSlice(names)))
-	for i := s.keep; i < len(names); i++ {
-		_ = os.Remove(filepath.Join(s.dir, names[i]))
+	// 文件名含零填充迁移 id + 时间戳，按名倒序≈按新旧倒序，截尾部即删最旧
+	pruneTo := func(names []string, keep int) {
+		if keep <= 0 {
+			return
+		}
+		sort.Sort(sort.Reverse(sort.StringSlice(names)))
+		for i := keep; i < len(names); i++ {
+			_ = os.Remove(filepath.Join(s.dir, names[i]))
+		}
 	}
+	pruneTo(apps, s.keep)
+	pruneTo(pres, premigrateKeep)
 }

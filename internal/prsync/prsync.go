@@ -6,6 +6,7 @@ package prsync
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -60,21 +61,9 @@ func (c *Client) listPRs(ctx context.Context, owner, repo string) ([]pullRequest
 	for page := 1; page <= 3; page++ {
 		u := fmt.Sprintf("https://api.gitcode.com/api/v5/repos/%s/%s/pulls?state=all&per_page=50&page=%d",
 			owner, repo, page)
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-		if err != nil {
-			return nil, err
-		}
-		// token 走 header，避免 URL 随错误信息进日志
-		req.Header.Set("Authorization", "Bearer "+c.token)
-		resp, err := c.hc.Do(req)
-		if err != nil {
-			return nil, err
-		}
 		var batch []pullRequest
-		err = json.NewDecoder(resp.Body).Decode(&batch)
-		resp.Body.Close()
-		if err != nil {
-			return nil, fmt.Errorf("解析 PR 列表失败: %w", err)
+		if err := c.getJSON(ctx, u, &batch); err != nil {
+			return nil, err
 		}
 		out = append(out, batch...)
 		if len(batch) < 50 {
@@ -88,21 +77,11 @@ func (c *Client) listPRs(ctx context.Context, owner, repo string) ([]pullRequest
 // 失败返回空切片+err，调用方降级（去重失效但组照建）。
 func (c *Client) listPRCommits(ctx context.Context, owner, repo string, number int) ([]string, error) {
 	u := fmt.Sprintf("https://api.gitcode.com/api/v5/repos/%s/%s/pulls/%d/commits", owner, repo, number)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
-	resp, err := c.hc.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
 	var items []struct {
 		SHA string `json:"sha"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&items); err != nil {
-		return nil, fmt.Errorf("解析 PR commits 失败: %w", err)
+	if err := c.getJSON(ctx, u, &items); err != nil {
+		return nil, err
 	}
 	out := make([]string, 0, len(items))
 	for _, it := range items {
@@ -162,22 +141,67 @@ func (c *Client) PRBody(ctx context.Context, owner, repo string, number int) (st
 	return d.Body, nil
 }
 
+// apiError GitCode API HTTP 错误（带状态码，供限流/服务端错误判定）。
+type apiError struct{ Status int }
+
+func (e *apiError) Error() string { return fmt.Sprintf("GitCode API %d", e.Status) }
+
+// IsRateLimited 判定错误链是否为限流（429）。
+func IsRateLimited(err error) bool {
+	var ae *apiError
+	return errors.As(err, &ae) && ae.Status == http.StatusTooManyRequests
+}
+
+// retryableStatus 可退避重试的状态码：429 限流 / 5xx 服务端错误。
+func retryableStatus(status int) bool {
+	return status == http.StatusTooManyRequests || status >= 500
+}
+
 // getJSON 带鉴权 GET JSON（token 走 header，避免随 URL 进日志）。
+// 429/5xx 指数退避重试（2s→4s→8s，至多 3 次；尊重 Retry-After 头，单次等待封顶 60s，
+// 退避总长可控不挤占单轮 2h roundTimeout 预算）；其他 4xx 直接报错。
 func (c *Client) getJSON(ctx context.Context, u string, v any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	if err != nil {
+	backoff := 2 * time.Second
+	for attempt := 0; ; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Authorization", "Bearer "+c.token)
+		resp, err := c.hc.Do(req)
+		if err != nil {
+			return err
+		}
+		if resp.StatusCode >= 400 {
+			retryAfter := resp.Header.Get("Retry-After")
+			resp.Body.Close()
+			aerr := &apiError{Status: resp.StatusCode}
+			if attempt >= 3 || !retryableStatus(resp.StatusCode) {
+				return aerr
+			}
+			wait := backoff
+			// Retry-After（秒）优先且不小于指数退避值；封顶 60s 防服务端放大等待
+			if secs, perr := strconv.Atoi(strings.TrimSpace(retryAfter)); perr == nil && secs > 0 {
+				if d := time.Duration(secs) * time.Second; d > wait {
+					wait = d
+				}
+			}
+			if wait > 60*time.Second {
+				wait = 60 * time.Second
+			}
+			slog.Warn("GitCode API 限流/服务端错误，退避重试", "status", resp.StatusCode, "attempt", attempt+1, "wait", wait.String())
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(wait):
+			}
+			backoff *= 2
+			continue
+		}
+		err = json.NewDecoder(resp.Body).Decode(v)
+		resp.Body.Close()
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
-	resp, err := c.hc.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		return fmt.Errorf("GitCode API %d", resp.StatusCode)
-	}
-	return json.NewDecoder(resp.Body).Decode(v)
 }
 
 // PRNumberFromURL 从 PR 链接解析序号（/pulls/N 或 /merge_requests/N 两种形式）。
@@ -247,6 +271,12 @@ type GroupEvent struct {
 	GroupID string
 }
 
+// 限流防护参数：仓间节流 + 连续限流终止阈值（单轮 2h roundTimeout 预算内可控）。
+const (
+	repoThrottle     = 150 * time.Millisecond // SyncAll 仓间节流
+	maxConsecLimited = 5                      // 连续 N 仓被 429 提前终止本轮
+)
+
 // SyncAll 对全部库执行 PR 白名单拉取（同步流程末尾调用）。返回 (新增, 更新, 跳过, 新建组事件)。
 // authorWhitelist 为空不过滤；非白名单作者的自动 PR 不收，且清理存量自动 PR（人工录入不动）。
 // 白名单按库归属取并集（权限设计 §10）：未分配库=全局 config 名册；已分配库=归属供应商人员名册 ∪ 全局名册。
@@ -293,12 +323,33 @@ func SyncAll(ctx context.Context, st *store.Store, token, authorWhitelist string
 		}
 		repoLibs[lib.PrivateRepoURL] = append(repoLibs[lib.PrivateRepoURL], lib)
 	}
+	consecLimited := 0 // 连续被限流（429）的仓数，命中阈值提前终止本轮
+	first := true
 	for _, rl := range repoLibs {
+		// 仓间节流削突发（330 库一轮数百次请求集中打 GitCode 易触发限流）
+		if !first {
+			select {
+			case <-ctx.Done():
+				return added, updated, skipped, events, ctx.Err()
+			case <-time.After(repoThrottle):
+			}
+		}
+		first = false
 		a, u, s, ev, err := syncRepo(ctx, c, st, rl, wlByLib, sinceDays, grouping)
 		if err != nil {
-			slog.Error("PR 拉取失败", "library", rl[0].Name, "err", err.Error())
+			if IsRateLimited(err) {
+				consecLimited++
+				slog.Error("PR 拉取被限流", "library", rl[0].Name, "consecutive", consecLimited, "err", err.Error())
+				if consecLimited >= maxConsecLimited {
+					return added, updated, skipped, events, fmt.Errorf("PR 拉取限流终止：连续 %d 仓被 GitCode 限流（429），本轮提前终止，下轮续跑", consecLimited)
+				}
+			} else {
+				consecLimited = 0
+				slog.Error("PR 拉取失败", "library", rl[0].Name, "err", err.Error())
+			}
 			continue
 		}
+		consecLimited = 0
 		added, updated, skipped = added+a, updated+u, skipped+s
 		events = append(events, ev...)
 	}
@@ -524,13 +575,7 @@ func syncRepo(ctx context.Context, c *Client, st *store.Store, rl []store.Librar
 		}
 		groupID := matchGroup(pr.Title, groups)
 		if grouping {
-			shas, err := c.listPRCommits(ctx, owner, repo, pr.Number)
-			commitCount := len(shas)
-			if err != nil {
-				slog.Warn("PR commits 拉取失败（组 sha 去重失效，照建组）", "pr", pr.HTMLURL, "err", err.Error())
-				commitCount = -1 // 计数未知：AttachPRToGroup 收到 -1 跳过 pr_commit_count 更新（防瞬态清零）
-			}
-			gid, created, err := resolvePRGroup(ctx, st, lib, groups, pr, base, shas, commitCount)
+			gid, created, err := resolvePRGroup(ctx, st, c, lib, groups, pr, base, owner, repo)
 			if err != nil {
 				slog.Error("PR 建组失败", "pr", pr.HTMLURL, "err", err.Error())
 			} else if gid != "" {
@@ -579,17 +624,33 @@ func matchGroup(title string, groups []store.FixGroup) string {
 // resolvePRGroup 决定 PR 归属组：已有同 pr_url 组 → sha 命中存量扫描组 → 标题相似并入既有 PR 组 → 新建。
 // 同时做 PR 状态→组状态联动（merged→修复完成 / closed→回退修复中）。
 // grouping 语义外的「只收 PR 不建组」由调用方控制（grouping=false 时不进这里）。
-// commitCount 为 PR commit 数；-1=拉取失败未知，并入既有组时不覆盖组上已有计数（新建组按 0 起步，下轮补齐）。
-func resolvePRGroup(ctx context.Context, st *store.Store, lib store.Library, groups []store.FixGroup, pr pullRequest, base string, shas []string, commitCount int) (gid string, created bool, err error) {
+// listPRCommits 已下沉到本函数按需调用（2026-10-23）：第 1 步同 pr_url 组已存在只需刷新代表信息，
+// 不再拉 PR commits（省每个在跟踪 PR 一次 HTTP）；**口径变化**：此分支 commitCount 传 -1（不覆盖），
+// 组的 pr_commit_count 滞后到并组/重排（regroup-prs）/新建路径补齐，不再每轮无条件刷新。
+// 仅第 1 步未命中（需 sha 去重 + 新组计数）才拉 commits；拉取失败 commitCount=-1：并入既有组时
+// 不覆盖组上已有计数（新建组按 0 起步，下轮补齐）。
+func resolvePRGroup(ctx context.Context, st *store.Store, c *Client, lib store.Library, groups []store.FixGroup, pr pullRequest, base, owner, repo string) (gid string, created bool, err error) {
 	status := mapStatus(pr.State)
-	// 1) 同 pr_url 组已存在：刷新代表信息
+	// 1) 同 pr_url 组已存在：刷新代表信息后直接返回（不拉 commits，见函数头口径说明）
 	if gid, err := st.FindGroupByPRURL(ctx, lib.ID, pr.HTMLURL); err != nil {
 		return "", false, err
 	} else if gid != "" {
-		if err := st.AttachPRToGroup(ctx, gid, pr.HTMLURL, pr.Number, base, commitCount); err != nil {
+		if err := st.AttachPRToGroup(ctx, gid, pr.HTMLURL, pr.Number, base, -1); err != nil {
 			return gid, false, err
 		}
 		return gid, false, st.SetGroupStatusFromPR(ctx, gid, status)
+	}
+	// 组不存在才拉 commit sha（第 2 步 sha 去重 + 第 4 步新组计数需要）
+	var shas []string
+	commitCount := -1
+	if c != nil {
+		var ferr error
+		shas, ferr = listPRCommitsFn(ctx, c, owner, repo, pr.Number)
+		if ferr != nil {
+			slog.Warn("PR commits 拉取失败（组 sha 去重失效，照建组）", "pr", pr.HTMLURL, "err", ferr.Error())
+		} else {
+			commitCount = len(shas)
+		}
 	}
 	// 2) 过渡期 sha 去重：命中存量扫描组则只挂不建
 	if gid, err := st.FindGroupByCommitSHAs(ctx, lib.ID, shas); err != nil {
