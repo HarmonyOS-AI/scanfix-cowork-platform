@@ -581,6 +581,7 @@ func (s *Store) FindGroupByCommitSHAs(ctx context.Context, libraryID string, sha
 
 // CreatePRGroup 新建 PR 驱动组（初始待确认）。返回组 id。
 func (s *Store) CreatePRGroup(ctx context.Context, libraryID, title, prURL string, prNumber int, baseBranch string, commitCount int) (string, error) {
+	prURL = NormalizePRURL(prURL) // 写入侧归一（FindGroupByPRURL/SetPRGroupID 读侧已归一，两处必须同口径）
 	id := newID()
 	_, err := s.DB.ExecContext(ctx, `
 		INSERT INTO fix_groups(id,library_id,title,status,source,pr_url,pr_number,pr_base_branch,pr_commit_count)
@@ -595,6 +596,7 @@ func (s *Store) CreatePRGroup(ctx context.Context, libraryID, title, prURL strin
 // AttachPRToGroup 把 PR 并入既有组：更新组代表 PR 信息（最新 PR 优先），并回写 upstream_prs.fix_group_id。
 // UpsertPRAuto 只在组为空时写组 id，换组/并组必须显式回写（spec 核验修正 2）。
 func (s *Store) AttachPRToGroup(ctx context.Context, groupID, prURL string, prNumber int, baseBranch string, commitCount int) error {
+	prURL = NormalizePRURL(prURL) // 写入侧归一（与 CreatePRGroup 同口径）
 	if _, err := s.DB.ExecContext(ctx, `
 		UPDATE fix_groups SET pr_url=?,pr_number=?,pr_base_branch=?,pr_commit_count=?
 		WHERE id=? AND deleted_at IS NULL`,

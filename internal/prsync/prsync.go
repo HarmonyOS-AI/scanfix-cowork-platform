@@ -634,6 +634,11 @@ func stripVersionNote(s string) string {
 	return versionNoteRe.ReplaceAllString(s, "")
 }
 
+// listPRCommitsFn 拉 PR commit sha 列表的注入点（生产=Client.listPRCommits；测试可替换，避免真实网络）。
+var listPRCommitsFn = func(ctx context.Context, c *Client, owner, repo string, number int) ([]string, error) {
+	return c.listPRCommits(ctx, owner, repo, number)
+}
+
 // AttachManualPRGroup 人工录入 PR 的建组/挂组（与自动拉取 resolvePRGroup 同口径，无 commit sha 故走标题相似）：
 // 同 pr_url 组已存在 → 复用；标题相似并入同库既有 PR 组；否则新建 PR 组并回写 PR 归属。
 // c 非 nil 时顺手拉 PR commit 数（否则组的 commit 列为 0——2026-10-22 管示例录入组实证）。
@@ -654,8 +659,10 @@ func AttachManualPRGroup(ctx context.Context, st *store.Store, c *Client, librar
 	// commit 数尽力拉取（失败=0，下轮自动拉取会补齐）
 	commitCount := 0
 	if c != nil {
-		if owner, repo, err := RepoCoords(prURL); err == nil {
-			if shas, err := c.listPRCommits(ctx, owner, repo, num); err == nil {
+		// PR 地址路径 ≥4 段（/owner/repo/pulls/N），必须用 PRURLCoords——
+		// RepoCoords 只认两段仓地址，曾致人工建组 commit 数恒 0（2026-10-22 管示例录入组实证）。
+		if owner, repo, err := store.PRURLCoords(prURL); err == nil {
+			if shas, err := listPRCommitsFn(ctx, c, owner, repo, num); err == nil {
 				commitCount = len(shas)
 			}
 		}

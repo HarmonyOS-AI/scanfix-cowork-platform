@@ -309,7 +309,7 @@ function ptypeOptions(cur) {
 function ptypeLabel(o) { return PRESET_PTYPES.includes(o) ? o + '（预置）' : o; }
 // ptypeSelectHTML 问题类型下拉（确认面板共用；dev/admin 旁带「+」快捷新增入口，2026-09-29 用户定）
 function ptypeSelectHTML(id, cur) {
-  const opts = ptypeOptions(cur).map((o) => `<option value="${o === '不指定' ? '' : o}" ${o === cur || (!cur && o === '不指定') ? 'selected' : ''}>${ptypeLabel(o)}</option>`).join('');
+  const opts = ptypeOptions(cur).map((o) => `<option value="${o === '不指定' ? '' : esc(o)}" ${o === cur || (!cur && o === '不指定') ? 'selected' : ''}>${esc(ptypeLabel(o))}</option>`).join('');
   const sel = `<select id="${id}" style="flex:1">${opts}</select>`;
   // 预置类型仅作参考的说明（随字段展示，编辑/只读均可见）
   const note = '<div class="muted" style="font-size:12px;margin-top:4px">预置类型仅作参考，请按实际情况归纳</div>';
@@ -329,7 +329,7 @@ async function addPtypeQuick(selId) {
     const sel = document.getElementById(selId);
     if (sel) {
       const nv = v.trim();
-      sel.innerHTML = ptypeOptions(nv).map((o) => `<option value="${o === '不指定' ? '' : o}" ${o === nv ? 'selected' : ''}>${ptypeLabel(o)}</option>`).join('');
+      sel.innerHTML = ptypeOptions(nv).map((o) => `<option value="${o === '不指定' ? '' : esc(o)}" ${o === nv ? 'selected' : ''}>${esc(ptypeLabel(o))}</option>`).join('');
       sel.value = nv;
     }
   } catch (err) { alert(err.message); }

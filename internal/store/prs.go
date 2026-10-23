@@ -216,6 +216,17 @@ func (s *Store) UpdatePR(ctx context.Context, id string, in PRInput, by string) 
 	if in.TargetBranch != nil {
 		cur.TargetBranch = *in.TargetBranch
 	}
+	if in.FixGroupID != nil && *in.FixGroupID != "" {
+		// 同库校验（与 CreatePR 同口径，权限 G3 多对象规则）：修复组必须与 PR 同库
+		var gLib string
+		if err := s.DB.QueryRowContext(ctx,
+			`SELECT library_id FROM fix_groups WHERE id=? AND deleted_at IS NULL`, *in.FixGroupID).Scan(&gLib); err != nil {
+			return nil, fmt.Errorf("关联修复组不存在")
+		}
+		if gLib != cur.LibraryID {
+			return nil, fmt.Errorf("修复组与 PR 所属库不一致")
+		}
+	}
 	if in.FixGroupID != nil {
 		cur.FixGroupID = *in.FixGroupID
 	}

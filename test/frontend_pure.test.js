@@ -1,0 +1,232 @@
+// 前端纯函数测试（web/js/app.js 是浏览器全局脚本，无构建链/测试基建）。
+// 测法：读 app.js 源文本，按声明抽取目标函数（function 声明花括号配对 / const 单行），
+// 在 node:vm 沙盒里执行，PG/me/prompt/document 等全局依赖由沙盒注入——测的是真实源码而非复制件。
+// 运行：node --test test/
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const SRC = fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'app.js'), 'utf8');
+
+// extractFn 抽取 `function name(...)` 声明（含 async function）：从首个 { 起做花括号配对。
+// 被测函数模板串里的 ${...} 花括号均成对，朴素计数即可。
+function extractFn(src, marker) {
+  const start = src.indexOf(marker);
+  assert.notEqual(start, -1, `找不到声明: ${marker}`);
+  let i = src.indexOf('{', start);
+  let depth = 0;
+  for (let j = i; j < src.length; j++) {
+    if (src[j] === '{') depth++;
+    else if (src[j] === '}') {
+      depth--;
+      if (depth === 0) return src.slice(start, j + 1);
+    }
+  }
+  throw new Error(`花括号未闭合: ${marker}`);
+}
+// extractLine 抽取 `const xxx = ...;` 单行声明。
+function extractLine(src, marker) {
+  const start = src.indexOf(marker);
+  assert.notEqual(start, -1, `找不到声明: ${marker}`);
+  const end = src.indexOf('\n', start);
+  const line = src.slice(start, end).trim();
+  assert.ok(line.endsWith(';'), `非单行声明: ${marker}`);
+  return line;
+}
+
+const code = [
+  extractFn(SRC, 'function esc('),
+  extractLine(SRC, 'const jsStr ='),
+  extractLine(SRC, 'const canDev ='),
+  extractLine(SRC, 'const isVendor ='),
+  extractLine(SRC, 'const PRESET_PTYPES ='),
+  extractFn(SRC, 'function ptypeOptions('),
+  extractFn(SRC, 'function ptypeLabel('),
+  extractFn(SRC, 'function ptypeSelectHTML('),
+  extractFn(SRC, 'async function addPtypeQuick('),
+  extractFn(SRC, 'function aliasName('),
+].join('\n');
+
+// 每个用例一个干净沙盒（PG/me 等全局态隔离）。
+function makeSandbox(overrides = {}) {
+  const ctx = vm.createContext({
+    me: null,
+    PG: {},
+    prompt: () => null,
+    alert: () => {},
+    document: { getElementById: () => null },
+    apiPost: async () => ({ types: [] }),
+    ...overrides,
+  });
+  vm.runInContext(
+    code + '\nglobalThis.__f = { esc, jsStr, ptypeOptions, ptypeLabel, ptypeSelectHTML, addPtypeQuick, aliasName };',
+    ctx,
+  );
+  return ctx;
+}
+
+// ---------- esc ----------
+
+test('esc 转义标签/引号/&/单引号', () => {
+  const { esc } = makeSandbox().__f;
+  assert.equal(esc(`<a href="x">&'`), '&lt;a href=&quot;x&quot;&gt;&amp;&#39;');
+  assert.equal(esc('<img src=x onerror=alert(1)>'), '&lt;img src=x onerror=alert(1)&gt;');
+});
+
+test('esc 空值与数字', () => {
+  const { esc } = makeSandbox().__f;
+  assert.equal(esc(null), '');
+  assert.equal(esc(undefined), '');
+  assert.equal(esc(0), '0');
+  assert.equal(esc('中文不变'), '中文不变');
+});
+
+// ---------- jsStr ----------
+
+test('jsStr：单引号走 \\x27 转义序列，不产生字面引号', () => {
+  const { jsStr } = makeSandbox().__f;
+  const out = jsStr("br_rnoh0.72_'dev");
+  assert.equal(out, 'br_rnoh0.72_\\x27dev');
+  assert.ok(!out.includes("'"), '输出不得含字面单引号');
+});
+
+test('jsStr：反斜杠加倍、HTML 特殊字符过 esc', () => {
+  const { jsStr } = makeSandbox().__f;
+  assert.equal(jsStr('a\\b'), 'a\\\\b');
+  assert.equal(jsStr('<b>'), '&lt;b&gt;');
+  assert.equal(jsStr('"'), '&quot;');
+  assert.equal(jsStr(null), '');
+});
+
+test('jsStr：换行原样透传（已知缺口：字面换行进 onclick 单引号串会断句，见汇报）', () => {
+  const { jsStr } = makeSandbox().__f;
+  assert.equal(jsStr('a\nb'), 'a\nb');
+});
+
+// ---------- ptypeOptions / ptypeLabel ----------
+
+test('ptypeOptions：未配置读预置默认，不指定在首位', () => {
+  const { ptypeOptions } = makeSandbox({ PG: { problemTypes: [] } }).__f;
+  assert.deepEqual([...ptypeOptions('')], ['不指定', '崩溃', '功能异常', '性能', '兼容性']);
+});
+
+test('ptypeOptions：cur 不在枚举内并入且不重复', () => {
+  const ctx = makeSandbox({ PG: { problemTypes: ['崩溃', '自定义'] } });
+  assert.deepEqual([...ctx.__f.ptypeOptions('历史类型')], ['不指定', '崩溃', '自定义', '历史类型']);
+  assert.deepEqual([...ctx.__f.ptypeOptions('崩溃')], ['不指定', '崩溃', '自定义']);
+  assert.deepEqual([...ctx.__f.ptypeOptions('')], ['不指定', '崩溃', '自定义']);
+});
+
+test('ptypeLabel：预置加标注，自定义/不指定原样', () => {
+  const { ptypeLabel } = makeSandbox().__f;
+  assert.equal(ptypeLabel('崩溃'), '崩溃（预置）');
+  assert.equal(ptypeLabel('自定义'), '自定义');
+  assert.equal(ptypeLabel('不指定'), '不指定');
+});
+
+// ---------- ptypeSelectHTML（XSS 修复回归） ----------
+
+test('ptypeSelectHTML：枚举值含 <img onerror> / 引号，value 与文本全转义', () => {
+  const ctx = makeSandbox({
+    PG: { problemTypes: ['<img src=x onerror=alert(1)>', '带"引号', '崩溃'] },
+    me: { role: 'viewer' }, // 非 dev：走无 + 按钮的纯下拉分支
+  });
+  const out = ctx.__f.ptypeSelectHTML('sel1', '带"引号');
+  assert.ok(!out.includes('<img'), '不得含未转义的 <img');
+  assert.ok(out.includes('&lt;img src=x onerror=alert(1)&gt;'), 'img 枚举应转义后呈现');
+  assert.ok(out.includes('value="带&quot;引号"'), 'value 属性内引号应转义');
+  assert.ok(out.includes('value="带&quot;引号" selected'), 'cur 命中应 selected');
+  // 整串不得存在把属性提前闭合的裸引号组合
+  assert.ok(!/value="[^"]*"[^=>\s]/.test(out), 'value 属性不得被引号截断');
+});
+
+test('ptypeSelectHTML：「不指定」语义保持（value 为空、cur 空时默认选中）', () => {
+  const ctx = makeSandbox({ PG: { problemTypes: ['崩溃'] }, me: { role: 'viewer' } });
+  const out = ctx.__f.ptypeSelectHTML('sel2', '');
+  assert.ok(out.includes('<option value="" selected>不指定</option>'), '不指定=空值且默认选中');
+  const out2 = ctx.__f.ptypeSelectHTML('sel2', '崩溃');
+  assert.ok(out2.includes('<option value="" >不指定</option>'), '有 cur 时不指定不再选中（未选中项 selected 位为空串，标签前留空格）');
+  assert.ok(out2.includes('<option value="崩溃" selected>崩溃（预置）</option>'), 'CJK 预置值选中+标注');
+});
+
+test('ptypeSelectHTML：cur 不在枚举内并入并选中；dev 视角带 + 按钮与引导文案', () => {
+  const ctx = makeSandbox({ PG: { problemTypes: ['崩溃'] }, me: { role: 'dev', org: 'ours' } });
+  const out = ctx.__f.ptypeSelectHTML('sel3', '存量类型');
+  assert.ok(out.includes('<option value="存量类型" selected>存量类型</option>'), '存量值并入且选中');
+  assert.ok(out.includes(`onclick="addPtypeQuick('sel3')"`), 'dev 旁带 + 快捷新增');
+  assert.ok(out.includes('>不指定（新增点右侧 +）</option>'), '不指定带引导文案（esc 后 replace 仍命中）');
+});
+
+// ---------- addPtypeQuick 重绘处（XSS 修复回归） ----------
+
+test('addPtypeQuick：新增值含 HTML 时重绘 options 全转义，sel.value 为原始值', async () => {
+  const xss = '<svg onload=alert(1)>';
+  const sel = { innerHTML: '', value: '' };
+  const ctx = makeSandbox({
+    PG: { problemTypes: ['崩溃'] },
+    prompt: () => xss,
+    apiPost: async () => ({ types: ['崩溃', xss] }),
+    document: { getElementById: () => sel },
+  });
+  await ctx.__f.addPtypeQuick('sel4');
+  assert.equal(ctx.PG.problemTypes.length, 2, '后端返回枚举应落 PG');
+  assert.ok(!sel.innerHTML.includes('<svg'), '重绘不得含未转义的 <svg');
+  assert.ok(sel.innerHTML.includes('&lt;svg onload=alert(1)&gt;'), '重绘应转义呈现');
+  assert.ok(sel.innerHTML.includes('selected'), '新增值应选中');
+  assert.equal(sel.value, xss, 'sel.value 走属性赋值保留原始值');
+});
+
+test('addPtypeQuick：空输入直接返回不调接口', async () => {
+  let posted = false;
+  const ctx = makeSandbox({
+    prompt: () => '   ',
+    apiPost: async () => { posted = true; return { types: [] }; },
+  });
+  await ctx.__f.addPtypeQuick('sel5');
+  assert.equal(posted, false);
+});
+
+// ---------- aliasName ----------
+
+function aliasSandbox(me = null) {
+  return makeSandbox({
+    me,
+    PG: {
+      aliasByLogin: { demo_gitcode: '张示例' },
+      aliasByGit: { 'zhang san': '张三' },
+      aliasByUser: { '张示例': 'demo_gitcode' },
+    },
+  });
+}
+
+test('aliasName：login 命中 → 平台名（原名）', () => {
+  assert.equal(aliasSandbox().__f.aliasName('demo_gitcode'), '张示例（demo_gitcode）');
+});
+
+test('aliasName：git author 命中（大小写不敏感）', () => {
+  assert.equal(aliasSandbox().__f.aliasName('Zhang San'), '张三（Zhang San）');
+});
+
+test('aliasName：平台用户名反向补 login 括号', () => {
+  assert.equal(aliasSandbox().__f.aliasName('张示例'), '张示例（demo_gitcode）');
+});
+
+test('aliasName：未映射原样返回', () => {
+  assert.equal(aliasSandbox().__f.aliasName('nobody'), 'nobody');
+});
+
+test('aliasName：供应商视角不套映射', () => {
+  const ctx = aliasSandbox({ username: 'v1', role: 'dev', org: 'vendor', vendor_id: 'vend-a' });
+  assert.equal(ctx.__f.aliasName('demo_gitcode'), 'demo_gitcode');
+  assert.equal(ctx.__f.aliasName('张示例'), '张示例');
+});
+
+test('aliasName：空值显示 —', () => {
+  const { aliasName } = aliasSandbox().__f;
+  assert.equal(aliasName(''), '—');
+  assert.equal(aliasName(null), '—');
+  assert.equal(aliasName(undefined), '—');
+});
