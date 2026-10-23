@@ -33,3 +33,23 @@ func PRURLCoords(raw string) (string, string, error) {
 	}
 	return parts[0], strings.TrimSuffix(parts[1], ".git"), nil
 }
+
+// NormalizePRURL PR 链接归一：gitcode 的 /pulls/N、/pull/N、/merge_requests/N 统一为
+// /merge_requests/N（网页有效形态；自动拉取与人工录入曾各存一种导致同 PR 重复行，2026-10-22 实证）。
+// 解析不了的原样返回。
+func NormalizePRURL(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return raw
+	}
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	for i, p := range parts {
+		if p == "pulls" || p == "pull" || p == "merge_requests" {
+			if i+1 < len(parts) {
+				u.Path = "/" + strings.Join(parts[:i], "/") + "/merge_requests/" + parts[i+1]
+				return u.String()
+			}
+		}
+	}
+	return raw
+}

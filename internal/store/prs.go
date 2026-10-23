@@ -111,7 +111,7 @@ func (s *Store) ListPRURLs(ctx context.Context, libraryID string) (map[string]bo
 		if err := rows.Scan(&u); err != nil {
 			return nil, err
 		}
-		out[u] = true
+		out[NormalizePRURL(u)] = true
 	}
 	return out, rows.Err()
 }
@@ -141,6 +141,7 @@ func (s *Store) CreatePR(ctx context.Context, in PRInput, by string) (*UpstreamP
 	if in.PRURL == nil || *in.PRURL == "" {
 		return nil, fmt.Errorf("pr_url 不能为空")
 	}
+	*in.PRURL = NormalizePRURL(*in.PRURL) // 归一 URL 形态（与自动拉取同口径去重）
 	if in.Status != nil && *in.Status != "" && !validPRStatus(*in.Status) {
 		return nil, fmt.Errorf("status 非法")
 	}
@@ -267,6 +268,7 @@ func (s *Store) UpdatePR(ctx context.Context, id string, in PRInput, by string) 
 // 已存在 → 只更新标题/目标分支/状态/updated_by=auto（人工录入的关联与原库测试结果不动）；
 // 不存在 → 插入（关联修复组 groupID 可空）。返回 (新增, 更新)。
 func (s *Store) UpsertPRAuto(ctx context.Context, libraryID, prURL, title, author, base, status, groupID string) (int, int, error) {
+	prURL = NormalizePRURL(prURL) // 归一 URL 形态，跨来源去重（/pulls/N 与 /merge_requests/N 同 PR）
 	var id, curTitle, curBase, curStatus, curGroup, curAuthor string
 	err := s.DB.QueryRowContext(ctx, `
 		SELECT id,COALESCE(pr_title,''),COALESCE(target_branch,''),COALESCE(status,''),COALESCE(fix_group_id,''),COALESCE(pr_author,'')

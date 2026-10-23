@@ -541,6 +541,7 @@ func (s *Store) RemoveGroupLink(ctx context.Context, groupID, targetType, target
 
 // FindGroupByPRURL 按 (library_id, pr_url) 找未删除组 id（部分唯一索引保证最多一条；无则返回 ""）。
 func (s *Store) FindGroupByPRURL(ctx context.Context, libraryID, prURL string) (string, error) {
+	prURL = NormalizePRURL(prURL)
 	var id string
 	err := s.DB.QueryRowContext(ctx, `
 		SELECT id FROM fix_groups WHERE library_id=? AND pr_url=? AND deleted_at IS NULL`,
@@ -605,6 +606,7 @@ func (s *Store) AttachPRToGroup(ctx context.Context, groupID, prURL string, prNu
 
 // SetPRGroupID 显式回写 PR 所属组（按 pr_url 定位，全库内唯一）。
 func (s *Store) SetPRGroupID(ctx context.Context, groupID, prURL string) error {
+	prURL = NormalizePRURL(prURL)
 	_, err := s.DB.ExecContext(ctx, `
 		UPDATE upstream_prs SET fix_group_id=? WHERE pr_url=? AND deleted_at IS NULL`, groupID, prURL)
 	return err

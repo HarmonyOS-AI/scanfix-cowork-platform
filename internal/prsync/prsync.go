@@ -282,19 +282,20 @@ func SyncAll(ctx context.Context, st *store.Store, token, authorWhitelist string
 	}
 	var added, updated, skipped int
 	var events []GroupEvent
-	seenRepo := map[string]bool{} // 同扫描仓的多包子库只拉一次（PR 归属到先处理的库）
+	// 按仓分组：同扫描仓的多包子库 PR 只拉一次，每条 PR 按目标分支归属到正确的子库
+	//（旧逻辑「归到先处理的库」在多包仓挂错库——flutter_plus_plugins 实证 2026-10-22）
+	repoLibs := map[string][]store.Library{}
 	for _, lib := range libs {
 		// PR 拉取一律走扫描仓（私仓 B；2026-10-16 起目标仓字段统一=扫描仓）
 		if !strings.Contains(lib.PrivateRepoURL, "gitcode.com") {
 			continue
 		}
-		if seenRepo[lib.PrivateRepoURL] {
-			continue
-		}
-		seenRepo[lib.PrivateRepoURL] = true
-		a, u, s, ev, err := syncLibrary(ctx, c, st, lib, wlByLib[lib.ID], sinceDays, grouping)
+		repoLibs[lib.PrivateRepoURL] = append(repoLibs[lib.PrivateRepoURL], lib)
+	}
+	for _, rl := range repoLibs {
+		a, u, s, ev, err := syncRepo(ctx, c, st, rl, wlByLib, sinceDays, grouping)
 		if err != nil {
-			slog.Error("PR 拉取失败", "library", lib.Name, "err", err.Error())
+			slog.Error("PR 拉取失败", "library", rl[0].Name, "err", err.Error())
 			continue
 		}
 		added, updated, skipped = added+a, updated+u, skipped+s
@@ -306,22 +307,75 @@ func SyncAll(ctx context.Context, st *store.Store, token, authorWhitelist string
 	return added, updated, skipped, events, nil
 }
 
-func syncLibrary(ctx context.Context, c *Client, st *store.Store, lib store.Library, wl map[string]bool, sinceDays int, grouping bool) (int, int, int, []GroupEvent, error) {
-	owner, repo, err := RepoCoords(lib.PrivateRepoURL) // 扫描仓（目标仓字段已统一=扫描仓）
+// pickOwnerLib 多包仓 PR 归属子库判定：base 分支精确命中子库批次分支/基础分支 → 该库；
+// 其次 base 含包名（批次 product_path 末段）或库名去常见前缀；兜底第一个库。
+func pickOwnerLib(rl []store.Library, batchesByLib map[string][]store.ScanBatch, base string) store.Library {
+	if len(rl) == 1 {
+		return rl[0]
+	}
+	for _, l := range rl {
+		for _, b := range batchesByLib[l.ID] {
+			if b.BranchName == base || (b.BaseBranch != "" && b.BaseBranch == base) {
+				return l
+			}
+		}
+	}
+	for _, l := range rl {
+		for _, b := range batchesByLib[l.ID] {
+			if b.ProductPath != "" {
+				pkg := b.ProductPath[strings.LastIndex(b.ProductPath, "/")+1:]
+				if pkg != "" && strings.Contains(base, pkg) {
+					return l
+				}
+			}
+		}
+	}
+	for _, l := range rl {
+		n := l.Name
+		for _, p := range []string{"rntpc_", "fluttertpc_", "ohos_"} {
+			n = strings.TrimPrefix(n, p)
+		}
+		if n != "" && strings.Contains(base, n) {
+			return l
+		}
+	}
+	return rl[0]
+}
+
+// syncRepo 拉一个仓的 PR（仓级一次拉取，PR 按目标分支归属到正确子库）。
+func syncRepo(ctx context.Context, c *Client, st *store.Store, rl []store.Library, wlByLib map[string]map[string]bool, sinceDays int, grouping bool) (int, int, int, []GroupEvent, error) {
+	owner, repo, err := RepoCoords(rl[0].PrivateRepoURL) // 扫描仓（目标仓字段已统一=扫描仓）
 	if err != nil {
 		return 0, 0, 0, nil, err
 	}
-	// 白名单：base 分支集合（批次 base_branch，空则用 br_rnoh+framework_version）+ 扫描分支集合
-	batches, err := st.ListBatches(ctx, lib.ID)
-	if err != nil {
-		return 0, 0, 0, nil, err
-	}
+	// 仓级分支白名单与登记时间：全部子库批次的并集 / 最早登记
+	batchesByLib := map[string][]store.ScanBatch{}
 	baseOK := map[string]bool{}
 	headOK := map[string]bool{}
 	var libEpoch int64
-	for i, b := range batches {
-		if i == 0 || (b.CreatedAt > 0 && b.CreatedAt < libEpoch) {
-			libEpoch = b.CreatedAt
+	for _, lib := range rl {
+		batches, err := st.ListBatches(ctx, lib.ID)
+		if err != nil {
+			return 0, 0, 0, nil, err
+		}
+		batchesByLib[lib.ID] = batches
+		for _, b := range batches {
+			if b.CreatedAt > 0 && (libEpoch == 0 || b.CreatedAt < libEpoch) {
+				libEpoch = b.CreatedAt
+			}
+			base := b.BaseBranch
+			// base 分支合成兜底仅对 RN 库（br_rnoh+版本是 RNOH 命名约定）；
+			// flutter/sdk 分支命名无统一约定（br_3.27-0909/master_0908/br_v4.7.0_ohos 混用），不猜。
+			if base == "" && b.FrameworkVersion != "" && (lib.ProjectType == "rn" || lib.ProjectType == "") {
+				base = "br_rnoh" + b.FrameworkVersion
+			}
+			if base != "" {
+				baseOK[base] = true
+				headOK[base] = true
+			}
+			if b.BranchName != "" {
+				headOK[b.BranchName] = true
+			}
 		}
 	}
 	if libEpoch == 0 {
@@ -331,35 +385,29 @@ func syncLibrary(ctx context.Context, c *Client, st *store.Store, lib store.Libr
 	if sinceDays > 0 {
 		libEpoch = time.Now().Unix() - int64(sinceDays)*86400
 	}
-	for _, b := range batches {
-		base := b.BaseBranch
-		// base 分支合成兜底仅对 RN 库（br_rnoh+版本是 RNOH 命名约定）；
-		// flutter/sdk 分支命名无统一约定（br_3.27-0909/master_0908/br_v4.7.0_ohos 混用），不猜。
-		if base == "" && b.FrameworkVersion != "" && (lib.ProjectType == "rn" || lib.ProjectType == "") {
-			base = "br_rnoh" + b.FrameworkVersion
-		}
-		if base != "" {
-			baseOK[base] = true
-			headOK[base] = true
-		}
-		if b.BranchName != "" {
-			headOK[b.BranchName] = true
-		}
-	}
 	prs, err := c.listPRs(ctx, owner, repo)
 	if err != nil {
 		return 0, 0, 0, nil, err
 	}
-	// 组标题匹配用：该库全部组（标题归一化包含即关联）
-	groups, err := st.ListFixGroups(ctx, lib.ID, "", store.LibScope{})
-	if err != nil {
-		return 0, 0, 0, nil, err
-	}
-	// 已入库 PR：滚动窗口只挡「新入库」的历史 PR；已入库的必须持续跟踪
-	//（否则创建早、近期才合入/关闭的 PR 会被窗口冻结——状态不更新、永不建组）。
-	existing, err := st.ListPRURLs(ctx, lib.ID)
-	if err != nil {
-		return 0, 0, 0, nil, err
+	// 组清单/已入库 PR 按子库懒加载缓存（组标题匹配在子库范围内）
+	groupsByLib := map[string][]store.FixGroup{}
+	existingByLib := map[string]map[string]bool{}
+	loadFor := func(lib store.Library) error {
+		if _, ok := groupsByLib[lib.ID]; !ok {
+			g, err := st.ListFixGroups(ctx, lib.ID, "", store.LibScope{})
+			if err != nil {
+				return err
+			}
+			groupsByLib[lib.ID] = g
+		}
+		if _, ok := existingByLib[lib.ID]; !ok {
+			e, err := st.ListPRURLs(ctx, lib.ID)
+			if err != nil {
+				return err
+			}
+			existingByLib[lib.ID] = e
+		}
+		return nil
 	}
 	var added, updated, skipped int
 	var events []GroupEvent
@@ -373,6 +421,13 @@ func syncLibrary(ctx context.Context, c *Client, st *store.Store, lib store.Libr
 		if i := strings.IndexByte(head, ':'); i >= 0 {
 			head = head[i+1:]
 		}
+		lib := pickOwnerLib(rl, batchesByLib, base)
+		if err := loadFor(lib); err != nil {
+			return added, updated, skipped, nil, err
+		}
+		groups := groupsByLib[lib.ID]
+		existing := existingByLib[lib.ID]
+		wl := wlByLib[lib.ID]
 		author := strings.ToLower(pr.User.Login)
 		if len(wl) > 0 {
 			// 作者白名单优先于分支限制（设计：跨版本 0.61/0.72/0.77/0.82/master 的修复都要跟踪）
@@ -387,7 +442,7 @@ func syncLibrary(ctx context.Context, c *Client, st *store.Store, lib store.Libr
 		}
 		// 降噪：已关闭（合入/未合入）的历史 PR 不入库——只收 open 或窗口内创建的；
 		// 但已入库的 PR 不受窗口限制（状态要跟踪到终态，且要补建组）。
-		if pr.State != "open" && pr.CreatedAt.Unix() < libEpoch && !existing[pr.HTMLURL] {
+		if pr.State != "open" && pr.CreatedAt.Unix() < libEpoch && !existing[store.NormalizePRURL(pr.HTMLURL)] {
 			skipped++
 			continue
 		}
@@ -404,9 +459,9 @@ func syncLibrary(ctx context.Context, c *Client, st *store.Store, lib store.Libr
 				groupID = gid
 				if created {
 					events = append(events, GroupEvent{Lib: lib, GroupID: gid})
-					// groups 是进入 PR 循环前的快照：新建组要追加进去，
+					// groups 是该子库进入 PR 循环前的快照：新建组要追加进去，
 					// 同轮后续同标题 PR（跨分支同修复）才能并进来，否则会各建一组。
-					groups = append(groups, store.FixGroup{ID: gid, Title: pr.Title, Source: "pr"})
+					groupsByLib[lib.ID] = append(groups, store.FixGroup{ID: gid, Title: pr.Title, Source: "pr"})
 				}
 			}
 		}
