@@ -525,10 +525,12 @@ func syncRepo(ctx context.Context, c *Client, st *store.Store, rl []store.Librar
 		groupID := matchGroup(pr.Title, groups)
 		if grouping {
 			shas, err := c.listPRCommits(ctx, owner, repo, pr.Number)
+			commitCount := len(shas)
 			if err != nil {
 				slog.Warn("PR commits 拉取失败（组 sha 去重失效，照建组）", "pr", pr.HTMLURL, "err", err.Error())
+				commitCount = -1 // 计数未知：AttachPRToGroup 收到 -1 跳过 pr_commit_count 更新（防瞬态清零）
 			}
-			gid, created, err := resolvePRGroup(ctx, st, lib, groups, pr, base, shas)
+			gid, created, err := resolvePRGroup(ctx, st, lib, groups, pr, base, shas, commitCount)
 			if err != nil {
 				slog.Error("PR 建组失败", "pr", pr.HTMLURL, "err", err.Error())
 			} else if gid != "" {
@@ -577,13 +579,14 @@ func matchGroup(title string, groups []store.FixGroup) string {
 // resolvePRGroup 决定 PR 归属组：已有同 pr_url 组 → sha 命中存量扫描组 → 标题相似并入既有 PR 组 → 新建。
 // 同时做 PR 状态→组状态联动（merged→修复完成 / closed→回退修复中）。
 // grouping 语义外的「只收 PR 不建组」由调用方控制（grouping=false 时不进这里）。
-func resolvePRGroup(ctx context.Context, st *store.Store, lib store.Library, groups []store.FixGroup, pr pullRequest, base string, shas []string) (gid string, created bool, err error) {
+// commitCount 为 PR commit 数；-1=拉取失败未知，并入既有组时不覆盖组上已有计数（新建组按 0 起步，下轮补齐）。
+func resolvePRGroup(ctx context.Context, st *store.Store, lib store.Library, groups []store.FixGroup, pr pullRequest, base string, shas []string, commitCount int) (gid string, created bool, err error) {
 	status := mapStatus(pr.State)
 	// 1) 同 pr_url 组已存在：刷新代表信息
 	if gid, err := st.FindGroupByPRURL(ctx, lib.ID, pr.HTMLURL); err != nil {
 		return "", false, err
 	} else if gid != "" {
-		if err := st.AttachPRToGroup(ctx, gid, pr.HTMLURL, pr.Number, base, len(shas)); err != nil {
+		if err := st.AttachPRToGroup(ctx, gid, pr.HTMLURL, pr.Number, base, commitCount); err != nil {
 			return gid, false, err
 		}
 		return gid, false, st.SetGroupStatusFromPR(ctx, gid, status)
@@ -603,14 +606,18 @@ func resolvePRGroup(ctx context.Context, st *store.Store, lib store.Library, gro
 			continue
 		}
 		if titlesSimilar(pr.Title, g.Title) {
-			if err := st.AttachPRToGroup(ctx, g.ID, pr.HTMLURL, pr.Number, base, len(shas)); err != nil {
+			if err := st.AttachPRToGroup(ctx, g.ID, pr.HTMLURL, pr.Number, base, commitCount); err != nil {
 				return g.ID, false, err
 			}
 			return g.ID, false, st.SetGroupStatusFromPR(ctx, g.ID, status)
 		}
 	}
-	// 4) 新建 PR 组
-	gid, err = st.CreatePRGroup(ctx, lib.ID, pr.Title, pr.HTMLURL, pr.Number, base, len(shas))
+	// 4) 新建 PR 组（commit 数未知时按 0 起步，下轮自动拉取补齐）
+	cc := commitCount
+	if cc < 0 {
+		cc = 0
+	}
+	gid, err = st.CreatePRGroup(ctx, lib.ID, pr.Title, pr.HTMLURL, pr.Number, base, cc)
 	if err != nil {
 		return "", false, err
 	}
@@ -656,8 +663,9 @@ func AttachManualPRGroup(ctx context.Context, st *store.Store, c *Client, librar
 	if n, err := strconv.Atoi(tail[strings.LastIndex(tail, "/")+1:]); err == nil {
 		num = n
 	}
-	// commit 数尽力拉取（失败=0，下轮自动拉取会补齐）
-	commitCount := 0
+	// commit 数尽力拉取；未知（无 client / 拉取失败）记 -1：并入既有组时不覆盖已有计数，
+	// 新建组按 0 起步（下轮自动拉取补齐）。
+	commitCount := -1
 	if c != nil {
 		// PR 地址路径 ≥4 段（/owner/repo/pulls/N），必须用 PRURLCoords——
 		// RepoCoords 只认两段仓地址，曾致人工建组 commit 数恒 0（2026-10-22 管示例录入组实证）。
@@ -678,7 +686,11 @@ func AttachManualPRGroup(ctx context.Context, st *store.Store, c *Client, librar
 			return g.ID, nil
 		}
 	}
-	gid, err := st.CreatePRGroup(ctx, libraryID, title, prURL, num, base, commitCount)
+	cc := commitCount
+	if cc < 0 {
+		cc = 0
+	}
+	gid, err := st.CreatePRGroup(ctx, libraryID, title, prURL, num, base, cc)
 	if err != nil {
 		return "", err
 	}

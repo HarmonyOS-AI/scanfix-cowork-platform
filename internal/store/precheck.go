@@ -83,21 +83,23 @@ type AILink struct {
 
 // ReplaceAILinks 重写组的 AI 预审关联（组级、source=ai；幂等：先清旧 AI 行）。
 // 开发已确认的组直接丢弃迟到的 AI 结果（防 AI 行与 dev 行混杂，语义混乱）。
+// 已确认复查必须在事务内（2026-10-23 评审修复 TOCTOU）：_txlock=immediate 下 BEGIN 即持写锁，
+// 事务外先查再写会让「确认」与「AI 落库」并发时写进已确认组。
 // keys 解析不到的目标跳过（记入返回的 unmatched）。
 func (s *Store) ReplaceAILinks(ctx context.Context, groupID string, links []AILink, idOf func(targetType, key string) (string, bool)) (unmatched []string, err error) {
-	var confirmedAt any
-	if err := s.DB.QueryRowContext(ctx,
-		`SELECT dev_confirmed_at FROM fix_groups WHERE id=? AND deleted_at IS NULL`, groupID).Scan(&confirmedAt); err != nil {
-		return nil, err
-	}
-	if confirmedAt != nil {
-		return nil, nil // 组已确认，丢弃迟到的 AI 结果
-	}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	var confirmedAt any
+	if err := tx.QueryRowContext(ctx,
+		`SELECT dev_confirmed_at FROM fix_groups WHERE id=? AND deleted_at IS NULL`, groupID).Scan(&confirmedAt); err != nil {
+		return nil, err
+	}
+	if confirmedAt != nil {
+		return nil, nil // 组已确认，丢弃迟到的 AI 结果（defer 回滚）
+	}
 	if _, err := tx.ExecContext(ctx,
 		`DELETE FROM fix_links WHERE owner_type='group' AND owner_id=? AND source='ai'`, groupID); err != nil {
 		return nil, err

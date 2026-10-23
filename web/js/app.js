@@ -3254,6 +3254,10 @@ async function jumpRelated(key) {
     alert(`未找到 ${key}（可能跨库或已删除）`);
   } catch (err) { alert(err.message); }
 }
+// batchLabelsText 修复组批次标签纯文本渲染（逐项 esc 后拼接，防分支名 XSS）。
+function batchLabelsText(labels) {
+  return (labels || []).map(esc).join(' · ');
+}
 // 问题侧关联修复组：列出本库修复组，点选关联（state=dev 组级 fix_link）
 async function openLinkGroup(findingId, findingKey) {
   try {
@@ -3262,7 +3266,7 @@ async function openLinkGroup(findingId, findingKey) {
     const groups = await api(`/api/fix-groups?library_id=${b.library_id}`);
     const linked = new Set((x.fix_groups || []).map((g) => g.id));
     const rows = groups.filter((g) => !linked.has(g.id)).map((g) => `
-      <tr><td><b>${esc(g.title)}</b><div class="mono" style="font-size:11px">${(g.batch_labels || []).join(' · ')}</div></td>
+      <tr><td><b>${esc(g.title)}</b><div class="mono" style="font-size:11px">${batchLabelsText(g.batch_labels)}</div></td>
         <td>${statusTag(g.status)}</td><td class="mono">${g.commit_count}</td>
         <td><button class="btn btn-sm btn-pri" onclick="linkIssueGroup('${findingId}','${g.id}')">关联</button></td></tr>`).join('');
     openModal(`

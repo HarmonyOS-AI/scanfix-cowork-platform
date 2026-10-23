@@ -48,6 +48,7 @@ const code = [
   extractFn(SRC, 'function ptypeSelectHTML('),
   extractFn(SRC, 'async function addPtypeQuick('),
   extractFn(SRC, 'function aliasName('),
+  extractFn(SRC, 'function batchLabelsText('),
 ].join('\n');
 
 // 每个用例一个干净沙盒（PG/me 等全局态隔离）。
@@ -62,7 +63,7 @@ function makeSandbox(overrides = {}) {
     ...overrides,
   });
   vm.runInContext(
-    code + '\nglobalThis.__f = { esc, jsStr, ptypeOptions, ptypeLabel, ptypeSelectHTML, addPtypeQuick, aliasName };',
+    code + '\nglobalThis.__f = { esc, jsStr, ptypeOptions, ptypeLabel, ptypeSelectHTML, addPtypeQuick, aliasName, batchLabelsText };',
     ctx,
   );
   return ctx;
@@ -229,4 +230,21 @@ test('aliasName：空值显示 —', () => {
   assert.equal(aliasName(''), '—');
   assert.equal(aliasName(null), '—');
   assert.equal(aliasName(undefined), '—');
+});
+
+// ---------- batchLabelsText（openLinkGroup 分支名 XSS 修复回归） ----------
+
+test('batchLabelsText：分支名含 <img onerror> 渲染输出全转义', () => {
+  const { batchLabelsText } = makeSandbox().__f;
+  const out = batchLabelsText(['br_rnoh0.72_0824', '<img src=x onerror=alert(1)>']);
+  assert.ok(!out.includes('<img'), '不得含未转义的 <img');
+  assert.ok(out.includes('&lt;img src=x onerror=alert(1)&gt;'), '恶意分支名应转义呈现');
+  assert.equal(out, 'br_rnoh0.72_0824 · &lt;img src=x onerror=alert(1)&gt;');
+});
+
+test('batchLabelsText：空/缺省标签为空串', () => {
+  const { batchLabelsText } = makeSandbox().__f;
+  assert.equal(batchLabelsText(undefined), '');
+  assert.equal(batchLabelsText(null), '');
+  assert.equal(batchLabelsText([]), '');
 });

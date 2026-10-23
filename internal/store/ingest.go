@@ -383,8 +383,8 @@ func (s *Store) UpsertFindings(ctx context.Context, batchID string, items []Find
 		}
 		n++
 	}
-	// 收敛：不在本次解析集内的旧键软删（排除 case_found 转出问题）；空集且有存量时跳过（防解析损坏误删）
-	if err := pruneGuarded(ctx, tx, "whitebox_findings", "finding_key", batchID, "whitebox_finding", keys, "problem_type='case_found'"); err != nil {
+	// 收敛：不在本次解析集内的旧键软删（排除 case_found 转出问题；COALESCE 防 problem_type=NULL 的三值逻辑逃逸）；空集且有存量时跳过（防解析损坏误删）
+	if err := pruneGuarded(ctx, tx, "whitebox_findings", "finding_key", batchID, "whitebox_finding", keys, "COALESCE(problem_type,'')='case_found'"); err != nil {
 		return n, err
 	}
 	if err := tx.Commit(); err != nil {

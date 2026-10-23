@@ -47,14 +47,14 @@ func TestResolvePRGroupURLRoundTrip(t *testing.T) {
 	lib := seedLib(t, st, ctx, "widgets", "https://gitcode.com/acme/widgets")
 
 	gid1, created, err := resolvePRGroup(ctx, st, *lib, nil,
-		mkPR("https://gitcode.com/acme/widgets/pulls/7", "修复按钮点击闪退", "open", 7), "master", nil)
+		mkPR("https://gitcode.com/acme/widgets/pulls/7", "修复按钮点击闪退", "open", 7), "master", nil, 0)
 	if err != nil || !created || gid1 == "" {
 		t.Fatalf("首次建组: gid=%q created=%v err=%v", gid1, created, err)
 	}
 
 	// 同一 PR 的另一 URL 形态：必须命中同组（写入侧归一后 FindGroupByPRURL 才能命中）
 	gid2, created2, err := resolvePRGroup(ctx, st, *lib, nil,
-		mkPR("https://gitcode.com/acme/widgets/merge_requests/7", "修复按钮点击闪退", "merged", 7), "master", nil)
+		mkPR("https://gitcode.com/acme/widgets/merge_requests/7", "修复按钮点击闪退", "merged", 7), "master", nil, 0)
 	if err != nil {
 		t.Fatalf("二次解析: %v", err)
 	}
@@ -85,7 +85,7 @@ func TestResolvePRGroupURLRoundTrip(t *testing.T) {
 
 	// 不同 PR（不同编号）不受归一影响，照常新建
 	gid3, created3, err := resolvePRGroup(ctx, st, *lib, nil,
-		mkPR("https://gitcode.com/acme/widgets/pulls/8", "修复别的", "open", 8), "master", nil)
+		mkPR("https://gitcode.com/acme/widgets/pulls/8", "修复别的", "open", 8), "master", nil, 0)
 	if err != nil || !created3 || gid3 == gid1 {
 		t.Errorf("不同 PR 应新建组: gid3=%q created3=%v", gid3, created3)
 	}

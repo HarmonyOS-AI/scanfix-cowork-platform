@@ -162,3 +162,107 @@ func TestMergeGroupInto(t *testing.T) {
 		t.Errorf("跨库并组应报错「跨库」, got %v", err)
 	}
 }
+
+// TestAttachPRToGroupGuard 值变化守卫（2026-10-23 评审修复）：
+// ① 四字段全同不写 fix_groups（updated_at 不刷——否则 AI 并组判定缓存 pair_state 每轮被击穿）；
+// ② 任一字段变化才写（updated_at 由触发器刷新）；
+// ③ commitCount=-1（PR commits 拉取失败、计数未知）不覆盖组上已有计数；
+// ④ 组未写入时 SetPRGroupID 回写 upstream_prs 仍执行（与 fix_groups 更新解耦）。
+func TestAttachPRToGroupGuard(t *testing.T) {
+	st, ctx := newTestStore(t)
+	lib := seedLib(t, st, ctx, "libGuard", "https://gitcode.com/acme/guard")
+
+	prURL := "https://gitcode.com/acme/guard/pulls/5"
+	gid, err := st.CreatePRGroup(ctx, lib.ID, "修复 X", prURL, 5, "master", 3)
+	if err != nil {
+		t.Fatalf("CreatePRGroup: %v", err)
+	}
+	// 哨兵：显式改 updated_at（触发器 WHEN NEW.updated_at=OLD.updated_at 不拦显式赋值）
+	setUpdatedAt := func(v int64) {
+		t.Helper()
+		if _, err := st.DB.ExecContext(ctx, `UPDATE fix_groups SET updated_at=? WHERE id=?`, v, gid); err != nil {
+			t.Fatalf("setUpdatedAt: %v", err)
+		}
+	}
+	updatedAt := func() int64 {
+		t.Helper()
+		var v int64
+		if err := st.DB.QueryRowContext(ctx, `SELECT updated_at FROM fix_groups WHERE id=?`, gid).Scan(&v); err != nil {
+			t.Fatalf("updatedAt: %v", err)
+		}
+		return v
+	}
+	commitCount := func() int {
+		t.Helper()
+		g, err := st.GetFixGroup(ctx, gid)
+		if err != nil || g == nil {
+			t.Fatalf("GetFixGroup: %v", err)
+		}
+		return g.PRCommitCount
+	}
+
+	// ① 字段全同：不写，updated_at 不刷
+	setUpdatedAt(12345)
+	if err := st.AttachPRToGroup(ctx, gid, prURL, 5, "master", 3); err != nil {
+		t.Fatalf("AttachPRToGroup 全同: %v", err)
+	}
+	if got := updatedAt(); got != 12345 {
+		t.Errorf("字段全同不应写组: updated_at=%d, want 12345（未刷）", got)
+	}
+
+	// ③ commitCount=-1：不覆盖已有计数，其他字段全同时同样不写
+	if err := st.AttachPRToGroup(ctx, gid, prURL, 5, "master", -1); err != nil {
+		t.Fatalf("AttachPRToGroup -1: %v", err)
+	}
+	if got := updatedAt(); got != 12345 {
+		t.Errorf("-1 且其他字段全同不应写组: updated_at=%d, want 12345", got)
+	}
+	if got := commitCount(); got != 3 {
+		t.Errorf("-1 不应覆盖计数: pr_commit_count=%d, want 3", got)
+	}
+
+	// ④ 组无变化时 SetPRGroupID 回写仍执行
+	if _, err := st.DB.ExecContext(ctx, `
+		INSERT INTO upstream_prs(id,library_id,fix_group_id,pr_url,status,submitted_by,submitted_at,created_at)
+		VALUES(?,?,NULL,?,'评审中','test',300,300)`,
+		"pr-guard-1", lib.ID, NormalizePRURL(prURL)); err != nil {
+		t.Fatalf("插未挂组 PR: %v", err)
+	}
+	if err := st.AttachPRToGroup(ctx, gid, prURL, 5, "master", -1); err != nil {
+		t.Fatalf("AttachPRToGroup 解耦回写: %v", err)
+	}
+	var fg string
+	if err := st.DB.QueryRowContext(ctx,
+		`SELECT COALESCE(fix_group_id,'') FROM upstream_prs WHERE pr_url=?`, NormalizePRURL(prURL)).Scan(&fg); err != nil {
+		t.Fatalf("查 PR 归属: %v", err)
+	}
+	if fg != gid {
+		t.Errorf("组未写入时 PR 回写仍应执行: fix_group_id=%q, want %q", fg, gid)
+	}
+	if got := updatedAt(); got != 12345 {
+		t.Errorf("纯回写不应刷 updated_at: %d, want 12345", got)
+	}
+
+	// ② base 变化：写，updated_at 刷新；-1 仍不动计数
+	if err := st.AttachPRToGroup(ctx, gid, prURL, 5, "br_new", -1); err != nil {
+		t.Fatalf("AttachPRToGroup base 变化: %v", err)
+	}
+	if got := updatedAt(); got == 12345 {
+		t.Errorf("base 变化应刷 updated_at, 仍是哨兵 12345")
+	}
+	if got := commitCount(); got != 3 {
+		t.Errorf("base 变化但 -1: pr_commit_count=%d, want 3", got)
+	}
+
+	// ② 计数变化：写，updated_at 刷新，计数更新
+	setUpdatedAt(12345)
+	if err := st.AttachPRToGroup(ctx, gid, prURL, 5, "br_new", 7); err != nil {
+		t.Fatalf("AttachPRToGroup 计数变化: %v", err)
+	}
+	if got := updatedAt(); got == 12345 {
+		t.Errorf("计数变化应刷 updated_at, 仍是哨兵 12345")
+	}
+	if got := commitCount(); got != 7 {
+		t.Errorf("计数变化后 pr_commit_count=%d, want 7", got)
+	}
+}

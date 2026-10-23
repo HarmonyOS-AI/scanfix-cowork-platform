@@ -47,6 +47,11 @@ type Prechecker struct {
 	libs    map[string]store.Library
 	sem     chan struct{} // 全局串行（容量 1）
 	mergeMu sync.Mutex    // AI 同修复并组全局互斥（手动/自动入口共用，TryLock 模式撞锁即拒）
+
+	// 测试注入点（仅单测设置；nil=走生产实现）。AI 并组链路用：避免真实 AI 子进程与 GitCode 网络。
+	runJSONForTest     func(ctx context.Context, prompt string, v any) error                    // 替代 RunJSON
+	prBodyForTest      func(ctx context.Context, owner, repo string, num int) (string, error)   // 替代 Client.PRBody
+	mergeGroupsForTest func(ctx context.Context, targetID, sourceID string) (bool, error)       // 替代 MergeGroupInto
 }
 
 type queuedGroup struct {

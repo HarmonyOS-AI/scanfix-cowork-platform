@@ -179,13 +179,10 @@ func TestUpsertFindingsPruneGuardEmptySet(t *testing.T) {
 	}
 }
 
-// 新发现（本测试首次暴露）：problem_type 为 NULL 的问题行逃逸产物收敛——
-// keepWhere 是 `problem_type='case_found'`，`NOT(NULL)` 为 NULL 使该行永远不被软删。
-// 实际解析器总会带 problem_type（crash/malfunction），仅 UpsertFindings 传空 ProblemType 时触发。
+// problem_type 为 NULL 的问题行不应逃逸产物收敛（回归用例）：
+// keepWhere 曾写 `problem_type='case_found'`，`NOT(NULL)` 三值逻辑使该行永远不被软删；
+// 已修为 `COALESCE(problem_type,'')='case_found'`。
 func TestUpsertFindingsNullProblemTypeEscapesPrune(t *testing.T) {
-	t.Log("新发现：problem_type=NULL 的行不被 pruneMissingKeys 收敛（NOT(NULL) 三值逻辑）；" +
-		"修复方向：keepWhere 改 COALESCE(problem_type,'')='case_found'")
-	t.Skip("新发现缺口，跳过防红；修复 prune keepWhere 的 NULL 安全性后去掉本 Skip")
 	s := newTestStore(t)
 	_, batchID := libAndBatch(t, s)
 	ctx := context.Background()

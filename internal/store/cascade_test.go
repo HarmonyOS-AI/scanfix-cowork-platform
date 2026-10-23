@@ -1,8 +1,6 @@
 // DeleteBatch / cascadeDeleteBatches 级联软删测试（internal/store/store.go）。
 // 「应有」口径：批次下所有子表（四类条目、台账、报告、测试集、修复 commit、
 // case_issue_links、fix_links、fix_rounds、attachments）删批后无存活行。
-// 已知缺口：cascadeDeleteBatches 当前未级联 fix_rounds / attachments / fix_links 三张表，
-// 对应用例以 t.Skip 标注跳过（断言代码保留，修复后去掉 Skip 即可启用）。
 package store_test
 
 import (
@@ -105,22 +103,16 @@ func TestDeleteBatchCascade(t *testing.T) {
 	}
 
 	t.Run("fix_links应随批次清理", func(t *testing.T) {
-		t.Log("已知缺口：cascadeDeleteBatches 未级联 fix_links——指向本批次条目/commit 的关联行在删批后残留（悬空指向软删行）")
-		t.Skip("已知缺口，跳过防红；修复 cascadeDeleteBatches 后去掉本 Skip")
 		if n := countRows(t, s, "fix_links"); n != 0 {
 			t.Errorf("删批后 fix_links 仍有 %d 行", n)
 		}
 	})
 	t.Run("fix_rounds应随批次清理", func(t *testing.T) {
-		t.Log("已知缺口：cascadeDeleteBatches 未级联 fix_rounds——批次内条目的修复轮次删批后仍存活")
-		t.Skip("已知缺口，跳过防红；修复 cascadeDeleteBatches 后去掉本 Skip")
 		if n := countAlive(t, s, "fix_rounds"); n != 0 {
 			t.Errorf("删批后 fix_rounds 仍有 %d 条存活行", n)
 		}
 	})
 	t.Run("attachments应随批次清理", func(t *testing.T) {
-		t.Log("已知缺口：cascadeDeleteBatches 未级联 attachments——批次内条目的附件元数据删批后仍存活（文件本体也留在磁盘）")
-		t.Skip("已知缺口，跳过防红；修复 cascadeDeleteBatches 后去掉本 Skip")
 		if n := countAlive(t, s, "attachments"); n != 0 {
 			t.Errorf("删批后 attachments 仍有 %d 条存活行", n)
 		}

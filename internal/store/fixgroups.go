@@ -595,12 +595,34 @@ func (s *Store) CreatePRGroup(ctx context.Context, libraryID, title, prURL strin
 
 // AttachPRToGroup 把 PR 并入既有组：更新组代表 PR 信息（最新 PR 优先），并回写 upstream_prs.fix_group_id。
 // UpsertPRAuto 只在组为空时写组 id，换组/并组必须显式回写（spec 核验修正 2）。
+// 值变化守卫（2026-10-23 评审修复）：四个字段任一实际变化才写 fix_groups——无条件 UPDATE 会触发
+// trg_fix_groups_updated 刷 updated_at，AI 并组判定缓存（pair_state=双方 updated_at 拼接，迁移0032）被每轮击穿。
+// commitCount<0 表示本轮 PR commits 拉取失败、计数未知：跳过 pr_commit_count 更新（防瞬态清零），其他字段照更。
+// 注意：无论 fix_groups 是否写入，SetPRGroupID 回写 upstream_prs 都要执行（与组更新解耦）。
 func (s *Store) AttachPRToGroup(ctx context.Context, groupID, prURL string, prNumber int, baseBranch string, commitCount int) error {
 	prURL = NormalizePRURL(prURL) // 写入侧归一（与 CreatePRGroup 同口径）
-	if _, err := s.DB.ExecContext(ctx, `
-		UPDATE fix_groups SET pr_url=?,pr_number=?,pr_base_branch=?,pr_commit_count=?
-		WHERE id=? AND deleted_at IS NULL`,
-		nz(prURL), nzi(prNumber), nz(baseBranch), commitCount, groupID); err != nil {
+	var err error
+	if commitCount >= 0 {
+		_, err = s.DB.ExecContext(ctx, `
+			UPDATE fix_groups SET pr_url=?,pr_number=?,pr_base_branch=?,pr_commit_count=?
+			WHERE id=? AND deleted_at IS NULL
+			  AND (COALESCE(pr_url,'') IS NOT COALESCE(?, '')
+			    OR COALESCE(pr_number,0) IS NOT COALESCE(?, 0)
+			    OR COALESCE(pr_base_branch,'') IS NOT COALESCE(?, '')
+			    OR pr_commit_count IS NOT ?)`,
+			nz(prURL), nzi(prNumber), nz(baseBranch), commitCount, groupID,
+			nz(prURL), nzi(prNumber), nz(baseBranch), commitCount)
+	} else {
+		_, err = s.DB.ExecContext(ctx, `
+			UPDATE fix_groups SET pr_url=?,pr_number=?,pr_base_branch=?
+			WHERE id=? AND deleted_at IS NULL
+			  AND (COALESCE(pr_url,'') IS NOT COALESCE(?, '')
+			    OR COALESCE(pr_number,0) IS NOT COALESCE(?, 0)
+			    OR COALESCE(pr_base_branch,'') IS NOT COALESCE(?, ''))`,
+			nz(prURL), nzi(prNumber), nz(baseBranch), groupID,
+			nz(prURL), nzi(prNumber), nz(baseBranch))
+	}
+	if err != nil {
 		return err
 	}
 	return s.SetPRGroupID(ctx, groupID, prURL)

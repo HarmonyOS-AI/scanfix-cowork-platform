@@ -491,6 +491,45 @@ func cascadeDeleteBatches(ctx context.Context, tx *sql.Tx, cond string, args ...
 			return err
 		}
 	}
+	// 四类条目子查询（owner 多态挂载用）：条目子查询不随 deleted_at 过滤，
+	// 连历史已软删条目上的残留轮次/附件/关联一并清掉。
+	itemOwner := []struct{ typ, tbl string }{
+		{"whitebox_finding", "whitebox_findings"}, {"whitebox_demo", "whitebox_demos"},
+		{"blackbox_case", "blackbox_cases"}, {"graybox_case", "graybox_cases"},
+	}
+	// 修复轮次：挂在批次内四类条目上的 fix_rounds 软删。
+	for _, it := range itemOwner {
+		if _, err := tx.ExecContext(ctx, `UPDATE fix_rounds SET deleted_at=strftime('%s','now')
+			WHERE deleted_at IS NULL AND owner_type='`+it.typ+`' AND owner_id IN
+			(SELECT id FROM `+it.tbl+` WHERE batch_id IN (SELECT id FROM scan_batches WHERE `+cond+`))`, args...); err != nil {
+			return err
+		}
+	}
+	// 附件元数据软删（文件本体回收不在删批路径）：条目附图 + 批次条目轮次上的复核附图
+	// （owner_type='fix_round'；轮次子查询不随 deleted_at 过滤，前一步刚软删的本批轮次也要覆盖）。
+	for _, it := range itemOwner {
+		if _, err := tx.ExecContext(ctx, `UPDATE attachments SET deleted_at=strftime('%s','now')
+			WHERE deleted_at IS NULL AND (owner_type='`+it.typ+`' AND owner_id IN
+			(SELECT id FROM `+it.tbl+` WHERE batch_id IN (SELECT id FROM scan_batches WHERE `+cond+`))
+			OR (owner_type='fix_round' AND owner_id IN
+			(SELECT id FROM fix_rounds WHERE owner_type='`+it.typ+`' AND owner_id IN
+			(SELECT id FROM `+it.tbl+` WHERE batch_id IN (SELECT id FROM scan_batches WHERE `+cond+`)))))`,
+			append(args, args...)...); err != nil {
+			return err
+		}
+	}
+	// fix_links 无 deleted_at（与 case_issue_links 同为纯关联记录）：两个方向直接 DELETE——
+	// ① owner_type='commit' 指向本批 fix_commits 的行；② target 指向本批四类条目的行。
+	if _, err := tx.ExecContext(ctx, `DELETE FROM fix_links WHERE owner_type='commit' AND owner_id IN
+		(SELECT id FROM fix_commits WHERE batch_id IN (SELECT id FROM scan_batches WHERE `+cond+`))`, args...); err != nil {
+		return err
+	}
+	for _, it := range itemOwner {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM fix_links WHERE target_type='`+it.typ+`' AND target_id IN
+			(SELECT id FROM `+it.tbl+` WHERE batch_id IN (SELECT id FROM scan_batches WHERE `+cond+`))`, args...); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -630,7 +669,7 @@ type Stats struct {
 	PRsTotal         int        `json:"prs_total"`         // 目标库 PR 总数
 	FixGroupsPending int        `json:"fix_groups_pending"`
 	PRsReviewing     int        `json:"prs_reviewing"` // 目标库 PR 评审中总数（导航气泡）
-	// 三类用例：总数 + 待测试（test_result 未填；工作台顶部统计卡）
+	// 三类用例：总数 + 待测试（test_result 未填 NULL 或撤销确认后的字面量 '待测试'；工作台顶部统计卡）
 	DemosTotal       int        `json:"demos_total"`
 	DemosPending     int        `json:"demos_pending"`
 	BlackboxTotal    int        `json:"blackbox_total"`
@@ -682,7 +721,7 @@ func (s *Store) Stats(ctx context.Context, sc LibScope) (*Stats, error) {
 		if err := q(`SELECT COUNT(*) FROM `+table+` WHERE deleted_at IS NULL`+fCond, fArgs, total); err != nil {
 			return err
 		}
-		return q(`SELECT COUNT(*) FROM `+table+` WHERE deleted_at IS NULL AND COALESCE(test_result,'')=''`+fCond, fArgs, pend)
+		return q(`SELECT COUNT(*) FROM `+table+` WHERE deleted_at IS NULL AND COALESCE(test_result,'待测试')='待测试'`+fCond, fArgs, pend)
 	}
 	if err := caseQ("whitebox_demos", &st.DemosTotal, &st.DemosPending); err != nil {
 		return nil, err
@@ -803,6 +842,8 @@ func (s *Store) PurgeAuditBefore(ctx context.Context, before int64) (int64, erro
 }
 
 // AutoRegisterLibrary 自动发现注册库（upstream 可空待人工补标；已存在同私仓 URL 则跳过）。
+// 墓碑守卫：同仓同包的库曾被管理员删除（软删）时不再自动复活（与 AutoRegisterBatch 同口径，
+// 墓碑匹配键对齐唯一索引 uq_libraries_repo_pkg：(private_repo_url, COALESCE(pkg,''))）。
 // 返回 created=true 表示新登记。
 func (s *Store) AutoRegisterLibrary(ctx context.Context, name, privateURL, upstreamURL, projectType, tags, pkg string) (string, bool, error) {
 	var existID string
@@ -810,6 +851,16 @@ func (s *Store) AutoRegisterLibrary(ctx context.Context, name, privateURL, upstr
 		`SELECT id FROM libraries WHERE private_repo_url=? AND COALESCE(pkg,'')=COALESCE(?,'') AND deleted_at IS NULL`, privateURL, nz(pkg)).Scan(&existID)
 	if err == nil {
 		return existID, false, nil
+	}
+	if err != sql.ErrNoRows {
+		return "", false, err
+	}
+	// 软删墓碑存在 → 保持已删除，不重新注册
+	var tomb string
+	err = s.DB.QueryRowContext(ctx,
+		`SELECT id FROM libraries WHERE private_repo_url=? AND COALESCE(pkg,'')=COALESCE(?,'') AND deleted_at IS NOT NULL LIMIT 1`, privateURL, nz(pkg)).Scan(&tomb)
+	if err == nil {
+		return "", false, nil
 	}
 	if err != sql.ErrNoRows {
 		return "", false, err
