@@ -24,7 +24,7 @@ func libs() []LibPickInfo {
 }
 
 func TestPickOwnerLib(t *testing.T) {
-	aliases := map[string]string{"demo_gitcode": "张示例"}
+	aliases := map[string]string{"demo_gitcode": "张示例", "duomai": "多麦"}
 	rl := libs()
 
 	cases := []struct {
@@ -43,10 +43,20 @@ func TestPickOwnerLib(t *testing.T) {
 		{"全无线索稳定兜底", "master", "nobody", []string{"README.md"}, "lib-ai", false}, // 名称排序首个=android_intent_plus
 		{"作者未映射不命中责任人", "master", "unknown_login", nil, "lib-ai", false},
 		{"责任人空不命中", "master", "someone", nil, "lib-ai", false},
+		{"作者多库责任人留给文件判包", "master", "duomai", []string{"packages/share_plus/lib/x.dart"}, "lib-sp", true}, // duomai 是 ni+ai 两库责任人，文件判包收窄到 sp
 	}
+	// 多责任人场景单独构造：多麦同时负责 ni 和 ai 两个子库
+	duoLibs := libs()
+	duoLibs[1].DevOwner = "多麦"
+	duoLibs[0].DevOwner = "多麦"
+
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, matched := pickOwnerLib(rl, tc.base, tc.author, aliases, tc.files)
+			useLibs := rl
+			if tc.name == "作者多库责任人留给文件判包" {
+				useLibs = duoLibs
+			}
+			got, matched := pickOwnerLib(useLibs, tc.base, tc.author, aliases, tc.files)
 			if got.ID != tc.wantID {
 				t.Errorf("base=%q author=%q files=%v → got %s, want %s", tc.base, tc.author, tc.files, got.ID, tc.wantID)
 			}

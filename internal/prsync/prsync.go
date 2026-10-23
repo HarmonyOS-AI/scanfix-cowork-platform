@@ -356,13 +356,19 @@ func pickOwnerLib(rl []LibPickInfo, base, authorLogin string, aliasToUser map[st
 			return li.Lib, true
 		}
 	}
-	// 规则 3：作者 → 名册人员 → 子库开发责任人
+	// 规则 3：作者 → 名册人员 → 子库开发责任人（该人员在仓内负责多个子库时不具区分度，留给规则 4/兜底）
 	if authorLogin != "" {
 		if person, ok := aliasToUser[strings.ToLower(authorLogin)]; ok && person != "" {
-			for _, li := range rl {
-				if li.DevOwner != "" && li.DevOwner == person {
-					return li.Lib, true
+			var hit *LibPickInfo
+			n := 0
+			for i := range rl {
+				if rl[i].DevOwner != "" && rl[i].DevOwner == person {
+					hit = &rl[i]
+					n++
 				}
+			}
+			if n == 1 {
+				return hit.Lib, true
 			}
 		}
 	}
