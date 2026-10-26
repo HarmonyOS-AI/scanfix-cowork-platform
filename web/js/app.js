@@ -1980,7 +1980,7 @@ function filteredGbs() {
 const GB_COLUMNS = [
   { key: 'case_key', label: '用例', sortable: true, sortVal: (c) => c.case_key, cls: 'mono', thStyle: 'width:130px', render: (c) => `<span class="link mono" onclick="go('#/case/graybox/${c.id}')">${esc(c.case_key)}</span>` },
   { key: 'title', label: '场景', sortable: true, sortVal: (c) => c.title, cls: 'desc-cell', title: (c) => c.title, render: (c) => `<div class="clamp2">${esc(c.title)}</div>` },
-  { key: 'class', label: '归属类', cls: 'mono', thStyle: 'width:230px', title: (c) => c.class_name || '', render: (c) => esc(c.class_name || '—') },
+  { key: 'class', label: '归属类', cls: 'mono', thStyle: 'width:230px', title: (c) => c.class_name || c.class_code || '', render: (c) => esc(c.class_name || c.class_code || '—') },
   { key: 'test', label: '测试结果', thStyle: 'width:110px', render: (c) => ccCaseCell(c, 'graybox') },
   { key: 'test_by', label: '测试操作人', thStyle: 'width:100px', render: (c) => confirmerText(c.test_by) },
   { key: 'test_at', label: '测试时间', thStyle: 'width:90px', render: (c) => timeCell(c.test_at) },

@@ -87,7 +87,9 @@ type Case struct {
 // caseCols 统一基础列（t=用例表；关联问题走 case_issue_links 单独查，不进主查询）。
 // 产物原文 raw 不进基础列（单批次数千条×几 KB，列表全量下发太沉）——列表只带 raw 里提取的 class_name，
 // 详情/问题详情内嵌用例经 withRaw=true 补带 raw（2026-10-23 列表瘦身）。
-const caseCols = `t.id,t.batch_id,t.case_key,COALESCE(t.title,''),COALESCE(json_extract(t.raw,'$.class_name'),''),
+// 注意 raw 不一定是 JSON：markdown 表格行/TS 源码兜底通道存的是原文片段（生产实测 42 行非 JSON），
+// json_extract 遇非法 JSON 直接报错拖垮整查询，必须 json_valid 守卫（2026-10-26 修复组「malformed JSON」事故）。
+const caseCols = `t.id,t.batch_id,t.case_key,COALESCE(t.title,''),COALESCE(CASE WHEN json_valid(t.raw) THEN json_extract(t.raw,'$.class_name') END,''),
 	COALESCE(t.dev_result,'待测试'),COALESCE(t.dev_note,''),COALESCE(t.dev_by,''),COALESCE(t.dev_at,0),
 	COALESCE(t.test_result,'待测试'),COALESCE(t.test_note,''),COALESCE(t.test_by,''),COALESCE(t.test_at,0),
 	COALESCE(t.dev_ptype,''),COALESCE(t.dev_severity,''),COALESCE(t.dev_root_cause,''),COALESCE(t.dev_ref_links,''),

@@ -222,3 +222,32 @@ func TestCaseToIssueRelateGuards(t *testing.T) {
 		t.Fatal("用例不存在应报错")
 	}
 }
+
+// TestListCasesMalformedRaw 回归：raw 不一定是 JSON（markdown 表格行/TS 源码兜底通道存原文片段），
+// 列表查询的 class_name 提取必须 json_valid 守卫，非 JSON raw 不报错、class_name 为空（2026-10-26「malformed JSON」事故）。
+func TestListCasesMalformedRaw(t *testing.T) {
+	s := newTestStore(t)
+	_, batchID := libAndBatch(t, s)
+	ctx := context.Background()
+	if _, err := s.UpsertGrayboxCases(ctx, batchID, []store.GrayboxIngest{
+		{CaseKey: "GB-C01-001", ClassCode: "C01", Title: "markdown 兜底行", Raw: "| GB-C01-001 | 场景 | APIs | 断言 |"},
+		{CaseKey: "GB-C01-002", ClassCode: "C02", Title: "JSON 正常行", Raw: `{"class_name":"Foo.bar"}`},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cs, err := s.ListCases(ctx, batchID, "graybox")
+	if err != nil {
+		t.Fatalf("非 JSON raw 不应拖垮列表查询: %v", err)
+	}
+	if len(cs) != 2 {
+		t.Fatalf("用例数不对: %d", len(cs))
+	}
+	for _, c := range cs {
+		if c.CaseKey == "GB-C01-001" && c.ClassName != "" {
+			t.Fatalf("非 JSON raw 的 class_name 应为空, 实际 %q", c.ClassName)
+		}
+		if c.CaseKey == "GB-C01-002" && c.ClassName != "Foo.bar" {
+			t.Fatalf("JSON raw 的 class_name 提取不对: %q", c.ClassName)
+		}
+	}
+}
