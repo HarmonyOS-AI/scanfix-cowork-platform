@@ -21,14 +21,18 @@ import (
 )
 
 // Client GitCode API 客户端（v5，Gitee 兼容）。
+// apiBase GitCode API 基地址（测试可替换为 httptest 服务）。
+const apiBase = "https://api.gitcode.com/api/v5"
+
 type Client struct {
 	token string
 	hc    *http.Client
+	base  string // 默认 apiBase；仅测试覆盖
 }
 
 // New 创建客户端。
 func New(token string) *Client {
-	return &Client{token: token, hc: &http.Client{Timeout: 30 * time.Second}}
+	return &Client{token: token, hc: &http.Client{Timeout: 30 * time.Second}, base: apiBase}
 }
 
 // pullRequest GitCode PR（只取用得上的字段）。
@@ -59,7 +63,7 @@ func RepoCoords(raw string) (string, string, error) {
 func (c *Client) listPRs(ctx context.Context, owner, repo string) ([]pullRequest, error) {
 	out := []pullRequest{}
 	for page := 1; page <= 3; page++ {
-		u := fmt.Sprintf("https://api.gitcode.com/api/v5/repos/%s/%s/pulls?state=all&per_page=50&page=%d",
+		u := fmt.Sprintf(c.base+"/repos/%s/%s/pulls?state=all&per_page=50&page=%d",
 			owner, repo, page)
 		var batch []pullRequest
 		if err := c.getJSON(ctx, u, &batch); err != nil {
@@ -76,7 +80,7 @@ func (c *Client) listPRs(ctx context.Context, owner, repo string) ([]pullRequest
 // listPRCommits 拉 PR 的 commit sha 集合（spec 4.3；已实测 v5 pulls/{n}/commits 可用）。
 // 失败返回空切片+err，调用方降级（去重失效但组照建）。
 func (c *Client) listPRCommits(ctx context.Context, owner, repo string, number int) ([]string, error) {
-	u := fmt.Sprintf("https://api.gitcode.com/api/v5/repos/%s/%s/pulls/%d/commits", owner, repo, number)
+	u := fmt.Sprintf(c.base+"/repos/%s/%s/pulls/%d/commits", owner, repo, number)
 	var items []struct {
 		SHA string `json:"sha"`
 	}
@@ -121,7 +125,7 @@ func (f PRFile) PatchText() string {
 
 // PRFiles 拉 PR 改动文件（含 patch；已实测 v5 pulls/{n}/files）。
 func (c *Client) PRFiles(ctx context.Context, owner, repo string, number int) ([]PRFile, error) {
-	u := fmt.Sprintf("https://api.gitcode.com/api/v5/repos/%s/%s/pulls/%d/files", owner, repo, number)
+	u := fmt.Sprintf(c.base+"/repos/%s/%s/pulls/%d/files", owner, repo, number)
 	var out []PRFile
 	if err := c.getJSON(ctx, u, &out); err != nil {
 		return nil, err
@@ -131,7 +135,7 @@ func (c *Client) PRFiles(ctx context.Context, owner, repo string, number int) ([
 
 // PRBody 拉 PR 描述（详情 body 字段，已实测存在）。
 func (c *Client) PRBody(ctx context.Context, owner, repo string, number int) (string, error) {
-	u := fmt.Sprintf("https://api.gitcode.com/api/v5/repos/%s/%s/pulls/%d", owner, repo, number)
+	u := fmt.Sprintf(c.base+"/repos/%s/%s/pulls/%d", owner, repo, number)
 	var d struct {
 		Body string `json:"body"`
 	}
@@ -139,6 +143,25 @@ func (c *Client) PRBody(ctx context.Context, owner, repo string, number int) (st
 		return "", err
 	}
 	return d.Body, nil
+}
+
+// PRDetail 拉单个 PR 的标题/目标分支/状态/作者（人工录入留空时自动补全用）。
+func (c *Client) PRDetail(ctx context.Context, owner, repo string, number int) (title, base, state, author string, err error) {
+	u := fmt.Sprintf(c.base+"/repos/%s/%s/pulls/%d", owner, repo, number)
+	var d struct {
+		Title string `json:"title"`
+		Base  struct {
+			Ref string `json:"ref"`
+		} `json:"base"`
+		State string `json:"state"`
+		User  struct {
+			Login string `json:"login"`
+		} `json:"user"`
+	}
+	if err = c.getJSON(ctx, u, &d); err != nil {
+		return "", "", "", "", err
+	}
+	return d.Title, d.Base.Ref, d.State, d.User.Login, nil
 }
 
 // apiError GitCode API HTTP 错误（带状态码，供限流/服务端错误判定）。
@@ -225,7 +248,7 @@ type PRCommitItem struct {
 
 // PRCommitDetails 拉 PR commit 明细（sha/首行 message/作者/日期/链接）。
 func (c *Client) PRCommitDetails(ctx context.Context, owner, repo string, number int) ([]PRCommitItem, error) {
-	u := fmt.Sprintf("https://api.gitcode.com/api/v5/repos/%s/%s/pulls/%d/commits", owner, repo, number)
+	u := fmt.Sprintf(c.base+"/repos/%s/%s/pulls/%d/commits", owner, repo, number)
 	var raw []struct {
 		SHA     string `json:"sha"`
 		HTMLURL string `json:"html_url"`

@@ -3,11 +3,13 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"scanfix/internal/auth"
 	"scanfix/internal/prsync"
@@ -80,6 +82,28 @@ func (s *Server) createPR(w http.ResponseWriter, r *http.Request) {
 			}
 			writeErr(w, 403, "无权操作该库的数据")
 			return
+		}
+	}
+	// 标题/目标分支留空时自动从 GitCode 补全（best-effort，8s 超时，失败不阻断录入）——
+	// 空标题会让自动建组产生无标题组（列表只能显示组 id，2026-10-26 王示例录入实证）
+	if in.PRURL != nil && *in.PRURL != "" && s.pc != nil &&
+		(in.PRTitle == nil || *in.PRTitle == "" || in.TargetBranch == nil || *in.TargetBranch == "") {
+		if owner, repo, cerr := store.PRURLCoords(*in.PRURL); cerr == nil {
+			if num := prsync.PRNumberFromURL(*in.PRURL); num > 0 {
+				ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+				t, br, _, _, derr := prsync.New(s.pc.GitToken()).PRDetail(ctx, owner, repo, num)
+				cancel()
+				if derr == nil {
+					if (in.PRTitle == nil || *in.PRTitle == "") && t != "" {
+						in.PRTitle = &t
+					}
+					if (in.TargetBranch == nil || *in.TargetBranch == "") && br != "" {
+						in.TargetBranch = &br
+					}
+				} else {
+					slog.Warn("录入 PR 自动补全标题失败", "pr", *in.PRURL, "err", derr.Error())
+				}
+			}
 		}
 	}
 	p, err := s.st.CreatePR(r.Context(), in, id.Username)
