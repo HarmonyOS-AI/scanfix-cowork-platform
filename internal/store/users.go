@@ -76,12 +76,12 @@ func (s *Store) GetUserByUsername(ctx context.Context, username string) (*DBUser
 func (s *Store) GetUserByID(ctx context.Context, id string) (*DBUser, error) {
 	var u DBUser
 	var vendorID sql.NullString
-	var mustChange int
+	var mustChange, suggestChange int
 	err := s.DB.QueryRowContext(ctx, `
-		SELECT u.id,u.username,u.password_hash,u.org,u.vendor_id,u.role,u.must_change_pw,COALESCE(u.created_by,''),u.created_at,u.disabled_at,
+		SELECT u.id,u.username,u.password_hash,u.org,u.vendor_id,u.role,u.must_change_pw,u.suggest_change_pw,COALESCE(u.created_by,''),u.created_at,u.disabled_at,
 		       COALESCE((SELECT v.name FROM vendors v WHERE v.id=u.vendor_id AND v.deleted_at IS NULL),'')
 		FROM users u WHERE u.id=? AND u.deleted_at IS NULL`, id).
-		Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Org, &vendorID, &u.Role, &mustChange, &u.CreatedBy, &u.CreatedAt, &u.DisabledAt, &u.VendorName)
+		Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Org, &vendorID, &u.Role, &mustChange, &suggestChange, &u.CreatedBy, &u.CreatedAt, &u.DisabledAt, &u.VendorName)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -90,6 +90,7 @@ func (s *Store) GetUserByID(ctx context.Context, id string) (*DBUser, error) {
 	}
 	u.VendorID = vendorID.String
 	u.MustChangePw = mustChange != 0
+	u.SuggestChangePw = suggestChange != 0 // 与 GetUserByUsername 同口径（此前按 id 取恒 false 的埋雷修正）
 	return &u, nil
 }
 

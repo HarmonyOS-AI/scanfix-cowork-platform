@@ -4,6 +4,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"strings"
 )
 
 // TestSuiteCase 测试集单条用例。
@@ -96,7 +97,7 @@ func (s *Store) VerifySuiteCase(ctx context.Context, id, role, result, note, by 
 		return false, fmt.Errorf("role 非法")
 	}
 	res, err := s.DB.ExecContext(ctx,
-		`UPDATE test_suite_cases SET `+col+` WHERE id=? AND deleted_at IS NULL`, result, nz(note), nz(by), id)
+		`UPDATE test_suite_cases SET `+col+` WHERE id=? AND deleted_at IS NULL`, result, nz(strings.TrimSpace(note)), nz(by), id)
 	if err != nil {
 		return false, err
 	}

@@ -195,7 +195,7 @@ func mustJSONKeys(m map[string]bool) string {
 // ListReports 批次报告清单（不含正文）。排序与四渠道 tab 一致：白盒 Demo → 黑盒（分析/评审）→ 灰盒。
 func (s *Store) ListReports(ctx context.Context, batchID string) ([]ReportMeta, error) {
 	rows, err := s.DB.QueryContext(ctx, `
-		SELECT kind,title,length(content) FROM batch_reports
+		SELECT kind,title,length(CAST(content AS BLOB)) FROM batch_reports
 		WHERE batch_id=? AND deleted_at IS NULL
 		ORDER BY CASE kind WHEN 'demo_gen' THEN 1 WHEN 'test_analysis' THEN 2 WHEN 'case_review' THEN 3 WHEN 'graybox' THEN 4 ELSE 5 END`, batchID)
 	if err != nil {

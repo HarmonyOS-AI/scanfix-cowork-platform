@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -145,6 +146,9 @@ type Config struct {
 	opencodeTimeout time.Duration
 }
 
+// dailyTimeRe 严格 HH:MM（24 小时制）。
+var dailyTimeRe = regexp.MustCompile(`^([01]\d|2[0-3]):[0-5]\d$`)
+
 // Load 读取并校验配置文件。
 func Load(path string) (*Config, error) {
 	b, err := os.ReadFile(path)
@@ -246,6 +250,12 @@ func (c *Config) normalizeAndValidate() error {
 	}
 	if c.Sync.IntervalMinutes == 0 {
 		c.Sync.IntervalMinutes = 30
+	}
+	// daily_time 严格校验 HH:MM（Sscanf 只消费前两段，"2:3:4:5" 会被静默接受为 02:03——2026-10-26 口径修正）
+	if c.Sync.DailyTime != "" {
+		if !dailyTimeRe.MatchString(c.Sync.DailyTime) {
+			return fmt.Errorf("sync.daily_time 非法(%q)：应为 HH:MM（24 小时制，如 02:30）", c.Sync.DailyTime)
+		}
 	}
 	if c.Sync.Concurrency <= 0 {
 		c.Sync.Concurrency = 2
