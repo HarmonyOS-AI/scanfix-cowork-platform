@@ -985,6 +985,80 @@ def test_admin_fixgroup_detail(ui, page):
            f"{links} 个外链" if links else "组内无 commit 或无外链")
 
 # ====================================================================
+# 7b. admin：PR 驱动组关联问题展示（回归：source='pr' 无 commit 组不得显示「组内暂无 commit」）
+# ====================================================================
+def test_pr_group_issue_display(ui, page):
+    """一次性 PR → 自动建 PR 驱动组 → 关联到白盒问题 → 问题详情「修复与验证」tab 断言 PR 卡。
+    清理：解除关联 + 删 PR（DeletePR 联动软删未确认空组），幂等可重复跑。"""
+    P = "PR 组关联问题展示"
+    f = FX["finding_any"]
+    if not f:
+        REC.skip(P, "全部", "admin", "-", "-", "无白盒问题（扫描产物，空库跳过）")
+        return
+    adm = api_as("admin")
+    lib_id = FX["b2l"].get(f["batch_id"], "")
+    lib = next((l for l in FX["libs"] if l["id"] == lib_id), None)
+    if not lib:
+        REC.skip(P, "全部", "admin", "-", "-", "问题归属库未找到")
+        return
+    # pr_url 与库扫描仓同 owner/repo（CreatePR 归属仓校验）；显式标题/目标分支可跳过 GitCode 自动补全
+    pr_url = lib["private_repo_url"].rstrip("/").removesuffix(".git") + f"/merge_requests/8{TS}"
+    pr_id, gid = "", ""
+    try:
+        st, pr = adm.post("/api/upstream-prs", {"library_id": lib_id, "pr_url": pr_url,
+                                                "pr_title": f"e2e_prgrp_{TS}", "target_branch": "master"})
+        pr_id = pr.get("id", "") if isinstance(pr, dict) else ""
+        gid = pr.get("fix_group_id", "") if isinstance(pr, dict) else ""
+        (REC.ok if st == 201 and gid else REC.fail)(
+            P, "录入 PR 自动建组", "admin", "POST /api/upstream-prs",
+            "201 且响应带 fix_group_id", f"HTTP {st} gid={gid[:8] or '空'}")
+        if not gid:
+            return
+        # 组关联到问题（同库，admin 走开发角色门）
+        st, body = adm.post(f"/api/fix-groups/{gid}/links",
+                            {"target_type": "whitebox_finding", "target_id": f["id"]})
+        (REC.ok if st == 200 else REC.fail)(P, "组关联问题", "admin",
+                                            "POST /api/fix-groups/{gid}/links",
+                                            "200", f"HTTP {st} {str(body)[:60]}")
+        if st != 200:
+            return
+        # UI：问题详情「修复与验证」tab 应显示 PR 卡（链接 + N 个 commit），不得显示「组内暂无 commit」
+        goto(page, f"#/issue/{f['id']}")
+        page.click('#content .tab[data-dtab="fix"]')
+        page.wait_for_function(
+            """(frag) => {
+                const b = document.getElementById('issueTabBody');
+                return b && b.innerText.includes(frag);
+            }""", arg=f"/merge_requests/8{TS}", timeout=15000)
+        t = page.locator("#issueTabBody").inner_text()
+        (REC.ok if "个 commit" in t else REC.fail)(P, "PR 卡展示", "admin", "修复与验证 tab",
+                                                   "显示「N 个 commit」",
+                                                   "已显示" if "个 commit" in t else t[:80].replace("\n", " "))
+        (REC.ok if "组内暂无 commit" not in t else REC.fail)(
+            P, "无误判空组文案", "admin", "修复与验证 tab",
+            "不显示「组内暂无 commit」", "未出现" if "组内暂无 commit" not in t else "出现（回归）")
+        link = cnt(page, f'#issueTabBody a[href*="/merge_requests/8{TS}"]')
+        (REC.ok if link else REC.fail)(P, "PR 链接渲染", "admin", "检查组卡内 PR 外链",
+                                       "存在", f"{link} 个" if link else "不存在")
+    except Exception as e:
+        REC.fail(P, "整体", "admin", "流程", "无异常", f"{type(e).__name__}: {e}")
+    finally:
+        # 清理：先解除组↔问题关联，再删 PR（未确认且组内无其他存活 PR 时组随删）
+        if gid:
+            adm.req("DELETE", f"/api/fix-groups/{gid}/links",
+                    {"target_type": "whitebox_finding", "target_id": f["id"]})
+        if pr_id:
+            st, _ = adm.delete(f"/api/upstream-prs/{pr_id}")
+            (REC.ok if st == 200 else REC.fail)(P, "清理：删除 PR", "admin",
+                                                "DELETE /api/upstream-prs/{id}", "200", f"HTTP {st}",
+                                                note="一次性数据清理（未确认空组随删）")
+        if gid:
+            st, _ = adm.get(f"/api/fix-groups/{gid}")
+            (REC.ok if st == 404 else REC.fail)(P, "清理：空组随删", "admin",
+                                                "GET /api/fix-groups/{gid}", "404", f"HTTP {st}")
+
+
+# ====================================================================
 # 8. admin：验证测试集
 # ====================================================================
 def pick_choose(page, pid, name_substr):
@@ -2163,6 +2237,8 @@ def gen_report():
     L.append("- 破坏性用例全部使用脚本自建一次性数据（`e2e_*` 前缀 + 时间戳）或写后还原：")
     L.append("  注册/编辑/删除临时库、新建/重置/停用/启用临时账号、审批自建申请、录入/更新/删除临时 PR、")
     L.append("  用例转出→解除→删除转出问题、dev/test 确认写后还原、问题类型枚举增删、临时供应商公司建后即删。")
+    L.append("- 回归场景：PR 驱动修复组（source='pr'、无 commit）关联问题后，问题详情「修复与验证」tab 应显示 PR 卡")
+    L.append("  而非「组内暂无 commit」（2026-10-26 生产 bug 修复的防回归；一次性 PR/组，用后删 PR 联动清理空组）。")
     L.append("- 不执行：真实全量同步（60+ 仓 git fetch）、删修复组、清理审计日志、指派责任人提交——仅验权限门与入口。")
     L.append("")
     L.append("## 角色矩阵总览")
@@ -2297,6 +2373,7 @@ def main():
                     for fn in (test_admin_dash, test_admin_batch, test_admin_issue,
                                test_admin_case, test_admin_to_issue_flow, test_admin_allfindings,
                                test_admin_fixgroups, test_admin_fixgroup_detail,
+                               test_pr_group_issue_display,
                                test_admin_testsuites, test_admin_prs, test_admin_stats,
                                test_admin_listconf, test_admin_admin_page, test_admin_register_lib,
                                test_admin_accounts, test_admin_audit, test_topbar_sidebar):

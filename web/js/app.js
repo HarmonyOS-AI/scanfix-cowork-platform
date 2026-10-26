@@ -2422,21 +2422,34 @@ async function issueConfirmSave() {
     reloadKeepScroll(() => pageIssue(x.id)); // 重载（PG.issueTab 保留当前 tab，滚动位置保持）
   } catch (err) { alert(err.message); }
 }
-function issueFixHTML(x) {
-  const groups = (x.fix_groups || []).map((g) => `
-    <div class="card"><div class="card-h"><b>关联修复组</b><span class="link" onclick="go('#/fixgroup/${g.id}')">${esc(g.title)}</span>
-      ${statusTag(g.status)}
-      <div class="spacer"></div>
-      ${canDevRow(x.library_id) && x.writable !== false ? `<button class="btn btn-sm" onclick="unlinkIssueGroup('${g.id}','${x.id}')">解除关联</button>` : ''}</div><div class="card-b">
-      ${(g.commits || []).map((c) => `
+// issueGroupBodyHTML 关联修复组卡主体（纯函数，可测）：commit 驱动组列 commit 清单；
+// PR 驱动组无 fix_commits（设计如此），展示 PR 卡——链接 + 目标分支 + commit 数（清单在修复组详情）。
+function issueGroupBodyHTML(g) {
+  if (g.source === 'pr') {
+    return `<div class="commit">
+          <div class="msg">${safeUrl(g.pr_url) ? `<a href="${esc(g.pr_url)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">${esc(g.pr_url)}</a>` : esc(g.pr_url || '')}</div>
+          <div class="meta"><span>目标分支 <b>${esc(g.pr_base_branch || '—')}</b></span><span>${g.pr_commit_count || 0} 个 commit（逐个清单见修复组详情）</span></div>
+        </div>`;
+  }
+  return (g.commits || []).map((c) => `
         <div class="commit">
           <div class="msg">${esc(c.message)}</div>
           <div class="meta"><span>分支 <b>${esc(c.branch_name)}</b>（批次 ${esc(c.batch_label)}）</span>
             <a class="mono" href="${esc(c.commit_url)}" target="_blank" rel="noopener noreferrer" title="查看 commit 详情">${sha8(c.sha)}</a><span>${esc(aliasName(c.author_name))} · ${fmtTime(c.committed_at)}</span>
             <span class="mono">${esc(c.diff_stat || '')}</span></div>
-        </div>`).join('') || '<div class="empty">组内暂无 commit</div>'}
+        </div>`).join('') || '<div class="empty">组内暂无 commit</div>';
+}
+function issueFixHTML(x) {
+  const groups = (x.fix_groups || []).map((g) => {
+    return `
+    <div class="card"><div class="card-h"><b>关联修复组</b><span class="link" onclick="go('#/fixgroup/${g.id}')">${esc(g.title)}</span>
+      ${statusTag(g.status)}
+      <div class="spacer"></div>
+      ${canDevRow(x.library_id) && x.writable !== false ? `<button class="btn btn-sm" onclick="unlinkIssueGroup('${g.id}','${x.id}')">解除关联</button>` : ''}</div><div class="card-b">
+      ${issueGroupBodyHTML(g)}
       <div style="display:flex;justify-content:flex-end"><button class="btn btn-sm" onclick="go('#/fixgroup/${g.id}')">查看修复组 →</button></div>
-    </div></div>`).join('');
+    </div></div>`;
+  }).join('');
   const linkRow = (env, key, title, dev, tst, link, roleTag) => `<tr><td>${env}${roleTag ? ' ' + roleTag : ''}</td>
     <td class="mono ${link ? 'link' : ''}" ${link ? `onclick="go('${link}')"` : ''}>${esc(key)}${title ? ' ' + esc(title) : ''}</td>
     <td>${dev}</td><td>${tst}</td></tr>`;

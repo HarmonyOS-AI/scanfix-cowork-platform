@@ -54,6 +54,10 @@ const code = [
   extractFn(SRC, 'function batchTabCount('),
   extractFn(SRC, 'function pageSlice('),
   extractFn(SRC, 'function fgCandItemsHTML('),
+  extractFn(SRC, 'function fmtTime('),
+  extractLine(SRC, 'const sha8 ='),
+  extractLine(SRC, 'const safeUrl ='),
+  extractFn(SRC, 'function issueGroupBodyHTML('),
 ].join('\n');
 
 // 每个用例一个干净沙盒（PG/me 等全局态隔离）。
@@ -68,7 +72,7 @@ function makeSandbox(overrides = {}) {
     ...overrides,
   });
   vm.runInContext(
-    code + '\nglobalThis.__f = { esc, jsStr, ptypeOptions, ptypeLabel, ptypeSelectHTML, addPtypeQuick, aliasName, batchLabelsText, dashAgg, tabDataKey, batchTabCount, pageSlice, fgCandItemsHTML };',
+    code + '\nglobalThis.__f = { esc, jsStr, ptypeOptions, ptypeLabel, ptypeSelectHTML, addPtypeQuick, aliasName, batchLabelsText, dashAgg, tabDataKey, batchTabCount, pageSlice, fgCandItemsHTML, fmtTime, sha8, safeUrl, issueGroupBodyHTML };',
     ctx,
   );
   return ctx;
@@ -358,4 +362,25 @@ test('fgCandItemsHTML：已选勾中、标题/key 转义、空候选占位', () 
   assert.ok(!/value="id-1"[^>]*checked/.test(out), '未选候选不带 checked');
   const empty = makeSandbox({ PG: { fgCand: {}, fgLinks: {} } }).__f;
   assert.ok(empty.fgCandItemsHTML('whitebox_finding').includes('无候选'), '空候选渲染占位');
+});
+
+// ---------- issueGroupBodyHTML（PR 组/commit 组双形态，2026-10-26 问题详情 PR 组空 commit 事故回归） ----------
+
+test('issueGroupBodyHTML：PR 驱动组渲染 PR 卡（链接+分支+commit 数），不出现「暂无 commit」', () => {
+  const { issueGroupBodyHTML } = makeSandbox().__f;
+  const out = issueGroupBodyHTML({ source: 'pr', pr_url: 'https://gitcode.com/example-scan/x/merge_requests/4', pr_base_branch: 'master', pr_commit_count: 3 });
+  assert.ok(out.includes('https://gitcode.com/example-scan/x/merge_requests/4'));
+  assert.ok(out.includes('master') && out.includes('3 个 commit'));
+  assert.ok(!out.includes('暂无 commit'));
+});
+
+test('issueGroupBodyHTML：commit 驱动组列 commit 清单', () => {
+  const { issueGroupBodyHTML } = makeSandbox().__f;
+  const out = issueGroupBodyHTML({ source: 'commit', commits: [{ sha: 'abcdef123456', message: 'fix: x', branch_name: 'br1', batch_label: 'b1', author_name: 'a', committed_at: 1700000000, diff_stat: '+1-1' }] });
+  assert.ok(out.includes('fix: x') && out.includes('abcdef12') && out.includes('br1'));
+});
+
+test('issueGroupBodyHTML：commit 组无 commit 才显示「暂无」', () => {
+  const { issueGroupBodyHTML } = makeSandbox().__f;
+  assert.ok(issueGroupBodyHTML({ source: 'commit', commits: [] }).includes('组内暂无 commit'));
 });

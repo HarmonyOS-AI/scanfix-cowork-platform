@@ -1,9 +1,9 @@
 # scanfix 平台全量功能点击测试报告
 
-- 测试时间：2026-10-26 11:45:55（耗时 21s）
+- 测试时间：2026-10-26 20:12:28（耗时 18s）
 - 被测环境：本地 `http://localhost:8082`（`/tmp/scanfix-local -config config.json`，Go + SQLite WAL + go:embed 前端）
 - 测试工具：Playwright（chromium headless-shell）UI 点击 + urllib API 层断言（`test-report/e2e.py`，幂等可重复执行）
-- 用例总数：**259** ｜ PASS：**249** ｜ FAIL：**0** ｜ SKIP：**10**
+- 用例总数：**266** ｜ PASS：**256** ｜ FAIL：**0** ｜ SKIP：**10**
 
 ## 测试范围与方法
 
@@ -16,6 +16,8 @@
 - 破坏性用例全部使用脚本自建一次性数据（`e2e_*` 前缀 + 时间戳）或写后还原：
   注册/编辑/删除临时库、新建/重置/停用/启用临时账号、审批自建申请、录入/更新/删除临时 PR、
   用例转出→解除→删除转出问题、dev/test 确认写后还原、问题类型枚举增删、临时供应商公司建后即删。
+- 回归场景：PR 驱动修复组（source='pr'、无 commit）关联问题后，问题详情「修复与验证」tab 应显示 PR 卡
+  而非「组内暂无 commit」（2026-10-26 生产 bug 修复的防回归；一次性 PR/组，用后删 PR 联动清理空组）。
 - 不执行：真实全量同步（60+ 仓 git fetch）、删修复组、清理审计日志、指派责任人提交——仅验权限门与入口。
 
 ## 角色矩阵总览
@@ -83,7 +85,7 @@
 | 场景 | 角色 | 操作 | 预期 | 实际 | 结果 |
 |---|---|---|---|---|---|
 | 错误密码提示 | 未登录 | admin+错误密码登录 | 出现错误提示且不进入主界面 | 提示='用户名或密码错误' | PASS |
-| 申请账号 | 未登录 | 提交申请 e2e_apply_114555 | 返回查询码 | 申请已提交，等待管理员审批。 查询码（仅此一次展示，请保存）：xSVhwXDpzY 可凭「用户名+查询码」在「查询申请状态」查看进度。 | PASS |
+| 申请账号 | 未登录 | 提交申请 e2e_apply_201228 | 返回查询码 | 申请已提交，等待管理员审批。 查询码（仅此一次展示，请保存）：nrM95fyS63 可凭「用户名+查询码」在「查询申请状态」查看进度。 | PASS |
 | 查询申请状态 | 未登录 | 用户名+查询码查询 | 显示「审批中」 | 状态：审批中 | PASS |
 | 查询码错误提示 | 未登录 | 错误查询码查询 | 出现错误提示 | 未查询到申请记录（请核对用户名与查询码） | PASS |
 | 正常登录 | admin | 正确账号密码登录 | 进入主界面 | main | PASS |
@@ -106,7 +108,7 @@
 | 筛选栏-清空 | admin | 点「清空」 | 筛选复位 | 已复位 | PASS |
 | 只看我的 | admin | 点「只看我的」 | 列表按负责人=admin 收敛无报错 | 已刷新 | PASS |
 | 导出按钮 | admin | 检查「导出」 | 存在 | 存在 | PASS |
-| 导出（API） | admin | GET /api/export/libraries.xlsx | 200 + xlsx | HTTP 200 len=13307 | PASS |
+| 导出（API） | admin | GET /api/export/libraries.xlsx | 200 + xlsx | HTTP 200 len=13317 | PASS |
 | 批量操作按钮 指派开发 | admin | 检查按钮 | 存在 | 存在 | PASS |
 | 批量操作按钮 指派测试 | admin | 检查按钮 | 存在 | 存在 | PASS |
 | 批量操作按钮 分配供应商 | admin | 检查按钮 | 存在 | 存在 | PASS |
@@ -126,9 +128,9 @@
 | tab 灰盒用例 | admin | 点击 tab「灰盒用例」 | 内容渲染无报错 | 已渲染 | PASS |
 | tab 报告 | admin | 点击 tab「报告」 | 内容渲染无报错 | 已渲染 | PASS |
 | tab 确认问题 | admin | 点击 tab「确认问题」 | 内容渲染无报错 | 已渲染 | PASS |
-| 报告查看 | admin | 选一份报告 | 报告正文渲染 | 白盒 Demo 生成报告 8K 黑盒分析报告 467K 黑盒用例评审报告 3K 灰盒简报 10K OHOS 已鸿蒙化库黑 | PASS |
+| 报告查看 | admin | 选一份报告 | 报告正文渲染 | 白盒 Demo 生成报告 12K 黑盒分析报告 726K 黑盒用例评审报告 5K 灰盒简报 15K OHOS 已鸿蒙化库 | PASS |
 | 问题行→详情 | admin | 点问题编号 | 进入问题详情 | http://localhost:8082/#/issue/d1cc4fad-52e9-49e2-89d9-fae7a5ce4e4c | PASS |
-| 导出全量 | admin | GET /api/export/batch.xlsx | 200 + xlsx | HTTP 200 len=748512 | PASS |
+| 导出全量 | admin | GET /api/export/batch.xlsx | 200 + xlsx | HTTP 200 len=748513 | PASS |
 
 ### 问题详情 #/issue/{id}
 
@@ -165,7 +167,7 @@
 
 | 场景 | 角色 | 操作 | 预期 | 实际 | 结果 |
 |---|---|---|---|---|---|
-| 转出新问题 | admin | 用例 F-01-01 转出 | 跳到新问题详情（P-NNN 编号） | ← 返回 ‹ 上一条 下一条 › 126 / 126 P-013 用例发现 待修复 删除问题 e2e转出_114555 归属： ImageKnife SDK 用 | PASS |
+| 转出新问题 | admin | 用例 F-01-01 转出 | 跳到新问题详情（P-NNN 编号） | ← 返回 ‹ 上一条 下一条 › 126 / 126 P-016 用例发现 待修复 删除问题 e2e转出_201228 归属： ImageKnife SDK 用 | PASS |
 | 解除关联 | admin | 点「解除」并接受确认 | 关联清空 | 已解除 | PASS |
 | 零关联转出问题删除 | admin | 解除后查问题 | 404（已随删除确认删除） | HTTP 404 | PASS |
 
@@ -200,6 +202,18 @@
 | 删组 | admin | 删组按钮 | - | 破坏性且无重建 API，仅验按钮存在：存在 | SKIP |
 | commit 外链 | admin | 检查 commit 链接 | 存在 gitcode 外链或组内无 commit | 16 个外链 | PASS |
 
+### PR 组关联问题展示
+
+| 场景 | 角色 | 操作 | 预期 | 实际 | 结果 |
+|---|---|---|---|---|---|
+| 录入 PR 自动建组 | admin | POST /api/upstream-prs | 201 且响应带 fix_group_id | HTTP 201 gid=478c2fcb | PASS |
+| 组关联问题 | admin | POST /api/fix-groups/{gid}/links | 200 | HTTP 200 {'created': True} | PASS |
+| PR 卡展示 | admin | 修复与验证 tab | 显示「N 个 commit」 | 已显示 | PASS |
+| 无误判空组文案 | admin | 修复与验证 tab | 不显示「组内暂无 commit」 | 未出现 | PASS |
+| PR 链接渲染 | admin | 检查组卡内 PR 外链 | 存在 | 2 个 | PASS |
+| 清理：删除 PR | admin | DELETE /api/upstream-prs/{id} | 200 | HTTP 200 | PASS |
+| 清理：空组随删 | admin | GET /api/fix-groups/{gid} | 404 | HTTP 404 | PASS |
+
 ### 验证测试集 #/testsuites
 
 | 场景 | 角色 | 操作 | 预期 | 实际 | 结果 |
@@ -219,7 +233,7 @@
 | 关键字筛选 | admin | 搜不存在关键字 | 0 条 | 库 全部 ▾ 库类型 库类型：全部 RN Flutter 原生 SDK 归属方 全部 平台方 公司1 迅捷科技 评审人 全部 admin 评审丙 评审乙 评审丁 马 | PASS |
 | PR 外链 | admin | 检查 PR 链接 | 存在 gitcode 外链 | 6 个 | PASS |
 | 录入 PR | admin | 弹窗填写保存 | 列表/API 出现新 PR | 已创建 | PASS |
-| 更新 PR | admin | 改状态=已关闭/原库测试=通过 | 状态生效 | {"id": "6a54a929-f3b7-4032-80ce-0f5b1eaa5a36", "library_id": "9123622e-edee-4410-89d1-1fe5a1fa49f5", "library_name": "oh | PASS |
+| 更新 PR | admin | 改状态=已关闭/原库测试=通过 | 状态生效 | {"id": "a1fb53a8-54cf-41cb-bbdd-259fdde253e1", "library_id": "9123622e-edee-4410-89d1-1fe5a1fa49f5", "library_name": "oh | PASS |
 | 删除 PR | admin | 点「删」并确认 | PR 删除 | 已删除 | PASS |
 
 ### 数据统计 #/stats
@@ -230,15 +244,15 @@
 | 归属方筛选联动 | admin | 切换归属方=平台方 | 四区联动刷新 | 已刷新 | PASS |
 | 成员表 | admin | 检查成员表 | 渲染 | 存在 | PASS |
 | 导出白盒 | admin | GET /api/export/whitebox.xlsx | 200 + xlsx | HTTP 200 len=1371106 | PASS |
-| 导出黑盒 | admin | GET /api/export/blackbox.xlsx | 200 + xlsx | HTTP 200 len=2065816 | PASS |
+| 导出黑盒 | admin | GET /api/export/blackbox.xlsx | 200 + xlsx | HTTP 200 len=2065815 | PASS |
 
 ### 平台配置 #/listconf
 
 | 场景 | 角色 | 操作 | 预期 | 实际 | 结果 |
 |---|---|---|---|---|---|
 | 页面渲染 | admin | 打开平台配置 | 问题类型+列表字段配置渲染 | 问题类型枚举 确认面板的「问题类型」下拉选项（全局配置，全站生效；预置类型仅作参考，请按实际情况归纳） + 加类型 崩溃 | PASS |
-| 问题类型新增 | admin | 加类型 e2e类型114555 | 枚举出现并落库 | 枚举数 6→7 | PASS |
-| 问题类型删除 | admin | 删除 e2e类型114555 | 枚举移除 | 剩余 6 | PASS |
+| 问题类型新增 | admin | 加类型 e2e类型201228 | 枚举出现并落库 | 枚举数 6→7 | PASS |
+| 问题类型删除 | admin | 删除 e2e类型201228 | 枚举移除 | 剩余 6 | PASS |
 | 列配置勾选 | admin | 切换一个列勾选 | 勾选状态翻转 | True→False（localStorage 会话级） | PASS |
 | 恢复默认 | admin | 点「恢复默认」 | 配置复位 | 已复位 | PASS |
 
@@ -263,7 +277,7 @@
 
 | 场景 | 角色 | 操作 | 预期 | 实际 | 结果 |
 |---|---|---|---|---|---|
-| 注册库 | admin | 注册 e2e_tmp_lib_114555 | 库出现 | 已创建 | PASS |
+| 注册库 | admin | 注册 e2e_tmp_lib_201228 | 库出现 | 已创建 | PASS |
 | 编辑库 | admin | 改标签保存 | 标签生效 | tags='e2e,已改' | PASS |
 | 删除库 | admin | 点「删除」确认 | 库消失（软删） | 已删除 | PASS |
 
@@ -273,27 +287,27 @@
 |---|---|---|---|---|---|
 | 页面渲染 | admin | 打开账号页 | 三卡片渲染 | 账号管理 按归属分组，点击组头展开；新建账号首登强制改密；停用即时断连 + 供应商公司 + 新建账号 ▸ 平台方 组织 | PASS |
 | 分组树展开 | admin | 点组头 | 成员表展开 | 已展开 | PASS |
-| 新建供应商公司 | admin | 创建 e2e公司114555 | 公司出现 | 组织 ID 14 | PASS |
+| 新建供应商公司 | admin | 创建 e2e公司201228 | 公司出现 | 组织 ID 17 | PASS |
 | 删除供应商公司（清理） | admin | DELETE vendor | 200 | HTTP 200 | PASS |
 | 归属联动角色下拉 | admin | 切换归属=供应商 | 公司行出现+角色 3 项 | vendor=['供应商管理员', '开发', '测试'] ours=['管理员', '只读', '开发', '测试'] | PASS |
-| 新建账号 | admin | 创建 e2e_u114555 | 账号出现 | 已创建 | PASS |
-| 重置密码 | admin | 重置 e2e_u114555 | 返回临时密码 | 临时密码 rjcR*** | PASS |
+| 新建账号 | admin | 创建 e2e_u201228 | 账号出现 | 已创建 | PASS |
+| 重置密码 | admin | 重置 e2e_u201228 | 返回临时密码 | 临时密码 S5Hy*** | PASS |
 | 复制密码按钮 | admin | 点「复制密码」 | 无异常 | 已点击 | PASS |
-| 停用账号 | admin | 停用 e2e_u114555 | disabled_at 置位 | 已停用 | PASS |
+| 停用账号 | admin | 停用 e2e_u201228 | disabled_at 置位 | 已停用 | PASS |
 | 停用即时断连 | admin | 停用账号登录 | 401/403 | HTTP 401 | PASS |
-| 启用账号 | admin | 启用 e2e_u114555 | disabled_at 清除 | 已启用 | PASS |
-| 审批通过 | admin | 通过 e2e_applyok_114555 | 账号创建 | 已创建 | PASS |
-| 审批驳回 | admin | 驳回 e2e_applyno_114555（prompt 填原因） | 状态=已驳回+原因 | {"id": "9db92890-15b3-48fb-891e-c8669ab4456e", "username": "e2e_applyno_114555", "name": "", "org": "ours", "role": "tes | PASS |
+| 启用账号 | admin | 启用 e2e_u201228 | disabled_at 清除 | 已启用 | PASS |
+| 审批通过 | admin | 通过 e2e_applyok_201228 | 账号创建 | 已创建 | PASS |
+| 审批驳回 | admin | 驳回 e2e_applyno_201228（prompt 填原因） | 状态=已驳回+原因 | {"id": "c2c00faf-6bbf-4609-ba41-ea4a59e3dda5", "username": "e2e_applyno_201228", "name": "", "org": "ours", "role": "tes | PASS |
 
 ### 审计与备份 #/audit
 
 | 场景 | 角色 | 操作 | 预期 | 实际 | 结果 |
 |---|---|---|---|---|---|
-| 页面渲染 | admin | 打开审计页 | 两卡片渲染 | 操作人 动作 实体类型 全部 account_request app_settings attachment case_ | PASS |
+| 页面渲染 | admin | 打开审计页 | 两卡片渲染 | 操作人 动作 实体类型 全部 account_request app_settings case_blackbox fi | PASS |
 | 审计排序 | admin | 点排序表头 | 刷新无报错 | 已刷新 | PASS |
 | 审计筛选/翻页 | admin | - | - | 页面固定「最近 200 条」+表头排序，无筛选/翻页控件（设计如此） | SKIP |
-| 立即备份 | admin | 点「立即备份」 | app- 备份文件 +1 | 17→18 | PASS |
-| 备份下载 | admin | GET premigrate-0032_ai_merge_verdicts-20261020-171907.db | 200 + 文件 | HTTP 200 len=142606336 | PASS |
+| 立即备份 | admin | 点「立即备份」 | app- 备份文件 +1 | 20→21 | PASS |
+| 备份下载 | admin | GET premigrate-0033_fix_commit_direct_push-20261026-123254.db | 200 + 文件 | HTTP 200 len=142761984 | PASS |
 | 清理旧日志 | admin | purge | - | 物理删除不可恢复，仅验按钮存在：存在 | SKIP |
 
 ### 顶栏/侧栏
@@ -304,10 +318,10 @@
 | 侧栏展开 | admin | 点 ▶ | 恢复展开 | 已展开 | PASS |
 | 修改密码弹窗 | admin | 点「修改密码」 | 改密卡出现 | 已出现 | PASS |
 | 改密卡返回 | admin | showMain 返回 | 主界面恢复 | 已恢复 | PASS |
-| 临时密码首登 | e2e_u114555 | 临时密码登录 | 进改密卡/主界面 | chpw | PASS |
-| 首登强制改密 | e2e_u114555 | 提交新密码 | 进入主界面 | 已进入 | PASS |
-| 新密码登录 | e2e_u114555 | 新密码登录 | 200 | HTTP 200 | PASS |
-| 改密再改回 | e2e_u114555 | 顶栏改密后新密码登录 | 200 | HTTP 200 | PASS |
+| 临时密码首登 | e2e_u201228 | 临时密码登录 | 进改密卡/主界面 | chpw | PASS |
+| 首登强制改密 | e2e_u201228 | 提交新密码 | 进入主界面 | 已进入 | PASS |
+| 新密码登录 | e2e_u201228 | 新密码登录 | 200 | HTTP 200 | PASS |
+| 改密再改回 | e2e_u201228 | 顶栏改密后新密码登录 | 200 | HTTP 200 | PASS |
 
 ### viewer 全局只读
 
@@ -332,7 +346,7 @@
 | 写按钮不渲染 admin | viewer1 | 检查 ['+ 注册库', '立即同步', '编辑', '删除'] | 全部不存在 | 均无 | PASS |
 | 页面可看 accounts | viewer1 | 打开 #/accounts | 正常渲染（可读） | 账号管理 按归属分组，点击组头展开；新建账号首登强制改密；停用即时断连 ▸ 平台方 组织 ID 0 | PASS |
 | 写按钮不渲染 accounts | viewer1 | 检查 ['+ 新建账号', '+ 供应商公司', '重置密码', '停用'] | 全部不存在 | 均无 | PASS |
-| 页面可看 audit | viewer1 | 打开 #/audit | 正常渲染（可读） | 操作人 动作 实体类型 全部 account_request app_settings attach | PASS |
+| 页面可看 audit | viewer1 | 打开 #/audit | 正常渲染（可读） | 操作人 动作 实体类型 全部 account_request app_settings case_b | PASS |
 | 写按钮不渲染 audit | viewer1 | 检查 ['立即备份', '清理旧日志'] | 全部不存在 | 均无 | PASS |
 | 页面可看 batch | viewer1 | 打开 #/batch/b744aa71-9fb8-4b70-a236-0967ab998c47 | 正常渲染（可读） | ← 返回 ohos_mpchart SDK 批次 master_0911 ▾ master_0911 | PASS |
 | 写按钮不渲染 batch | viewer1 | 检查 ['删除批次'] | 全部不存在 | 均无 | PASS |
@@ -356,7 +370,7 @@
 | 写 API 403 POST meta/problem-types | viewer1 | /api/meta/problem-types | 403 | HTTP 403 | PASS |
 | 写 API 403 PUT suite verify | viewer1 | /api/test-suite-cases/x/verify | 403 | HTTP 403 | PASS |
 | 备份列表 200 | viewer1 | GET /api/admin/backups | 200 | HTTP 200 | PASS |
-| 备份下载 403 | viewer1 | GET backups/premigrate-0032_ai_merge_verdicts-20261020-171907.db | 403 | HTTP 403 | PASS |
+| 备份下载 403 | viewer1 | GET backups/premigrate-0033_fix_commit_direct_push-20261026-123254.db | 403 | HTTP 403 | PASS |
 | 审计只读 200 | viewer1 | GET /api/admin/audit-log | 200 | HTTP 200 | PASS |
 | 账号列表只读 200 | viewer1 | GET /api/admin/users | 200 | HTTP 200 | PASS |
 
@@ -373,7 +387,7 @@
 | 确认状态还原 | admin | 改回待确认 | dev_verdict=待确认 | HTTP 200 verdict=待确认 | PASS |
 | dev 追加框 | dev1 | 检查 #pt_append | 存在 | 存在 | PASS |
 | dev 无枚举管理按钮 | dev1 | 检查 加类型/删除 | 均不存在 | 均无 | PASS |
-| dev 追加类型 | dev1 | 追加 e2eDev类型114555 | 全局枚举出现 | 已出现 | PASS |
+| dev 追加类型 | dev1 | 追加 e2eDev类型201228 | 全局枚举出现 | 已出现 | PASS |
 | 枚举还原 | admin | PUT 原枚举列表 | 临时类型移除 | HTTP 200 | PASS |
 
 ### 平台方 test 确认写入
@@ -419,19 +433,19 @@
 
 | 场景 | 角色 | 操作 | 预期 | 实际 | 结果 |
 |---|---|---|---|---|---|
-| 本方用户列表（API） | gs1_admin | GET /api/vendor/users | 200 全属公司1 | HTTP 200 22 人 | PASS |
+| 本方用户列表（API） | gs1_admin | GET /api/vendor/users | 200 全属公司1 | HTTP 200 28 人 | PASS |
 | 无权平台账号管理（API） | gs1_admin | GET /api/admin/users | 403 | HTTP 403 | PASS |
 | 导航 vacct 可见 | gs1_admin | 检查导航 | 可见 | 可见 | PASS |
 | 导航 admin 隐藏 | gs1_admin | 检查导航 | 隐藏 | 隐藏 | PASS |
 | vacct 渲染 | gs1_admin | 打开 #/vacct | 四卡片渲染 | 本方人员名册 GitCode login / git author ↔ 姓名；修复 commit 与 PR 白名单按此归属匹配 + 新增人员 姓名	GitCod | PASS |
-| 建号 | gs1_admin | 创建 e2e_gs1u114555 | 本方账号出现 | 已创建 | PASS |
-| 停用本方账号 | gs1_admin | 停用 e2e_gs1u114555 | disabled_at 置位 | 已停用 | PASS |
-| 启用本方账号 | gs1_admin | 启用 e2e_gs1u114555 | 恢复 | 已启用 | PASS |
-| 重置本方账号密码 | gs1_admin | 重置 e2e_gs1u114555 | 临时密码弹窗 | zNsT*** | PASS |
+| 建号 | gs1_admin | 创建 e2e_gs1u201228 | 本方账号出现 | 已创建 | PASS |
+| 停用本方账号 | gs1_admin | 停用 e2e_gs1u201228 | disabled_at 置位 | 已停用 | PASS |
+| 启用本方账号 | gs1_admin | 启用 e2e_gs1u201228 | 恢复 | 已启用 | PASS |
+| 重置本方账号密码 | gs1_admin | 重置 e2e_gs1u201228 | 临时密码弹窗 | jm4g*** | PASS |
 | 名册新增入口 | gs1_admin | 检查「+ 新增人员」 | 存在 | 存在 | PASS |
 | 指派责任人入口 | gs1_admin | 检查「保存指派」 | 存在 | 存在 | PASS |
 | 指派责任人提交 | gs1_admin | 提交指派 | - | 会覆盖公司1 库真实负责人，不提交 | SKIP |
-| 本方审批通过 | gs1_admin | 通过 e2e_gs1apply_114555 | 账号创建进本方 | 已创建 | PASS |
+| 本方审批通过 | gs1_admin | 通过 e2e_gs1apply_201228 | 账号创建进本方 | 已创建 | PASS |
 | 越权管平台账号被拒 | gs1_admin | PUT /api/vendor/users/{dev1} | 403/404 | HTTP 403 | PASS |
 | 无权建供应商公司 | gs1_admin | POST /api/admin/vendors | 403 | HTTP 403 | PASS |
 
@@ -461,9 +475,10 @@
   `e2e_u*` / `e2e_gs1u*` / `e2e_applyok_*` 账号已停用收尾（平台无删账号接口）；临时库/临时 PR/临时供应商公司/临时枚举已删除还原。
 - 「立即备份」产生 1 个备份文件留存于 backups/（由 backup.keep 裁剪，属正常产物）。
 - 写后还原用例（note 列有标注）：
+  - PR 组关联问题展示 / 清理：删除 PR（admin）：一次性数据清理（未确认空组随删）
   - 账号管理 #/accounts / 删除供应商公司（清理）（admin）：一次性数据清理
   - 审计与备份 #/audit / 立即备份（admin）：备份文件保留在 backups/，由 keep 裁剪
-  - 顶栏/侧栏 / 改密再改回（e2e_u114555）：一次性账号，停用收尾
+  - 顶栏/侧栏 / 改密再改回（e2e_u201228）：一次性账号，停用收尾
   - 平台方 dev 确认写入 / 开发确认保存（dev1）：写测试，随后还原为待确认
   - 平台方 dev 确认写入 / 确认状态还原（admin）：数据清理
   - 平台方 dev 确认写入 / dev 追加类型（dev1）：写测试，admin 随后还原
@@ -475,4 +490,4 @@
 
 ## 总结论
 
-**通过**：259 条用例全部 PASS/SKIP，无 FAIL。SKIP 项均为有意识的破坏性规避或数据缺失，详见清单。
+**通过**：266 条用例全部 PASS/SKIP，无 FAIL。SKIP 项均为有意识的破坏性规避或数据缺失，详见清单。
