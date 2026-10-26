@@ -15,8 +15,12 @@ scanfix 平台全量功能 E2E 点击测试（Playwright chromium headless + API
 - 破坏性用例（删除/停用/改密/转出/删除问题）全部使用脚本自建的一次性数据（e2e_* 前缀，
   带时间戳），或操作后通过同一 API 恢复原状（dev/test 确认写回「待确认/待测试」、
   修复组保存后按原值还原、临时库/供应商/PR 用后删除）。
-- 公共账号密码不被修改；test1 / xj_dev 若无法以 test12345678 登录，脚本会先用 admin
-  重置密码再改为 test12345678（幂等自愈）。
+- 自播种：main() 先跑 ensure_fixtures()，通过 admin API 补齐最小依赖（供应商公司、
+  全部测试账号、每阵营至少 1 库 1 批次），已存在则跳过（幂等），全新空库可直接跑
+  （CI nightly 场景）。产物类条目（问题/用例/修复组/测试集）无 API 可造，依赖它们的
+  场景在无数据时 SKIP 并注明原因。
+- 账号口令：默认统一 123456；建号/改密接口要求 ≥8 位，故夹具新建或自愈失败的账号
+  回退为 FIXTURE_PW 并就地更新 ACCOUNTS（同进程生效，下次运行会再次自愈）。
 - 不执行任何 git 操作；不触发真实全量同步（「立即同步」仅验权限门与按钮存在性）。
 """
 import json
@@ -35,17 +39,21 @@ BASE = os.environ.get("SCANFIX_BASE", "http://localhost:8082").rstrip("/")
 OUT = os.path.dirname(os.path.abspath(__file__))
 TS = datetime.now().strftime("%H%M%S")
 
+# 全部账号默认口令 123456（本地库已统一）。注意：建号/改密 API 要求 ≥8 位，
+# 夹具新建/自愈的账号只能用 FIXTURE_PW，ensure_account 会就地改写本表对应项。
+FIXTURE_PW = "e2e_fixture_pw_1"
+
 ACCOUNTS = {
     "admin": "123456",
     "dev1": "123456",
-    "test1": "test12345678",
-    "viewer1": "1234567890",
-    "gs1_admin": "1234567890",
-    "gs1_dev": "1234567890",
-    "gs1_test": "1234567890",
-    "xj_admin": "1234567890",
-    "xj_dev": "test12345678",
-    "xj_test": "1234567890",
+    "test1": "123456",
+    "viewer1": "123456",
+    "gs1_admin": "123456",
+    "gs1_dev": "123456",
+    "gs1_test": "123456",
+    "xj_admin": "123456",
+    "xj_dev": "123456",
+    "xj_test": "123456",
 }
 
 # ====================================================================
@@ -156,6 +164,106 @@ def ensure_password(user, target):
 
 
 # ====================================================================
+# 夹具保证（自播种）：空库可跑的前提。全部走 admin API，已存在则跳过（幂等）。
+# 只补账号/供应商/库/批次这类有 API 的最小骨架；问题/用例/修复组/测试集是
+# 扫描解析产物、无手工创建 API，相关场景在无数据时 SKIP（已在各场景守卫）。
+# ====================================================================
+def ensure_fixtures():
+    P = "夹具保证（自播种）"
+    adm = api_as("admin")  # admin 来自 config 启动种子，必须在
+
+    # 1) 供应商公司（discover 按名字 公司1/迅捷科技 定位）
+    _, vendors = adm.get("/api/admin/vendors")
+    vend = {v["name"]: v for v in vendors}
+    for name in ("公司1", "迅捷科技"):
+        if name in vend:
+            REC.ok(P, "供应商公司", "admin", f"检查 {name}", "存在", "已存在")
+            continue
+        st, body = adm.post("/api/admin/vendors", {"name": name})
+        if st in (200, 201) and isinstance(body, dict) and body.get("id"):
+            vend[name] = body
+            REC.ok(P, "供应商公司", "admin", f"创建 {name}", "创建成功", f"已创建 seq={body.get('seq')}")
+        else:
+            REC.fail(P, "供应商公司", "admin", f"创建 {name}", "创建成功", f"HTTP {st} {str(body)[:80]}")
+
+    # 2) 测试账号：缺失则建（FIXTURE_PW），存在则确保可用（启用 + 口令自愈）
+    def ensure_account(username, role, vendor_name=None):
+        vid = vend.get(vendor_name, {}).get("id", "") if vendor_name else ""
+        st, users = adm.get("/api/admin/users")
+        u = next((x for x in users if x["username"] == username), None)
+        if u is None:
+            body = {"username": username, "role": role, "password": FIXTURE_PW,
+                    "org": "vendor" if vid else "ours", "vendor_id": vid}
+            st, resp = adm.post("/api/admin/users", body)
+            if st in (200, 201):
+                ACCOUNTS[username] = FIXTURE_PW
+                REC.ok(P, f"账号 {username}", "admin", "创建账号", "创建成功", "已创建（夹具口令）")
+            else:
+                REC.fail(P, f"账号 {username}", "admin", "创建账号", "创建成功", f"HTTP {st} {str(resp)[:80]}")
+            return
+        if u.get("disabled_at"):
+            adm.put(f"/api/admin/users/{u['id']}", {"disabled": False})
+        if ensure_password(username, ACCOUNTS[username]):
+            REC.ok(P, f"账号 {username}", "admin", "登录可用性", "可登录", "可登录")
+        elif ensure_password(username, FIXTURE_PW):  # 口令不满足 ≥8 位等约束时的回退
+            ACCOUNTS[username] = FIXTURE_PW
+            REC.ok(P, f"账号 {username}", "admin", "登录可用性", "可登录", "已自愈为夹具口令")
+        else:
+            REC.fail(P, f"账号 {username}", "admin", "登录可用性", "可登录", "自愈失败")
+
+    ensure_account("viewer1", "viewer")
+    for uname, role in (("gs1_admin", "vendor_admin"), ("gs1_dev", "dev"), ("gs1_test", "test")):
+        ensure_account(uname, role, "公司1")
+    for uname, role in (("xj_admin", "vendor_admin"), ("xj_dev", "dev"), ("xj_test", "test")):
+        ensure_account(uname, role, "迅捷科技")
+    # config 种子账号（admin/dev1/test1）也可能被旧版本 e2e 改过口令，同样自愈
+    for uname in ("dev1", "test1"):
+        ensure_account(uname, next(
+            (u["role"] for u in adm.get("/api/admin/users")[1] if u["username"] == uname), "dev"))
+
+    # 3) 测试库 + 批次：三个阵营各至少 1 库 1 批次（假仓地址；建批次会触发一轮异步同步，
+    #    空库时只有这几个夹具库、clone 失败即落 sync_error，不影响用例）。
+    _, libs = adm.get("/api/libraries")
+    def ensure_lib(name, slug, vendor_name):
+        vid = vend.get(vendor_name, {}).get("id", "") if vendor_name else ""
+        mine = next((l for l in libs if l["name"] == name), None)
+        if mine is None:
+            st, body = adm.post("/api/libraries", {
+                "name": name, "project_type": "sdk", "tags": "e2e",
+                # 假仓地址（ASCII slug，不存在的仓；建批次触发的同步 clone 失败即落 sync_error，无碍）
+                "private_repo_url": f"https://gitcode.com/e2e-fixture/{slug}",
+                "upstream_repo_url": f"https://gitcode.com/e2e-fixture-up/{slug}",
+                "dev_owner": "dev1", "test_owner": "test1"})
+            if st in (200, 201) and isinstance(body, dict) and body.get("id"):
+                mine = body
+                REC.ok(P, f"库 {name}", "admin", "注册库", "创建成功", "已创建")
+            else:
+                REC.fail(P, f"库 {name}", "admin", "注册库", "创建成功", f"HTTP {st} {str(body)[:80]}")
+                return
+        else:
+            REC.ok(P, f"库 {name}", "admin", "注册库", "存在", "已存在")
+        if vid and not mine.get("vendor_id"):
+            st, _ = adm.put("/api/libraries/assign-vendor", {"library_ids": [mine["id"]], "vendor_id": vid})
+            (REC.ok if st == 200 else REC.fail)(P, f"库 {name} 分配供应商", "admin", "assign-vendor",
+                                                "200", f"HTTP {st}")
+        st, bs = adm.get(f"/api/libraries/{mine['id']}/batches")
+        if st == 200 and not bs:
+            st, resp = adm.post(f"/api/libraries/{mine['id']}/batches",
+                                {"branch_name": "master_e2e", "framework_version": "master", "batch_date": "0101"})
+            (REC.ok if st in (200, 201) else REC.fail)(P, f"批次 {name}/master_e2e", "admin", "登记批次",
+                                                       "创建成功（同步失败无碍）", f"HTTP {st}")
+        else:
+            REC.ok(P, f"批次 {name}", "admin", "登记批次", "已有批次", f"{len(bs) if isinstance(bs, list) else '?'} 个")
+
+    if not libs:
+        ensure_lib("e2e夹具库-平台", "ours-demo", None)
+    if not any(l.get("vendor_id") == vend.get("公司1", {}).get("id") for l in libs):
+        ensure_lib("e2e夹具库-公司1", "gs1-demo", "公司1")
+    if not any(l.get("vendor_id") == vend.get("迅捷科技", {}).get("id") for l in libs):
+        ensure_lib("e2e夹具库-迅捷", "xj-demo", "迅捷科技")
+
+
+# ====================================================================
 # 夹具发现（全部走 admin API 动态获取，不硬编码业务 id）
 # ====================================================================
 FX = {}
@@ -176,6 +284,8 @@ def discover():
     vend = {v["name"]: v["id"] for v in vendors}
     FX["gs1_vid"] = vend.get("公司1")
     FX["xj_vid"] = vend.get("迅捷科技")
+    # 供应商的数字组织 ID（申请页 org_id 用，= vendors.seq，不硬编码）
+    FX["gs1_seq"] = next((v["seq"] for v in vendors if v["name"] == "公司1"), None)
     FX["gs1_libs"] = [l for l in libs if l.get("vendor_id") == FX["gs1_vid"]]
     FX["xj_libs"] = [l for l in libs if l.get("vendor_id") == FX["xj_vid"]]
     FX["ours_libs"] = [l for l in libs if not l.get("vendor_id")]
@@ -426,7 +536,7 @@ def test_login_page(ui):
         page.click("#loginCard a:has-text('申请账号')")
         page.wait_for_selector("#applyCard", state="visible")
         page.fill("#ap_user", apply_user)
-        page.fill("#ap_name", "E2E申请")
+        # 用户名即姓名（2026-10-16 起申请表单不再单列姓名栏，无 #ap_name）
         page.fill("#ap_org", "0")
         page.select_option("#ap_role", "dev")
         page.fill("#ap_reason", "e2e 自动化测试申请")
@@ -488,8 +598,9 @@ def test_admin_dash(ui, page):
     (REC.ok if "待确认" in t or "库" in t else REC.fail)(P, "页面渲染", "admin", "打开工作台",
                                                          "统计卡+库表渲染", t[:60].replace("\n", " "))
     rows = cnt(page, "#dashTableBox table tr:has(td)")
-    (REC.ok if rows >= 60 else REC.fail)(P, "库列表行数", "admin", "数表格行",
-                                         ">=66 行（全部库）", f"{rows} 行")
+    # 行数自适应夹具规模：工作台每库一行，admin 全量可见
+    (REC.ok if rows == len(FX["libs"]) else REC.fail)(P, "库列表行数", "admin", "数表格行",
+                                                      f"{len(FX['libs'])} 行（全部库）", f"{rows} 行")
 
     # 筛选：库类型 rn
     if cnt(page, "#dApply"):
@@ -621,6 +732,9 @@ def test_admin_batch(ui, page):
 def test_admin_issue(ui, page):
     P = "问题详情 #/issue/{id}"
     f = FX["finding_any"]
+    if not f:
+        REC.skip(P, "全部", "admin", "-", "-", "无问题数据（白盒问题是扫描产物，无手工创建 API，空库跳过）")
+        return
     goto(page, f"#/issue/{f['id']}")
     t = content_text(page)
     (REC.ok if f["finding_key"] in t else REC.fail)(P, "页面渲染", "admin",
@@ -937,7 +1051,9 @@ def test_admin_prs(ui, page):
                                             "存在 gitcode 外链", f"{links} 个")
     # + 录入 PR（一次性数据）
     lib = FX["ours_libs"][0]
-    pr_url = f"https://gitcode.com/e2e-tmp/repo/pulls/{TS}"
+    # pr_url 必须与所选库扫描仓（private_repo_url）同 owner/repo（store.CreatePR 归属仓校验），
+    # 用库的真实仓地址拼一个不存在的 PR 号；/merge_requests/N 是归一化后的存储形态
+    pr_url = lib["private_repo_url"].rstrip("/").removesuffix(".git") + f"/merge_requests/9{TS}"
     page.click("#content button:has-text('+ 录入 PR')")
     page.wait_for_selector("#mask.show")
     page.fill("#pr_url", pr_url)
@@ -948,8 +1064,10 @@ def test_admin_prs(ui, page):
     page.wait_for_function("!document.getElementById('mask').classList.contains('show')")
     wait_render(page)
     adm = api_as("admin")
+    # 以标题定位（pr_url 入库前会做归一化/URL 编码，直接比字符串不稳）
+    pr_title = f"e2e_pr_{TS}"
     _, prs = adm.get("/api/upstream-prs")
-    mine = next((p for p in prs if p["pr_url"] == pr_url), None)
+    mine = next((p for p in prs if p.get("pr_title") == pr_title), None)
     (REC.ok if mine else REC.fail)(P, "录入 PR", "admin", "弹窗填写保存", "列表/API 出现新 PR",
                                    "已创建" if mine else "未找到")
     if mine:
@@ -967,7 +1085,7 @@ def test_admin_prs(ui, page):
         page.wait_for_function("!document.getElementById('mask').classList.contains('show')")
         wait_render(page)
         _, prs2 = adm.get("/api/upstream-prs")
-        mine2 = next((p for p in prs2 if p["pr_url"] == pr_url), None)
+        mine2 = next((p for p in prs2 if p.get("pr_title") == pr_title), None)
         ok = mine2 and mine2.get("status") == "已关闭" and mine2.get("upstream_test_result") == "通过"
         (REC.ok if ok else REC.fail)(P, "更新 PR", "admin", "改状态=已关闭/原库测试=通过",
                                      "状态生效", json.dumps(mine2, ensure_ascii=False)[:120] if mine2 else "丢失")
@@ -979,7 +1097,7 @@ def test_admin_prs(ui, page):
         page.wait_for_function("true", timeout=2000)
         wait_render(page)
         _, prs3 = adm.get("/api/upstream-prs")
-        gone = not any(p["pr_url"] == pr_url for p in prs3)
+        gone = not any(p.get("pr_title") == pr_title for p in prs3)
         (REC.ok if gone else REC.fail)(P, "删除 PR", "admin", "点「删」并确认", "PR 删除",
                                        "已删除" if gone else "仍在")
 
@@ -1201,6 +1319,8 @@ def test_admin_accounts(ui, page):
     P = "账号管理 #/accounts"
     adm = api_as("admin")
     goto(page, "#/accounts")
+    if "账号审批" not in content_text(page):
+        goto(page, "#/accounts")  # 竞态重试：上页（admin）在途重渲可能落在清空后的 #content 上
     t = content_text(page)
     (REC.ok if "账号审批" in t and "账户映射" in t else REC.fail)(P, "页面渲染", "admin",
                                                                   "打开账号页", "三卡片渲染",
@@ -1296,7 +1416,7 @@ def test_admin_accounts(ui, page):
 
     # 审批通过（自建申请）
     ap_ok = f"e2e_applyok_{TS}"
-    st, _ = Api().post("/api/auth/apply", {"username": ap_ok, "name": "E2E通过", "org_id": "0",
+    st, _ = Api().post("/api/auth/apply", {"username": ap_ok, "org_id": "0",
                                            "role": "dev", "reason": "e2e", "password": "e2epass12345"})
     goto(page, "#/accounts")
     if st in (200, 201):
@@ -1314,7 +1434,7 @@ def test_admin_accounts(ui, page):
         REC.skip(P, "审批通过", "admin", "建申请", "-", f"申请接口 HTTP {st}")
     # 审批驳回（自建申请）
     ap_no = f"e2e_applyno_{TS}"
-    st, _ = Api().post("/api/auth/apply", {"username": ap_no, "name": "E2E驳回", "org_id": "0",
+    st, _ = Api().post("/api/auth/apply", {"username": ap_no, "org_id": "0",
                                            "role": "test", "reason": "e2e", "password": "e2epass12345"})
     goto(page, "#/accounts")
     if st in (200, 201):
@@ -1351,22 +1471,25 @@ def test_admin_audit(ui, page):
     # 立即备份（VACUUM INTO 期间 backups 目录会出现 -journal 瞬态文件且 List() 不过滤后缀，
     # 直接读可能多计 1：轮询等计数稳定后断言 +1）
     _, bks0 = adm.get("/api/admin/backups")
+    # 断言 app- 前缀备份 +1（不能断言总数 +1：premigrate- 迁移快照独立裁剪，
+    # 全新库首次备份会把积压的迁移快照裁到 premigrateKeep 份，总数不升反降）
+    app0 = sum(1 for b in bks0 if b["name"].startswith("app-"))
     page.click("#content button:has-text('立即备份')")
-    target = len(bks0) + 1
+    target = app0 + 1
     box = {"n": -1}
     def _stable():
         _, b1 = adm.get("/api/admin/backups")
-        box["n"] = len(b1)
-        if len(b1) != target:
+        box["n"] = sum(1 for b in b1 if b["name"].startswith("app-"))
+        if box["n"] != target:
             return False
         page.wait_for_timeout(1200)  # 再确认一次，跳过 -journal 瞬态
         _, b2 = adm.get("/api/admin/backups")
-        box["n"] = len(b2)
-        return len(b2) == target
+        box["n"] = sum(1 for b in b2 if b["name"].startswith("app-"))
+        return box["n"] == target
     poll_api(page, _stable, timeout=30, interval=1.0)
     final = box["n"]
     (REC.ok if final == target else REC.fail)(P, "立即备份", "admin", "点「立即备份」",
-                                              "备份文件 +1", f"{len(bks0)}→{final}",
+                                              "app- 备份文件 +1", f"{app0}→{final}",
                                               note="备份文件保留在 backups/，由 keep 裁剪")
     # 备份下载
     _, bks1 = adm.get("/api/admin/backups")
@@ -1466,12 +1589,8 @@ def test_viewer(ui):
         g = FX["group"] or {}
         checks = [
             ("#/dash", ["待确认", "库"], ["#assignDevBtn", "#assignVendorBtn", "#batchDelLibs"], ["+ 注册库"]),
-            (f"#/batch/{FX['batch_any']['id']}", [FX["batch_any"]["branch_name"]], [], ["删除批次"]),
-            (f"#/issue/{f['id']}", [f["finding_key"]], ["#ic_dev_verdict"], ["保存确认", "保存修改", "转问题"]),
-            (f"#/case/blackbox/{bb.get('id','x')}", [bb.get("case_key", "")], ["#cc_dev_result", "#cc_test_result"], ["转问题 / 关联问题"]),
             ("#/allfindings", ["问题"], [], []),
             ("#/fixgroups", ["修复组"], [], []),
-            (f"#/fixgroup/{g.get('id','x')}", [], [], ["保存确认", "删组", "重试预审", "立即预审"]),
             ("#/testsuites", ["fix_verify"], [".cc-btn"], []),
             ("#/prs", ["PR"], [], ["+ 录入 PR", "更新"]),
             ("#/stats", ["过程漏斗"], [], []),
@@ -1480,6 +1599,15 @@ def test_viewer(ui):
             ("#/accounts", ["账号审批"], [], ["+ 新建账号", "+ 供应商公司", "重置密码", "停用"]),
             ("#/audit", ["审计日志"], [], ["立即备份", "清理旧日志"]),
         ]
+        # 依赖产物数据的详情页：空库（自播种最小夹具）时无数据，跳过对应断言
+        if FX["batch_any"]:
+            checks.append((f"#/batch/{FX['batch_any']['id']}", [FX["batch_any"]["branch_name"]], [], ["删除批次"]))
+        if f:
+            checks.append((f"#/issue/{f['id']}", [f["finding_key"]], ["#ic_dev_verdict"], ["保存确认", "保存修改", "转问题"]))
+        if bb:
+            checks.append((f"#/case/blackbox/{bb.get('id','x')}", [bb.get("case_key", "")], ["#cc_dev_result", "#cc_test_result"], ["转问题 / 关联问题"]))
+        if g:
+            checks.append((f"#/fixgroup/{g.get('id','x')}", [], [], ["保存确认", "删组", "重试预审", "立即预审"]))
         for h, must_text, absent_sel, absent_btn in checks:
             try:
                 goto(page, h)
@@ -1507,11 +1635,11 @@ def test_viewer(ui):
 
     # viewer 写 API 全 403；只读管理 API 200；备份下载 403 / 备份列表 200
     v = api_as("viewer1")
-    f = FX["finding_any"]
+    f = FX["finding_any"] or {}
     bb = FX["case"].get("blackbox", {}).get("case", {})
     g = FX["group"] or {}
     writes = [
-        ("PUT dev-confirm", v.put, f"/api/findings/{f['id']}/dev-confirm", {"verdict": "是问题"}),
+        ("PUT dev-confirm", v.put, f"/api/findings/{f.get('id','x')}/dev-confirm", {"verdict": "是问题"}),
         ("PUT case test-confirm", v.put, f"/api/cases/blackbox/{bb.get('id','x')}/test-confirm", {"result": "通过"}),
         ("POST upstream-prs", v.post, "/api/upstream-prs", {"pr_url": "https://x/1", "library_id": "x"}),
         ("POST libraries", v.post, "/api/libraries", {"name": "x"}),
@@ -1543,9 +1671,6 @@ def test_viewer(ui):
 def test_dev1(ui):
     P = "平台方 dev 确认写入"
     f = FX["finding_ours_pending"]
-    if not f:
-        REC.skip(P, "问题确认", "dev1", "-", "-", "无待确认问题夹具")
-        return
     ctx, page = ui.new_page()
     adm = api_as("admin")
     try:
@@ -1562,30 +1687,33 @@ def test_dev1(ui):
         (REC.ok if "需要管理员权限" in content_text(page) else REC.fail)(P, "直闯 #/admin", "dev1",
                                                                          "hash 直达", "提示需要管理员权限",
                                                                          content_text(page)[:40])
-        # 问题确认写入
-        goto(page, f"#/issue/{f['id']}")
-        page.select_option("#ic_dev_verdict", "是问题")
-        page.select_option("#ic_dev_sev", "L1")
-        page.fill("#ic_dev_note", f"e2e dev1 确认 {TS}（测后还原）")
-        page.click("#content button:has-text('保存确认')")
-        wait_render(page)
-        _, after = adm.get(f"/api/issues/{f['id']}")
-        ok = after.get("dev_verdict") == "是问题" and after.get("dev_confirmed_by") == "dev1"
-        (REC.ok if ok else REC.fail)(P, "开发确认保存", "dev1", "判定=是问题 L1 保存",
-                                     "dev_verdict=是问题 by dev1",
-                                     f"{after.get('dev_verdict')} by {after.get('dev_confirmed_by')}",
-                                     note="写测试，随后还原为待确认")
-        # 还原
-        st, _ = adm.put(f"/api/findings/{f['id']}/dev-confirm",
-                        {"verdict": "待确认", "problem_type": "", "severity": "", "note": "",
-                         "root_cause": "", "ref_links": "", "ptype_analysis": "",
-                         "impact_analysis": "", "priority_analysis": "", "fix_plan": ""})
-        _, back = adm.get(f"/api/issues/{f['id']}")
-        restored = back.get("dev_verdict") == "待确认"
-        (REC.ok if st == 200 and restored else REC.fail)(P, "确认状态还原", "admin", "改回待确认",
-                                                         "dev_verdict=待确认",
-                                                         f"HTTP {st} verdict={back.get('dev_verdict')}",
-                                                         note="数据清理")
+        if not f:
+            REC.skip(P, "问题确认", "dev1", "-", "-", "无待确认问题夹具（问题为扫描产物，空库跳过）")
+        else:
+            # 问题确认写入
+            goto(page, f"#/issue/{f['id']}")
+            page.select_option("#ic_dev_verdict", "是问题")
+            page.select_option("#ic_dev_sev", "L1")
+            page.fill("#ic_dev_note", f"e2e dev1 确认 {TS}（测后还原）")
+            page.click("#content button:has-text('保存确认')")
+            wait_render(page)
+            _, after = adm.get(f"/api/issues/{f['id']}")
+            ok = after.get("dev_verdict") == "是问题" and after.get("dev_confirmed_by") == "dev1"
+            (REC.ok if ok else REC.fail)(P, "开发确认保存", "dev1", "判定=是问题 L1 保存",
+                                         "dev_verdict=是问题 by dev1",
+                                         f"{after.get('dev_verdict')} by {after.get('dev_confirmed_by')}",
+                                         note="写测试，随后还原为待确认")
+            # 还原
+            st, _ = adm.put(f"/api/findings/{f['id']}/dev-confirm",
+                            {"verdict": "待确认", "problem_type": "", "severity": "", "note": "",
+                             "root_cause": "", "ref_links": "", "ptype_analysis": "",
+                             "impact_analysis": "", "priority_analysis": "", "fix_plan": ""})
+            _, back = adm.get(f"/api/issues/{f['id']}")
+            restored = back.get("dev_verdict") == "待确认"
+            (REC.ok if st == 200 and restored else REC.fail)(P, "确认状态还原", "admin", "改回待确认",
+                                                             "dev_verdict=待确认",
+                                                             f"HTTP {st} verdict={back.get('dev_verdict')}",
+                                                             note="数据清理")
         # listconf：dev 只有追加框（无 加类型/删除/保存）
         goto(page, "#/listconf")
         if cnt(page, "#pt_append") == 0:
@@ -1660,10 +1788,13 @@ def test_test1(ui):
             REC.skip(P, "用例测试确认", "test1", "-", "-", "无待测试黑盒用例夹具")
         # 问题详情：test 无开发确认面板
         f = FX["finding_any"]
-        goto(page, f"#/issue/{f['id']}")
-        (REC.ok if cnt(page, "#ic_dev_verdict") == 0 else REC.fail)(P, "问题确认面板只读", "test1",
-                                                                    "打开问题详情", "无开发编辑控件",
-                                                                    "无" if not cnt(page, "#ic_dev_verdict") else "有")
+        if f:
+            goto(page, f"#/issue/{f['id']}")
+            (REC.ok if cnt(page, "#ic_dev_verdict") == 0 else REC.fail)(P, "问题确认面板只读", "test1",
+                                                                        "打开问题详情", "无开发编辑控件",
+                                                                        "无" if not cnt(page, "#ic_dev_verdict") else "有")
+        else:
+            REC.skip(P, "问题确认面板只读", "test1", "-", "-", "无问题数据（扫描产物，空库跳过）")
         # 验证测试集行内验证写入 → 还原
         s = FX.get("suite")
         if s:
@@ -1890,9 +2021,9 @@ def test_gs1_admin(ui):
                                                             "检查「保存指派」", "存在",
                                                             "存在" if has_btn(page, "保存指派") else "不存在")
         REC.skip(P, "指派责任人提交", "gs1_admin", "提交指派", "-", "会覆盖公司1 库真实负责人，不提交")
-        # 本方审批（自建申请，组织 ID 1=公司1）
+        # 本方审批（自建申请，组织 ID=公司1 的 vendors.seq，不硬编码）
         ap = f"e2e_gs1apply_{TS}"
-        st, _ = Api().post("/api/auth/apply", {"username": ap, "name": "E2E供应商审批", "org_id": "1",
+        st, _ = Api().post("/api/auth/apply", {"username": ap, "org_id": str(FX.get("gs1_seq") or "1"),
                                                "role": "test", "reason": "e2e", "password": "e2epass12345"})
         if st in (200, 201):
             goto(page, "#/vacct")
@@ -2113,7 +2244,10 @@ def gen_report():
     L.append("")
     L.append("## 数据残留与清理说明")
     L.append("")
-    L.append("- `test1` / `xj_dev` 密码为 **test12345678**（按测试前置要求重置；其余公共账号密码未动）。")
+    L.append("- 公共账号口令统一为 **123456**；因建号/改密 API 要求 ≥8 位，夹具新建或自愈失败的账号")
+    L.append(f"  会回退为夹具口令 `{FIXTURE_PW}`（见「夹具保证（自播种）」段落记录）。")
+    L.append("- 自播种：全新空库上 ensure_fixtures() 自动补齐 2 家供应商公司、全部测试账号、三阵营各 1 库 1 批次；")
+    L.append("  已有数据的库上全部幂等跳过。问题/用例/修复组/测试集为扫描解析产物、无手工创建 API，空库时相关场景 SKIP。")
     L.append("- 一次性数据：`e2e_apply_*` 申请单（1 条待审批留存，用于查询状态用例复跑）、审批通过/驳回的申请各 1 条、")
     L.append("  `e2e_u*` / `e2e_gs1u*` / `e2e_applyok_*` 账号已停用收尾（平台无删账号接口）；临时库/临时 PR/临时供应商公司/临时枚举已删除还原。")
     L.append("- 「立即备份」产生 1 个备份文件留存于 backups/（由 backup.keep 裁剪，属正常产物）。")
@@ -2144,10 +2278,8 @@ def guard(fn, *args):
 
 def main():
     print(f"== scanfix e2e @ {BASE} ==", flush=True)
-    # 前置：test1 / xj_dev 密码自愈
-    for u in ("test1", "xj_dev"):
-        if not ensure_password(u, "test12345678"):
-            print(f"!! {u} 密码自愈失败", flush=True)
+    # 前置：自播种夹具（空库补齐供应商/账号/库/批次；已有库上幂等跳过 + 账号口令自愈）
+    ensure_fixtures()
     discover()
 
     with sync_playwright() as pw:

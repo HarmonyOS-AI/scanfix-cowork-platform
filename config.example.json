@@ -64,7 +64,7 @@
     "pr_grouping": true,
     "auto_discover": false,
     "discover_org": "example-scan",
-    "discover_exclude": "rnt,build_in_harmonyos",
+    "discover_exclude": "rnt,build_in_harmonyos"
   },
   "opencode": {
     "bin": "opencode",

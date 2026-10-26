@@ -1,5 +1,8 @@
 # scanfix
 
+[![CI](https://github.com/HarmonyOS-AI/scanfix-cowork-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/HarmonyOS-AI/scanfix-cowork-platform/actions/workflows/ci.yml)
+[![codecov](https://codecov.io/gh/HarmonyOS-AI/scanfix-cowork-platform/graph/badge.svg)](https://codecov.io/gh/HarmonyOS-AI/scanfix-cowork-platform)
+
 VOD-SCAN 扫描修复协作平台：把「拉取扫描产物 → 展示 → 双角色确认 → 修复跟踪 → 验证闭环 → 原库 PR」整条协作链搬到线上。
 
 - **设计文档**（唯一设计依据）：[docs/scanfix-design.md](docs/scanfix-design.md)
