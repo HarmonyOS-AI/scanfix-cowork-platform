@@ -53,7 +53,6 @@ type FixCommitInput struct {
 	CommittedAt int64
 	Files       []string
 	DiffStat    string
-	DirectPush  bool // 未评审直推（同步打标，入库时落 direct_push 列）
 }
 
 // AddFixCommit 把 commit 插入指定组；groupID 为空时先建新组（标题取 message 首行）。
@@ -97,10 +96,10 @@ func (s *Store) AddFixCommit(ctx context.Context, libraryID, batchID, groupID st
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO fix_commits(id,fix_group_id,batch_id,sha,author_name,author_email,message,committed_at,files_changed,diff_stat,direct_push)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+		INSERT INTO fix_commits(id,fix_group_id,batch_id,sha,author_name,author_email,message,committed_at,files_changed,diff_stat)
+		VALUES(?,?,?,?,?,?,?,?,?,?)`,
 		newID(), groupID, batchID, in.SHA, nz(in.AuthorName), nz(in.AuthorEmail), nz(in.Message),
-		nzi64(in.CommittedAt), string(files), nz(in.DiffStat), b2i(in.DirectPush)); err != nil {
+		nzi64(in.CommittedAt), string(files), nz(in.DiffStat)); err != nil {
 		return false, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -196,14 +195,6 @@ func nzi64(n int64) any {
 		return nil
 	}
 	return n
-}
-
-// b2i bool 转 0/1（fix_commits.direct_push 等标记列）。
-func b2i(b bool) int {
-	if b {
-		return 1
-	}
-	return 0
 }
 
 // ResetBatchBaseline 清空批次基线与 head（force push 后由 admin 重置，下次同步重新定位产物基线）。

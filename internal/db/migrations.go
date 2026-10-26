@@ -685,36 +685,6 @@ var migrations = []migration{
 			return err
 		},
 	},
-	{
-		// fix_commits 加 direct_push（未评审直推标记，2026-10-26）：1=非评审人作者直接 push 上分支
-		// （first-parent --no-merges 链上的非 merge 提交且作者≠库评审人），PR 合入带入的不标。
-		// 打标只在同步入库时写，存量不回填（后续脚本按同口径补）。
-		ID: "0033_fix_commit_direct_push",
-		Up: func(ctx context.Context, d *sql.DB) error {
-			if _, err := d.ExecContext(ctx, `ALTER TABLE fix_commits ADD COLUMN direct_push INTEGER NOT NULL DEFAULT 0`); err != nil {
-				// 幂等：已存在该列则忽略（新库 schema 已含）
-				if strings.Contains(err.Error(), "duplicate column") {
-					return nil
-				}
-				return err
-			}
-			return nil
-		},
-	},
-	{
-		// scan_batches 加 direct_push_count（2026-10-26）：PR 驱动模式下 commit 不入库，
-		// 批次级直推计数是「未评审直推」的唯一落地（同步每轮按 baseline..branch first-parent 重算，自愈）。
-		ID: "0034_batch_direct_push_count",
-		Up: func(ctx context.Context, d *sql.DB) error {
-			if _, err := d.ExecContext(ctx, `ALTER TABLE scan_batches ADD COLUMN direct_push_count INTEGER NOT NULL DEFAULT 0`); err != nil {
-				if strings.Contains(err.Error(), "duplicate column") {
-					return nil
-				}
-				return err
-			}
-			return nil
-		},
-	},
 }
 
 // runMigrations 按 schema_migrations 台账幂等重放未应用的迁移；迁移前对当前库做 VACUUM INTO 快照。

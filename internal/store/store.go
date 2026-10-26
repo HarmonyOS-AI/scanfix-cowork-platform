@@ -284,7 +284,6 @@ type ScanBatch struct {
 	CreatedBy        string `json:"created_by"`
 	CreatedAt        int64  `json:"created_at"`
 	AutoRegistered   bool   `json:"auto_registered"` // 自动发现待人工确认（编辑保存即确认）
-	DirectPushCount  int    `json:"direct_push_count"` // 未评审直推数（同步刷新，0=无）
 }
 
 type BatchInput struct {
@@ -299,14 +298,14 @@ type BatchInput struct {
 const batchCols = `id,library_id,branch_name,COALESCE(framework_version,''),COALESCE(batch_date,''),
 	COALESCE(base_branch,''),COALESCE(head_sha,''),COALESCE(baseline_sha,''),
 	COALESCE(last_synced_at,0),COALESCE(sync_status,'pending'),COALESCE(sync_error,''),
-	COALESCE(created_by,''),created_at,COALESCE(auto_registered,0),COALESCE(product_path,''),COALESCE(pushed_by,''),COALESCE(direct_push_count,0)`
+	COALESCE(created_by,''),created_at,COALESCE(auto_registered,0),COALESCE(product_path,''),COALESCE(pushed_by,'')`
 
 func scanBatch(sc interface{ Scan(...any) error }) (*ScanBatch, error) {
 	var b ScanBatch
 	var autoReg int
 	if err := sc.Scan(&b.ID, &b.LibraryID, &b.BranchName, &b.FrameworkVersion, &b.BatchDate,
 		&b.BaseBranch, &b.HeadSHA, &b.BaselineSHA, &b.LastSyncedAt, &b.SyncStatus, &b.SyncError,
-		&b.CreatedBy, &b.CreatedAt, &autoReg, &b.ProductPath, &b.PushedBy, &b.DirectPushCount); err != nil {
+		&b.CreatedBy, &b.CreatedAt, &autoReg, &b.ProductPath, &b.PushedBy); err != nil {
 		return nil, err
 	}
 	b.AutoRegistered = autoReg != 0
@@ -882,13 +881,6 @@ func (s *Store) AutoRegisterLibrary(ctx context.Context, name, privateURL, upstr
 // SetBatchProductPath 落库自动探测的产物根前缀（不清 auto_registered）。
 func (s *Store) SetBatchProductPath(ctx context.Context, batchID, productPath string) error {
 	_, err := s.DB.ExecContext(ctx, `UPDATE scan_batches SET product_path=? WHERE id=?`, nz(productPath), batchID)
-	return err
-}
-
-// SetBatchDirectPushCount 刷新批次未评审直推计数（值未变不写，避免无谓触发 updated_at）。
-func (s *Store) SetBatchDirectPushCount(ctx context.Context, batchID string, n int) error {
-	_, err := s.DB.ExecContext(ctx,
-		`UPDATE scan_batches SET direct_push_count=? WHERE id=? AND direct_push_count != ?`, n, batchID, n)
 	return err
 }
 

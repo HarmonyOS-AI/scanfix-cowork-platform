@@ -38,7 +38,6 @@ type FixCommit struct {
 	CommittedAt int64    `json:"committed_at"`
 	Files       []string `json:"files_changed"`
 	DiffStat    string   `json:"diff_stat"`
-	DirectPush  bool     `json:"direct_push"` // 1=未评审直推（同步打标；PR 合入带入的不标）
 }
 
 // FixGroup 修复组（列表与详情共用）。
@@ -54,9 +53,8 @@ type FixGroup struct {
 	AIPrecheckResult string      `json:"ai_precheck_result"`
 	CreatedAt        int64       `json:"created_at"`
 	CommitCount      int         `json:"commit_count"`
-	DirectPushCount  int         `json:"direct_push_count"` // 组内未评审直推 commit 数（列表角标/筛选用）
-	BatchLabels      []string    `json:"batch_labels"`      // 覆盖批次（去重）
-	Authors          []string    `json:"authors"`           // 组内 commit 作者（去重，供列表页作者筛选）
+	BatchLabels      []string    `json:"batch_labels"` // 覆盖批次（去重）
+	Authors          []string    `json:"authors"`      // 组内 commit 作者（去重，供列表页作者筛选）
 	Commits          []FixCommit `json:"commits,omitempty"`
 	Links            []FixLink   `json:"links,omitempty"` // 组级关联
 	// PR 驱动组信息（source='pr'；spec docs/pr-driven-fixgroups.md）
@@ -66,8 +64,8 @@ type FixGroup struct {
 	PRBaseBranch  string `json:"pr_base_branch"` // 目标分支（并组后为代表值，完整列表经 upstream_prs 反查）
 	PRCommitCount int    `json:"pr_commit_count"`
 	PRStatus      string `json:"pr_status"` // 组内最新 PR 的状态（评审中/已合入/已关闭；无 PR 为空）
-	VendorID      string `json:"-"`         // 归属库供应商（writable 计算用，不下发）
-	Writable      bool   `json:"writable"`  // 当前身份对本行可写（权限 G4 下发；api 层按 CanWriteLibrary 填）
+	VendorID      string `json:"-"`        // 归属库供应商（writable 计算用，不下发）
+	Writable      bool   `json:"writable"` // 当前身份对本行可写（权限 G4 下发；api 层按 CanWriteLibrary 填）
 }
 
 var validTargetTypes = map[string]bool{
@@ -142,7 +140,6 @@ func (s *Store) queryFixGroups(ctx context.Context, cond string, args []any, wit
 		       COALESCE(g.dev_confirmed_by,''),COALESCE(g.dev_confirmed_at,0),
 		       COALESCE(g.ai_precheck_status,''),`+aiCol+`g.created_at,
 		       (SELECT COUNT(*) FROM fix_commits c WHERE c.fix_group_id=g.id AND c.deleted_at IS NULL),
-		       (SELECT COUNT(*) FROM fix_commits c WHERE c.fix_group_id=g.id AND c.deleted_at IS NULL AND COALESCE(c.direct_push,0)=1),
 		       COALESCE((SELECT GROUP_CONCAT(DISTINCT b.branch_name)
 		         FROM fix_commits c JOIN scan_batches b ON b.id=c.batch_id
 		         WHERE c.fix_group_id=g.id AND c.deleted_at IS NULL),''),
@@ -168,7 +165,7 @@ func (s *Store) queryFixGroups(ctx context.Context, cond string, args []any, wit
 		if withAIResult {
 			dest = append(dest, &g.AIPrecheckResult)
 		}
-		dest = append(dest, &g.CreatedAt, &g.CommitCount, &g.DirectPushCount, &labels, &authors,
+		dest = append(dest, &g.CreatedAt, &g.CommitCount, &labels, &authors,
 			&g.Source, &g.PRURL, &g.PRNumber, &g.PRBaseBranch, &g.PRCommitCount, &g.VendorID, &g.PRStatus)
 		if err := rows.Scan(dest...); err != nil {
 			return nil, err
@@ -218,7 +215,6 @@ func (s *Store) GetFixGroup(ctx context.Context, id string) (*FixGroup, error) {
 		       COALESCE(b.branch_name,''),
 		       c.sha,COALESCE(c.author_name,''),COALESCE(c.author_email,''),COALESCE(c.message,''),
 		       COALESCE(c.committed_at,0),COALESCE(c.files_changed,'[]'),COALESCE(c.diff_stat,''),
-		       COALESCE(c.direct_push,0),
 		       (COALESCE((SELECT TRIM(lib2.private_repo_url,'/') FROM scan_batches b2 JOIN libraries lib2 ON lib2.id=b2.library_id WHERE b2.id=c.batch_id),'') || '/commit/' || c.sha)
 		FROM fix_commits c LEFT JOIN scan_batches b ON b.id=c.batch_id
 		WHERE c.fix_group_id=? AND c.deleted_at IS NULL ORDER BY c.committed_at`, id)
@@ -230,12 +226,10 @@ func (s *Store) GetFixGroup(ctx context.Context, id string) (*FixGroup, error) {
 	for crows.Next() {
 		var cm FixCommit
 		var files string
-		var dp int
 		if err := crows.Scan(&cm.ID, &cm.FixGroupID, &cm.BatchID, &cm.BranchName, &cm.BatchLabel,
-			&cm.SHA, &cm.AuthorName, &cm.AuthorEmail, &cm.Message, &cm.CommittedAt, &files, &cm.DiffStat, &dp, &cm.CommitURL); err != nil {
+			&cm.SHA, &cm.AuthorName, &cm.AuthorEmail, &cm.Message, &cm.CommittedAt, &files, &cm.DiffStat, &cm.CommitURL); err != nil {
 			return nil, err
 		}
-		cm.DirectPush = dp != 0
 		_ = json.Unmarshal([]byte(files), &cm.Files)
 		if cm.Files == nil {
 			cm.Files = []string{}

@@ -125,56 +125,6 @@ func parseLog(s string) []Commit {
 	return commits
 }
 
-// FirstParentSHAs 分支 first-parent 链上的非 merge commit 集合（一次 rev-list 构建复用）。
-// 命中集合 = 直接 push 到该分支的提交；经 merge commit（PR 合入）带入的在第二父侧，不命中。
-// base 非空时限定 base..branch 窗口（扫描分支按产物基线收窄）；since>0 时按提交时间收窄
-// （全分支增量收集的同 since 窗口）。rev-list 不读 blob，partial clone 下无回源副作用。
-func (m *Mirror) FirstParentSHAs(ctx context.Context, mng *Manager, branch, base string, since int64) (map[string]bool, error) {
-	args := []string{"-C", m.Dir, "rev-list", "--first-parent", "--no-merges"}
-	if since > 0 {
-		args = append(args, fmt.Sprintf("--since=%d", since))
-	}
-	if base != "" {
-		args = append(args, base+".."+branch)
-	} else {
-		args = append(args, branch)
-	}
-	out, err := mng.run(ctx, "", args...)
-	if err != nil {
-		return nil, err
-	}
-	set := map[string]bool{}
-	for _, line := range strings.Split(string(out), "\n") {
-		if line = strings.TrimSpace(line); line != "" {
-			set[line] = true
-		}
-	}
-	return set, nil
-}
-
-// AuthorIsReviewer 评审人豁免：commit 作者经别名映射（git author name/email → 平台用户名，
-// 取不到再用原名/邮箱）等于该库评审人时，直推不算违规。大小写不敏感；reviewer 为空不豁免。
-func AuthorIsReviewer(c Commit, reviewer string, byGitAuthor map[string]string) bool {
-	reviewer = strings.ToLower(strings.TrimSpace(reviewer))
-	if reviewer == "" {
-		return false
-	}
-	for _, raw := range []string{c.AuthorName, c.AuthorEmail} {
-		k := strings.ToLower(strings.TrimSpace(raw))
-		if k == "" {
-			continue
-		}
-		if mapped := byGitAuthor[k]; mapped != "" {
-			if strings.ToLower(strings.TrimSpace(mapped)) == reviewer {
-				return true
-			}
-		} else if k == reviewer {
-			return true
-		}
-	}
-	return false
-}
-
 // IsFixCommitWithWhitelist 判定（设计 7.3 + 作者管控）：作者黑名单 → 作者白名单（空则放行）→ 前缀黑名单 → 纯产物目录跳过 → 其余入修复池。
 // 黑名单用于排除 VOD-SCAN 工具自身的开发提交（如 vodscan@local）；
 // 白名单用于只收我方开发的修复（匹配 author name 或 email，大小写不敏感）。

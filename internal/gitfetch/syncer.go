@@ -223,7 +223,7 @@ func (s *Syncer) effectiveAuthorWhitelist(ctx context.Context, lib store.Library
 }
 
 // SyncLibrary 手动单库同步（API 触发）：force=true——即使 head 未变也强制重解析产物
-// （解析器升级/数据修复后需要全量重刷的场景走这里）。
+//（解析器升级/数据修复后需要全量重刷的场景走这里）。
 func (s *Syncer) SyncLibrary(ctx context.Context, lib store.Library) error {
 	return s.syncLibrary(ctx, lib, true)
 }
@@ -239,12 +239,6 @@ func (s *Syncer) syncLibrary(ctx context.Context, lib store.Library, force bool)
 		return nil
 	}
 	effWl := s.effectiveAuthorWhitelist(ctx, lib)
-	// 直推判定的评审人豁免表（git author → 平台用户名）：取失败仅告警，该轮不做豁免（宁多标不漏标）
-	_, byGitAuthor, aliasErr := s.st.AliasMaps(ctx)
-	if aliasErr != nil {
-		slog.Warn("别名映射读取失败，本轮直推判定不做评审人豁免", "library", lib.Name, "err", aliasErr.Error())
-		byGitAuthor = nil
-	}
 	m, err := s.gm.Ensure(ctx, lib.MirrorName(), lib.PrivateRepoURL)
 	if err != nil {
 		return s.failBatches(ctx, batches, err)
@@ -256,11 +250,11 @@ func (s *Syncer) syncLibrary(ctx context.Context, lib store.Library, force bool)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		s.syncBatch(ctx, lib, m, b, effWl, byGitAuthor, force)
+		s.syncBatch(ctx, lib, m, b, effWl, force)
 	}
 	// 全分支增量收集（修复分支 fix_*、版本基分支直推的修复）
 	if s.allBranches && s.commitScan {
-		if err := s.syncAllBranches(ctx, lib, m, batches, effWl, byGitAuthor); err != nil {
+		if err := s.syncAllBranches(ctx, lib, m, batches, effWl); err != nil {
 			slog.Error("全分支增量收集失败", "library", lib.Name, "err", err.Error())
 		}
 	}
@@ -275,7 +269,7 @@ func (s *Syncer) syncLibrary(ctx context.Context, lib store.Library, force bool)
 
 // syncAllBranches 收集「登记扫描分支之外的所有分支」在批次基线时间之后的增量 commit。
 // 覆盖：fix_* 修复分支（PR 创建前推的 commit 也能收到）、版本基分支（0.82/master 等直推的修复）。
-func (s *Syncer) syncAllBranches(ctx context.Context, lib store.Library, m *Mirror, batches []store.ScanBatch, effWl []string, byGit map[string]string) error {
+func (s *Syncer) syncAllBranches(ctx context.Context, lib store.Library, m *Mirror, batches []store.ScanBatch, effWl []string) error {
 	registered := []string{}
 	var cutoff int64
 	for _, b := range batches {
@@ -314,12 +308,6 @@ func (s *Syncer) syncAllBranches(ctx context.Context, lib store.Library, m *Mirr
 			slog.Warn("分支增量收集失败，跳过", "library", lib.Name, "branch", br, "err", err.Error())
 			continue
 		}
-		// 直推判定：同一 since 窗口的 first-parent 集合一次构建复用；失败仅告警（该分支不打标不阻断）
-		fpSet, fpErr := m.FirstParentSHAs(ctx, s.gm, br, "", cutoff)
-		if fpErr != nil {
-			slog.Warn("分支直推集合构建失败，该分支不打直推标", "library", lib.Name, "branch", br, "err", fpErr.Error())
-			fpSet = nil
-		}
 		for _, c := range commits {
 			if !IsFixCommitWithWhitelist(c, s.excludePrefixes, s.excludeAuthors, effWl) {
 				continue
@@ -336,7 +324,6 @@ func (s *Syncer) syncAllBranches(ctx context.Context, lib store.Library, m *Mirr
 			in := store.FixCommitInput{
 				SHA: c.SHA, AuthorName: c.AuthorName, AuthorEmail: c.AuthorEmail,
 				Message: c.Subject, CommittedAt: c.CommittedAt, Files: c.Files, DiffStat: c.DiffStat,
-				DirectPush: fpSet[c.SHA] && !AuthorIsReviewer(c, lib.Reviewer, byGit),
 			}
 			var created bool
 			if s.AggregateCommit != nil {
@@ -441,7 +428,7 @@ func (s *Syncer) failBatches(ctx context.Context, batches []store.ScanBatch, err
 
 // syncBatch 同步单批次：检测 head 变化、定位产物基线、识别修复 commit、解析产物。
 // 快速路径（head 未变且上次 ok）只在 force（手动单库同步）时重解析产物。
-func (s *Syncer) syncBatch(ctx context.Context, lib store.Library, m *Mirror, b store.ScanBatch, effWl []string, byGit map[string]string, force bool) {
+func (s *Syncer) syncBatch(ctx context.Context, lib store.Library, m *Mirror, b store.ScanBatch, effWl []string, force bool) {
 	if err := s.st.SetBatchSyncing(ctx, b.ID); err != nil {
 		slog.Error("标记同步中失败", "batch", b.ID, "err", err.Error())
 		return
@@ -486,23 +473,6 @@ func (s *Syncer) syncBatch(ctx context.Context, lib store.Library, m *Mirror, b 
 			}
 		}
 		s.backfillPusher(ctx, m, b, b.BaselineSHA)
-		// 直推计数快速自检（head 未变也刷新，force push 改写历史可自愈）：
-		// rev-list 只读 commit 对象很便宜；集合非空才补 git log 明细
-		if b.BaselineSHA != "" {
-			if fpSet, ferr := m.FirstParentSHAs(ctx, s.gm, b.BranchName, b.BaselineSHA, 0); ferr == nil {
-				dpCount := 0
-				if len(fpSet) > 0 {
-					if cs, cerr := m.NewCommits(ctx, s.gm, b.BranchName, b.BaselineSHA); cerr == nil {
-						for _, c := range cs {
-							if fpSet[c.SHA] && IsFixCommitWithWhitelist(c, s.excludePrefixes, s.excludeAuthors, nil) && !AuthorIsReviewer(c, lib.Reviewer, byGit) {
-								dpCount++
-							}
-						}
-					}
-				}
-				_ = s.st.SetBatchDirectPushCount(ctx, b.ID, dpCount)
-			}
-		}
 		s.finish(ctx, b, head, b.BaselineSHA, 0, parseErr)
 		return
 	}
@@ -523,29 +493,10 @@ func (s *Syncer) syncBatch(ctx context.Context, lib store.Library, m *Mirror, b 
 		s.finish(ctx, b, head, baseline, 0, err)
 		return
 	}
-	// 未评审直推检测（commitScan 两种模式都跑）：first-parent 非 merge 集合 ∩ 非 chore ∩ 非评审人作者。
-	// 检测口径不套作者白名单（违规可能来自任何人）；rev-list 集合一次构建复用，失败仅告警不阻断。
-	var fpSet map[string]bool
-	if set, ferr := m.FirstParentSHAs(ctx, s.gm, b.BranchName, baseline, 0); ferr != nil {
-		slog.Warn("直推集合构建失败，本批次直推计数不刷新", "batch", b.BranchName, "err", ferr.Error())
-	} else {
-		fpSet = set
-	}
-	if fpSet != nil {
-		dpCount := 0
-		for _, c := range commits {
-			if fpSet[c.SHA] && IsFixCommitWithWhitelist(c, s.excludePrefixes, s.excludeAuthors, nil) && !AuthorIsReviewer(c, lib.Reviewer, byGit) {
-				dpCount++
-			}
-		}
-		if err := s.st.SetBatchDirectPushCount(ctx, b.ID, dpCount); err != nil {
-			slog.Warn("直推计数落库失败", "batch", b.BranchName, "err", err.Error())
-		}
-	}
 	var lastAt int64
 	var commitErr error
 	newFix := 0
-	if !s.commitScan { // PR 驱动模式：commit 不入库（产物解析照常，直推计数已在上面落库）
+	if !s.commitScan { // PR 驱动模式：不扫 commit（产物解析照常）
 		commits = nil
 	}
 	for _, c := range commits {
@@ -558,7 +509,6 @@ func (s *Syncer) syncBatch(ctx context.Context, lib store.Library, m *Mirror, b 
 		in := store.FixCommitInput{
 			SHA: c.SHA, AuthorName: c.AuthorName, AuthorEmail: c.AuthorEmail,
 			Message: c.Subject, CommittedAt: c.CommittedAt, Files: c.Files, DiffStat: c.DiffStat,
-			DirectPush: fpSet[c.SHA] && !AuthorIsReviewer(c, lib.Reviewer, byGit),
 		}
 		var created bool
 		var err error

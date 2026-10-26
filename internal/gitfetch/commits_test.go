@@ -1,12 +1,8 @@
 // 修复 commit 识别纯逻辑测试：三级判定（作者黑名单→白名单→前缀黑名单→纯产物目录）、
-// unquoteGitPath 八进制解码、parseLog 的 %x1e/%x1f + numstat 解析、直推 first-parent 集合。
+// unquoteGitPath 八进制解码、parseLog 的 %x1e/%x1f + numstat 解析。不起真 git 进程。
 package gitfetch
 
 import (
-	"context"
-	"os"
-	"os/exec"
-	"strings"
 	"testing"
 )
 
@@ -112,109 +108,5 @@ func TestParseLog(t *testing.T) {
 	// 空输入 → 空结果
 	if got := parseLog(""); len(got) != 0 {
 		t.Errorf("空输入应得空结果，实际 %v", got)
-	}
-}
-
-// newDirectPushTestRepo 临时仓：main 上 base → A(直推)，feat 分支 B 经 --no-ff merge 进 main，再 C(直推)。
-// 返回 mirror/manager 与各 sha。
-func newDirectPushTestRepo(t *testing.T) (*Mirror, *Manager, map[string]string) {
-	t.Helper()
-	dir := t.TempDir()
-	run := func(args ...string) string {
-		cmd := exec.Command("git", args...)
-		cmd.Dir = dir
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v: %s (%v)", args, out, err)
-		}
-		return string(out)
-	}
-	sha := func() string { return strings.TrimSpace(run("rev-parse", "HEAD")) }
-	run("init", "-q", "-b", "main", ".")
-	run("config", "user.email", "t@t")
-	run("config", "user.name", "t")
-	shas := map[string]string{}
-	write := func(name, content string) {
-		if err := os.WriteFile(dir+"/"+name, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	write("a.txt", "base\n")
-	run("add", ".")
-	run("commit", "-qm", "base")
-	shas["base"] = sha()
-	write("a.txt", "base\nA\n")
-	run("commit", "-qam", "fix A")
-	shas["A"] = sha()
-	run("checkout", "-qb", "feat")
-	write("b.txt", "B\n")
-	run("add", ".")
-	run("commit", "-qm", "fix B")
-	shas["B"] = sha()
-	run("checkout", "-q", "main")
-	run("merge", "-q", "--no-ff", "feat", "-m", "Merge PR: fix B")
-	write("c.txt", "C\n")
-	run("add", ".")
-	run("commit", "-qm", "fix C")
-	shas["C"] = sha()
-	return &Mirror{Dir: dir}, NewManager(t.TempDir(), "", "", ""), shas
-}
-
-// TestFirstParentSHAs 直推判定集合：直推的 A/C 在 first-parent --no-merges 链上，
-// 经 merge 带入的 B 不在；merge commit 本身被 --no-merges 排除；base..branch 窗口收窄生效。
-func TestFirstParentSHAs(t *testing.T) {
-	m, gm, shas := newDirectPushTestRepo(t)
-	ctx := context.Background()
-
-	set, err := m.FirstParentSHAs(ctx, gm, "main", "", 0)
-	if err != nil {
-		t.Fatalf("FirstParentSHAs: %v", err)
-	}
-	for _, k := range []string{"base", "A", "C"} {
-		if !set[shas[k]] {
-			t.Errorf("%s(%s) 应在 first-parent 集合中", k, shas[k])
-		}
-	}
-	if set[shas["B"]] {
-		t.Errorf("B(%s) 经 merge 带入，不应在 first-parent 集合中", shas["B"])
-	}
-
-	// base..main 窗口：base 本身被排除，窗口内直推仍在
-	win, err := m.FirstParentSHAs(ctx, gm, "main", shas["base"], 0)
-	if err != nil {
-		t.Fatalf("FirstParentSHAs 窗口: %v", err)
-	}
-	if win[shas["base"]] {
-		t.Error("base..main 窗口不应含 base 本身")
-	}
-	if !win[shas["A"]] || !win[shas["C"]] {
-		t.Error("窗口内直推 A/C 应命中")
-	}
-	if win[shas["B"]] {
-		t.Error("窗口内 merge 带入的 B 不应命中")
-	}
-}
-
-// TestAuthorIsReviewer 评审人豁免：别名映射命中/原名兜底/大小写不敏感/空 reviewer 不豁免。
-func TestAuthorIsReviewer(t *testing.T) {
-	byGit := map[string]string{"dev_zhang": "张三", "zhang@corp.com": "张三"}
-	cases := []struct {
-		name     string
-		c        Commit
-		reviewer string
-		want     bool
-	}{
-		{"映射命中", Commit{AuthorName: "dev_zhang"}, "张三", true},
-		{"映射命中邮箱", Commit{AuthorEmail: "zhang@corp.com"}, "张三", true},
-		{"未映射原名兜底", Commit{AuthorName: "李四"}, "李四", true},
-		{"大小写不敏感", Commit{AuthorName: "Dev_Zhang"}, "张三", true},
-		{"映射到他人", Commit{AuthorName: "dev_zhang"}, "王五", false},
-		{"未映射非本人", Commit{AuthorName: "李四"}, "张三", false},
-		{"空 reviewer 不豁免", Commit{AuthorName: "张三"}, "", false},
-	}
-	for _, tc := range cases {
-		if got := AuthorIsReviewer(tc.c, tc.reviewer, byGit); got != tc.want {
-			t.Errorf("%s: AuthorIsReviewer = %v, want %v", tc.name, got, tc.want)
-		}
 	}
 }

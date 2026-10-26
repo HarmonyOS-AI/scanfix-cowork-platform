@@ -44,7 +44,6 @@ CREATE TABLE IF NOT EXISTS scan_batches (
   created_by        TEXT,
   created_at        INTEGER NOT NULL DEFAULT (strftime('%s','now')),
   auto_registered   INTEGER NOT NULL DEFAULT 0, -- 1=自动发现待人工确认（编辑保存即确认）
-  direct_push_count INTEGER NOT NULL DEFAULT 0, -- 未评审直推数（first-parent 非 merge 提交，非评审人作者；同步每轮刷新）
   updated_at        INTEGER NOT NULL DEFAULT (strftime('%s','now')),
   deleted_at        INTEGER
 );
@@ -279,7 +278,6 @@ CREATE TABLE IF NOT EXISTS fix_commits (
   committed_at   INTEGER,
   files_changed  TEXT,                       -- JSON 数组
   diff_stat      TEXT,
-  direct_push    INTEGER NOT NULL DEFAULT 0, -- 1=未评审直推（非评审人作者直接 push 上分支，未经 PR 合入；迁移 0033）
   created_at     INTEGER NOT NULL DEFAULT (strftime('%s','now')),
   updated_at     INTEGER NOT NULL DEFAULT (strftime('%s','now')),
   deleted_at     INTEGER
