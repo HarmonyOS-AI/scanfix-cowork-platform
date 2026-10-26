@@ -533,13 +533,13 @@ paths:
   /api/fix-groups:
     get:
       tags: [修复组]
-      summary: 修复组列表（?library_id=&status=，status 为中文取值 待确认|修复中|修复完成）
+      summary: 修复组列表（?library_id=&status=，status 为中文取值 待确认|修复中|修复完成；行带 direct_push_count 未评审直推计数）
       responses:
         '200': { description: 组数组 }
   /api/fix-groups/{id}:
     get:
       tags: [修复组]
-      summary: 修复组详情（commits + 组级 links + commit 覆盖）
+      summary: 修复组详情（commits + 组级 links + commit 覆盖；commit 带 direct_push 未评审直推标记）
       responses:
         '200': { description: '{group, commit_overrides}' }
     put:

@@ -39,6 +39,7 @@ function extractLine(src, marker) {
 
 const code = [
   extractFn(SRC, 'function esc('),
+  extractLine(SRC, 'const tag ='),
   extractLine(SRC, 'const jsStr ='),
   extractLine(SRC, 'const canDev ='),
   extractLine(SRC, 'const isVendor ='),
@@ -54,6 +55,7 @@ const code = [
   extractFn(SRC, 'function batchTabCount('),
   extractFn(SRC, 'function pageSlice('),
   extractFn(SRC, 'function fgCandItemsHTML('),
+  extractFn(SRC, 'function directPushTag('),
 ].join('\n');
 
 // 每个用例一个干净沙盒（PG/me 等全局态隔离）。
@@ -68,7 +70,7 @@ function makeSandbox(overrides = {}) {
     ...overrides,
   });
   vm.runInContext(
-    code + '\nglobalThis.__f = { esc, jsStr, ptypeOptions, ptypeLabel, ptypeSelectHTML, addPtypeQuick, aliasName, batchLabelsText, dashAgg, tabDataKey, batchTabCount, pageSlice, fgCandItemsHTML };',
+    code + '\nglobalThis.__f = { esc, jsStr, ptypeOptions, ptypeLabel, ptypeSelectHTML, addPtypeQuick, aliasName, batchLabelsText, dashAgg, tabDataKey, batchTabCount, pageSlice, fgCandItemsHTML, directPushTag };',
     ctx,
   );
   return ctx;
@@ -358,4 +360,13 @@ test('fgCandItemsHTML：已选勾中、标题/key 转义、空候选占位', () 
   assert.ok(!/value="id-1"[^>]*checked/.test(out), '未选候选不带 checked');
   const empty = makeSandbox({ PG: { fgCand: {}, fgLinks: {} } }).__f;
   assert.ok(empty.fgCandItemsHTML('whitebox_finding').includes('无候选'), '空候选渲染占位');
+});
+
+// ---------- directPushTag ----------
+
+test('directPushTag：0 不渲染，1 单词条，>1 带计数，红色 t-bad', () => {
+  const { directPushTag } = makeSandbox().__f;
+  assert.equal(directPushTag(0), '');
+  assert.equal(directPushTag(1), '<span class="tag t-bad">未评审直推</span>');
+  assert.equal(directPushTag(3), '<span class="tag t-bad">3 个未评审直推</span>');
 });

@@ -141,6 +141,7 @@ upstream_prs + audit_log + user_aliases（人员别名）+ app_settings（运行
 - **PR 细节**：PR URL 形态归一（/pulls/ 与 /merge_requests/ 统一，消双行）；人工录入 PR 建组时即拉 commit 数（否则组 commit 列恒 0）+ 自动建组/挂组（同 URL 复用→同标题并入→新建，与自动拉取同口径）；删除 PR 联动修复组（组内无其他存活 PR：未确认组连组软删、已确认组回退修复中，审计带 group_action）；多包仓 PR 归属增强（目标分支→包名→作者→名册→子库责任人→改动文件路径判包，多候选不判，pickOwnerLib 纯函数）。
 - **SQLite 并发**：SQLITE_BUSY 曾试 MaxOpenConns(1) 失败回退（自死锁），busy_timeout 30s→120s 吸收写竞争。
 - **性能批（4cfdd13）**：导出 N+1 批量化、聚合候选按库缓存、git cat-file --batch 长驻批读、mirror 探测单轮缓存、GitCode 429/5xx 退避与仓间节流、listPRCommits 按需下沉、premigrate 快照纳入裁剪（留 5 份）、预审候选查询合并、列表去 raw（灰盒改 class_name 单列）；前端批次页四 tab 懒加载+客户端分页（50/页）、修复组候选面板懒渲染+防抖、四页排序纯重渲不 refetch。
+- **未评审直推检测**（2026-10-26，迁移 0033/0034）：规则=非评审人开发者不允许直推，必须 PR 由评审人合入（GitCode 侧已由用户调整角色权限收口）。判定=批次分支 `rev-list --first-parent --no-merges baseline..branch` 集合 ∩ 非 chore ∩ 作者≠库评审人（`AuthorIsReviewer`，AliasMaps 映射比对）——PR 合入带入的 commit 在第二父侧不命中。PR 驱动模式 commit 不入库，批次级计数 `scan_batches.direct_push_count` 每轮同步（含 head 未变快速路径）重算自愈；commit_scan 模式下另有 `fix_commits.direct_push` 行级标记。展示：批次页头红条 + admin 批次表「未评审直推」列 + 库管理内嵌批次行/工作台批次 tag 变红 + 修复组 commit 红标与列表筛选。
 - **工作台**：统计卡随筛选聚合刷新（确认问题/PR/三类用例待测试数与进度等 8 张一行）；四类条目顺序统一为黑盒→灰盒→白盒用例→白盒问题（统计卡/批次 tab/过程矩阵/文案）；库列链接行 `../` 格式折行。
 
 **遗留待办**：commit_author_whitelist 待用户提供我方 git author 清单配生产；feature-gap（暂缓）；待确认通知提醒；PR 驱动修复组灰度观察；UX 清单 `todo/20260911.md` 按 T0（8 条正确性）→T1（4 条卡死/草稿）→T2 专项包 顺序修（#25/#86/#10 曾误标已修，实际未修，列入 T0）。

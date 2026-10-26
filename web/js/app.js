@@ -556,6 +556,8 @@ function aiPrecheckTag(s) {
   return tag('t-gray', '未预审');
 }
 const sha8 = (s) => (s ? esc(String(s).slice(0, 8)) : '—');
+// directPushTag 未评审直推红色角标：n>0 时展示（commit 行传 0/1，组级传直推计数）
+function directPushTag(n) { return n > 0 ? tag('t-bad', n > 1 ? `${n} 个未评审直推` : '未评审直推') : ''; }
 // 仅放行 http(s) 链接，防 javascript: scheme XSS
 const safeUrl = (u) => (/^https?:\/\//i.test(u || '') ? u : '');
 const emptyRow = (cols) => `<tr><td colspan="${cols}" class="empty">暂无数据</td></tr>`;
@@ -1167,7 +1169,7 @@ function renderDash(_s) {
           path: '../' + (l.private_repo_url || '').replace(/^https?:\/\/gitcode\.com\/[^/]+\//, '') +
             ((batches.find((x) => x.product_path) || {}).product_path ? '/' + batches.find((x) => x.product_path).product_path : ''),
           batchTags: batches.length
-            ? `<div class="btags">${batches.map((x) => `<span class="tag t-pri btag" title="${esc(x.branch_name)}" style="cursor:pointer" onclick="event.stopPropagation();go('#/batch/${x.id}')">${esc(x.branch_name)}</span>`).join('')}</div>`
+            ? `<div class="btags">${batches.map((x) => `<span class="tag ${(x.direct_push_count || 0) > 0 ? 't-bad' : 't-pri'} btag" title="${esc(x.branch_name)}${(x.direct_push_count || 0) > 0 ? `（含 ${x.direct_push_count} 个未评审直推）` : ''}" style="cursor:pointer" onclick="event.stopPropagation();go('#/batch/${x.id}')">${esc(x.branch_name)}</span>`).join('')}</div>`
             : '<span class="mono">—</span>',
           // 推送人：一库多批次时去重展示（套作者别名映射，与修复组作者口径一致）
           pushers: [...new Set(batches.map((x) => x.pushed_by).filter(Boolean))].map((n) => esc(aliasName(n))).join('、'),
@@ -1396,6 +1398,7 @@ async function pageBatch(batchId) {
         <div class="tab" data-btab="confirm" onclick="switchBatchTab('confirm')">确认问题 <span class="badge" id="btabN-confirm">${batchTabCount('confirm')}</span></div>
       </div>
       ${b.sync_status === 'failed' ? `<div class="hint">⚠ 本批次同步失败（${esc(b.sync_error || '未知原因')}），四类条目可能无数据或停留在旧数据。修复后可在 admin 页重新同步；force push 导致的基线失效可用重置基线接口。</div>` : ''}
+      ${(b.direct_push_count || 0) > 0 ? `<div class="hint" style="border-color:var(--bad);color:var(--bad)">⚠ 该分支存在 <b>${b.direct_push_count}</b> 个未经评审人合入的直接 push（规则：非评审人开发者必须走 PR 由评审人合入）。请到仓内核对提交记录并追责。</div>` : ''}
       <div id="batchTabBody"></div>`);
     switchBatchTab(PG.batchTab);
   } catch (err) { pageError(err); }
@@ -3115,7 +3118,7 @@ async function deleteCaseFoundIssue(id, key) {
 }
 
 // ==================== 6. 修复组列表 #/fixgroups ====================
-PG.fgFilter = PG.fgFilter || { library_id: '', lib_type: '', vendor: '', tags: [], status: [], ai: [], source: [], prst: [], q: '', author: '', batch: '', reviewer: '', sort: 'created_at', desc: true };
+PG.fgFilter = PG.fgFilter || { library_id: '', lib_type: '', vendor: '', tags: [], status: [], ai: [], source: [], prst: [], dp: [], q: '', author: '', batch: '', reviewer: '', sort: 'created_at', desc: true };
 const FG_AI_OPTS = [['done', '已预审'], ['pending', '预审中'], ['failed', '预审失败'], ['none', '未预审']];
 // FG_COLUMNS 修复组列定义
 const FG_COLUMNS = [
@@ -3132,7 +3135,7 @@ const FG_COLUMNS = [
       ? `<div class="btags tight">${(g.batch_labels || []).map((b) => `<span class="tag t-gray btag">${esc(b)}</span>`).join('')}</div>`
       : '<span class="mono">—</span>') },
   { key: 'authors', label: '作者', sortable: true, sortVal: (g) => (g.authors || []).join(','), render: (g) => (g.authors || []).map((a) => `<div class="own-row">${esc(aliasName(a))}</div>`).join('') || '<span class="mono">—</span>' },
-  { key: 'commit_count', label: 'commit', sortable: true, cls: 'mono num-col', sortVal: (g) => g.source === 'pr' ? g.pr_commit_count : g.commit_count, render: (g) => String(g.source === 'pr' ? g.pr_commit_count : g.commit_count) },
+  { key: 'commit_count', label: 'commit', sortable: true, cls: 'mono num-col', sortVal: (g) => g.source === 'pr' ? g.pr_commit_count : g.commit_count, render: (g) => String(g.source === 'pr' ? g.pr_commit_count : g.commit_count) + (g.direct_push_count ? ' ' + directPushTag(g.direct_push_count) : '') },
   { key: 'ai', label: 'AI 预审', sortable: true, sortVal: (g) => g.ai_precheck_status || '', render: (g) => aiPrecheckTag(g.ai_precheck_status) },
   { key: 'status', label: '修复状态', sortable: true, sortVal: (g) => g.status, render: (g) => statusTag(g.status) + confirmSub(g.dev_confirmed_by, g.dev_confirmed_at) },
   { key: 'created_at', label: '聚合时间', sortable: true, sortVal: (g) => g.created_at, cls: 'mono muted', render: (g) => fmtTime(g.created_at) },
@@ -3175,6 +3178,7 @@ function renderFixGroups(_s) {
       (!ff.status.length || ff.status.includes(g.status)) &&
       (!ff.source.length || ff.source.includes(g.source || 'commit')) &&
       (!ff.prst || !ff.prst.length || ff.prst.includes(g.pr_status || '')) &&
+      (!ff.dp || !ff.dp.length || (g.direct_push_count || 0) > 0) &&
       (!ff.ai.length || ff.ai.some((v) => v === 'none' ? !g.ai_precheck_status : g.ai_precheck_status === v)) &&
       (!ff.library_id || g.library_id === ff.library_id) &&
       (!ff.lib_type || lt[g.library_id] === ff.lib_type) &&
@@ -3197,6 +3201,7 @@ function renderFixGroups(_s) {
         ${fItem('AI 预审', msHTML('fg_ai', FG_AI_OPTS, ff.ai))}
         ${fItem('来源', msHTML('fg_source', [['pr', 'PR 驱动'], ['commit', '扫描']], ff.source))}
         ${fItem('PR 状态', msHTML('fg_prst', ['评审中', '已合入', '已关闭'], ff.prst || []))}
+        ${fItem('直推', msHTML('fg_dp', [['1', '含未评审直推']], ff.dp || []))}
         ${fItem('作者', `<input type="text" id="fg_author" style="width:110px" value="${esc(ff.author || '')}">`)}
         ${fItem('批次分支', `<input type="text" id="fg_batch" style="width:120px" value="${esc(ff.batch || '')}">`)}
         ${fItem('关键字', `<input type="text" id="fg_q" placeholder="组标题" style="width:150px" value="${esc(ff.q || '')}">`)}
@@ -3223,6 +3228,7 @@ function renderFixGroups(_s) {
       ff.tags = msValue(null, 'fg_tags');
       ff.status = msValue(null, 'fg_status'); ff.ai = msValue(null, 'fg_ai'); ff.source = msValue(null, 'fg_source');
       ff.prst = msValue(null, 'fg_prst');
+      ff.dp = msValue(null, 'fg_dp');
       ff.author = document.getElementById('fg_author').value.trim();
       ff.batch = document.getElementById('fg_batch').value.trim();
       ff.q = document.getElementById('fg_q').value.trim();
@@ -3238,7 +3244,7 @@ function renderFixGroups(_s) {
       } catch (err) { alert(err.message); }
     };
     document.getElementById('fgClear').onclick = () => {
-      PG.fgFilter = { library_id: '', lib_type: '', vendor: '', tags: [], status: [], ai: [], source: [], prst: [], q: '', author: '', batch: '', reviewer: '', sort: ff.sort, desc: ff.desc };
+      PG.fgFilter = { library_id: '', lib_type: '', vendor: '', tags: [], status: [], ai: [], source: [], prst: [], dp: [], q: '', author: '', batch: '', reviewer: '', sort: ff.sort, desc: ff.desc };
       pageFixGroups();
     };
     bindEnter(['fg_author', 'fg_batch', 'fg_q'], apply);
@@ -3306,7 +3312,7 @@ async function pageFixGroup(id) {
       <div class="commit">
         <div class="msg">${esc(c.message)}</div>
         <div class="meta"><span>分支 <b>${esc(c.branch_name)}</b>（批次 ${esc(c.batch_label)}）</span>
-          <a class="mono" href="${esc(c.commit_url)}" target="_blank" rel="noopener noreferrer" title="查看 commit 详情">${sha8(c.sha)}</a><span>${esc(aliasName(c.author_name))} · ${fmtTime(c.committed_at)}</span>
+          <a class="mono" href="${esc(c.commit_url)}" target="_blank" rel="noopener noreferrer" title="查看 commit 详情">${sha8(c.sha)}</a><span>${esc(aliasName(c.author_name))} · ${fmtTime(c.committed_at)}</span>${c.direct_push ? ' ' + directPushTag(1) : ''}
           <span class="mono">${(c.files_changed || []).length} 文件 · ${esc(c.diff_stat || '')}</span>
           <div class="spacer"></div>
           ${editable ? `<button class="btn btn-sm" onclick="moveCommitOut('${c.id}')">移出</button>` : ''}</div>
@@ -4225,6 +4231,7 @@ const ADM_BATCH_COLUMNS = [
   { key: 'pushed_by', label: '推送人', sortable: true, sortVal: (b) => b.pushed_by || '', render: (b) => b.pushed_by ? esc(aliasName(b.pushed_by)) : '<span class="mono">—</span>' },
   { key: 'last_synced_at', label: '上次同步', sortable: true, sortVal: (b) => b.last_synced_at || 0, cls: 'mono muted', render: (b) => fmtTime(b.last_synced_at) },
   { key: 'sync_status', label: '状态', sortable: true, sortVal: (b) => b.sync_status || '', render: (b) => syncStatusTag(b.sync_status) },
+  { key: 'direct_push_count', label: '未评审直推', sortable: true, sortVal: (b) => b.direct_push_count || 0, render: (b) => (b.direct_push_count || 0) > 0 ? tag('t-bad', `${b.direct_push_count} 个`) : '<span class="mono">—</span>' },
   { key: 'sync_error', label: '错误', cls: 'mono', title: (b) => b.sync_error || '', render: (b) => `<span style="font-size:11px">${esc((b.sync_error || '—').slice(0, 40))}</span>` },
   { key: '_act', label: '', always: true, render: (b) => isViewer() ? '' : `
     <button class="btn btn-sm" onclick="openEditBatch('${b.id}')">编辑</button>
@@ -4302,7 +4309,7 @@ function renderAdmin(_s) {
     }).join('');
     const batchRow = (b) => `<tr style="background:var(--gray-bg)">
       <td class="mono" colspan="2" style="padding-left:34px"><span class="link btag" title="${esc(b.branch_name)}" onclick="go('#/batch/${b.id}')">${esc(b.branch_name)}</span>
-        ${b.auto_registered ? ' ' + tag('t-warn', '自动发现·待确认') : ''}</td>
+        ${b.auto_registered ? ' ' + tag('t-warn', '自动发现·待确认') : ''}${(b.direct_push_count || 0) > 0 ? ' ' + tag('t-bad', `未评审直推 ${b.direct_push_count}`) : ''}</td>
       <td class="mono" style="font-size:11px">${esc(b.framework_version || '—')} · ${esc(b.batch_date || '—')}${b.product_path ? ' · ' + esc(b.product_path) : ''}</td>
       <td style="font-size:12px;white-space:nowrap">${b.pushed_by ? esc(aliasName(b.pushed_by)) : '<span class="mono">—</span>'}</td>
       <td class="mono">${fmtTime(b.last_synced_at)}</td>
