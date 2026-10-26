@@ -3182,6 +3182,25 @@ function renderFixGroups(_s) {
       (!ff.batch || (g.batch_labels || []).join(' ').toLowerCase().includes(ff.batch.toLowerCase())) &&
       (!ff.q || g.title.toLowerCase().includes(ff.q.toLowerCase())));
     const sorted = applyClientSort(list, FG_COLUMNS, ff);
+    // 按库分组排列（与目标库 PR 页同款）：组间按「组内最新活动（updated_at/created_at）」降序，
+    // 组头可点击折叠（折叠态存 PG.fgGrpCollapsed，会话内有效）；组内沿用当前排序
+    PG.fgGrpCollapsed = PG.fgGrpCollapsed || {};
+    const byLib = new Map();
+    sorted.forEach((g) => {
+      const k = g.library_name || '(未知库)';
+      if (!byLib.has(k)) byLib.set(k, []);
+      byLib.get(k).push(g);
+    });
+    const fgGroups = [...byLib.entries()].map(([k, g]) => ({
+      k, g, latest: Math.max(0, ...g.map((x) => x.updated_at || x.created_at || 0)),
+    }));
+    fgGroups.sort((a, b) => b.latest - a.latest || a.k.localeCompare(b.k, 'zh'));
+    const groupedRows = [];
+    fgGroups.forEach(({ k, g }) => {
+      const collapsed = !!PG.fgGrpCollapsed[k];
+      groupedRows.push({ __grp: k, __n: g.length, __collapsed: collapsed });
+      if (!collapsed) groupedRows.push(...g);
+    });
     renderIntoS(_s, `
       <div class="hint" style="display:flex;align-items:center">修复组两个来源：<b>PR 驱动</b>（目标仓白名单 PR 自动建组，同标题跨分支自动并组，merged 自动修复完成）；<b>扫描聚合</b>（存量，私仓 commit 同作者 + 72h 窗口 + 标题/文件相似）。组级一次确认，组内继承关联。
         <div class="spacer"></div>
@@ -3209,12 +3228,16 @@ function renderFixGroups(_s) {
       <div class="card">
         <div class="card-h"><b>修复组 <span class="mono" style="font-weight:400">${list.length} / ${groups.length} 组</span></b></div>
         <div class="card-b" style="padding:0" id="fgTableBox">
-        ${tableHTML('fixgroups', FG_COLUMNS, sorted, ff)}
+        ${tableHTML('fixgroups', FG_COLUMNS, groupedRows, ff)}
         </div>
       </div>`);
     if (_s !== PG._seq) return;
     bindMS(document.getElementById('content'));
     bindSort(document.getElementById('fgTableBox'), ff, renderFixGroups);
+    // 组头点击折叠/展开（纯重渲，不 refetch）
+    document.querySelectorAll('#fgTableBox .grp-row').forEach((tr) => {
+      tr.onclick = () => { const k = tr.dataset.grp; PG.fgGrpCollapsed[k] = !PG.fgGrpCollapsed[k]; renderFixGroups(); };
+    });
     const apply = () => {
       ff.library_id = document.getElementById('fg_lib').value;
       ff.lib_type = document.getElementById('fg_type').value;
