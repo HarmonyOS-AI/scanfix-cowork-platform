@@ -1,0 +1,62 @@
+# e2e 夜间全量回归：全新空库上起服务（e2e.py 自播种夹具），跑 161 场景。
+# 不挡合入，失败后靠 GitHub 通知暴露；报告上传为 artifact。
+name: e2e-nightly
+
+on:
+  schedule:
+    - cron: '17 18 * * *' # 北京时间 02:17（UTC+8），与同步任务 02:30 错开
+  workflow_dispatch:
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: 安装 Playwright
+        run: |
+          pip install playwright
+          playwright install --with-deps chromium
+
+      - name: 构建并起服务（空库）
+        run: |
+          go build -o /tmp/scanfix-ci ./cmd/server
+          mkdir -p /tmp/scanfix-e2e
+          python3 - <<'EOF'
+          import json
+          cfg = json.load(open('config.example.json'))
+          cfg['server']['addr'] = ':8082'
+          cfg['server']['db_path'] = '/tmp/scanfix-e2e/app.db'
+          cfg['server']['backup_dir'] = '/tmp/scanfix-e2e/backups'
+          json.dump(cfg, open('/tmp/scanfix-e2e/config.json', 'w'), ensure_ascii=False, indent=2)
+          EOF
+          nohup /tmp/scanfix-ci -config /tmp/scanfix-e2e/config.json > /tmp/scanfix-e2e/server.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf -o /dev/null http://localhost:8082/ && break || sleep 1; done
+
+      - name: 分支（条件双侧）覆盖率棘轮
+        run: ./scripts/check-branch-coverage.sh
+
+      - name: 全量 e2e
+        run: python3 test-report/e2e.py
+        env:
+          SCANFIX_BASE: http://localhost:8082
+
+      - name: 上传报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-report
+          path: |
+            test-report/README.md
+            test-report/results.json
+            /tmp/scanfix-e2e/server.log
+          retention-days: 14

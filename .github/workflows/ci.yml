@@ -1,0 +1,66 @@
+# CI 门禁：push 到 main 与所有 PR 必跑。
+# 设计：轻量快速（<3min），挡低级错误与覆盖率回退；重型 e2e 走 e2e-nightly.yml。
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # 变更文件列表（gofmt 增量检查）需要完整历史
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # gofmt 只卡变更文件（存量历史遗留不溯及；新代码必须格式化）
+      - name: gofmt（变更文件）
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE="${{ github.event.pull_request.base.sha }}"
+          else
+            BASE="${{ github.event.before }}"
+          fi
+          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
+            echo "无基线（新分支首推），跳过增量 gofmt"; exit 0
+          fi
+          CHANGED=$(git diff --name-only "$BASE" "${{ github.sha }}" -- '*.go' || true)
+          if [ -z "$CHANGED" ]; then echo "无 Go 变更"; exit 0; fi
+          BAD=$(echo "$CHANGED" | xargs gofmt -l)
+          if [ -n "$BAD" ]; then echo "gofmt 不通过:"; echo "$BAD"; exit 1; fi
+          echo "gofmt 通过"
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go build（本机 + linux 部署目标交叉编译）
+        run: |
+          go build ./...
+          GOOS=linux GOARCH=amd64 go build ./...
+
+      - name: go test -race + 覆盖率棘轮
+        run: COVER_OUT=coverage.out ./scripts/check-coverage.sh
+
+      - name: 前端纯函数测试
+        run: node --test 'test/**/*.test.js'
+
+      # Codecov 上传（分支/部分覆盖分析在 Codecov 侧看；私有仓需 CODECOV_TOKEN secret，未配置时不挡 CI）
+      - name: 上传覆盖率到 Codecov
+        if: always()
+        uses: codecov/codecov-action@v5
+        with:
+          files: coverage.out
+          token: ${{ secrets.CODECOV_TOKEN }}
+          fail_ci_if_error: false
+          disable_search: true
