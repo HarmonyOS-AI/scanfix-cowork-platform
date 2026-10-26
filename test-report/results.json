@@ -1,7 +1,7 @@
 {
  "base": "http://localhost:8082",
- "started": "2026-10-26T20:12:28.466057",
- "finished": "2026-10-26T20:12:46.600131",
+ "started": "2026-10-26T21:38:17.470976",
+ "finished": "2026-10-26T21:38:35.284734",
  "counts": {
   "PASS": 256,
   "FAIL": 0,
@@ -132,9 +132,9 @@
    "page": "登录页",
    "scenario": "申请账号",
    "role": "未登录",
-   "action": "提交申请 e2e_apply_201228",
+   "action": "提交申请 e2e_apply_213817",
    "expected": "返回查询码",
-   "actual": "申请已提交，等待管理员审批。 查询码（仅此一次展示，请保存）：nrM95fyS63 可凭「用户名+查询码」在「查询申请状态」查看进度。",
+   "actual": "申请已提交，等待管理员审批。 查询码（仅此一次展示，请保存）：nHZz2592PU 可凭「用户名+查询码」在「查询申请状态」查看进度。",
    "result": "PASS",
    "note": ""
   },
@@ -264,7 +264,7 @@
    "role": "admin",
    "action": "GET /api/export/libraries.xlsx",
    "expected": "200 + xlsx",
-   "actual": "HTTP 200 len=13317",
+   "actual": "HTTP 200 len=13308",
    "result": "PASS",
    "note": ""
   },
@@ -564,7 +564,7 @@
    "role": "admin",
    "action": "打开 F-01-01",
    "expected": "用例内容渲染",
-   "actual": "← 返回 ‹ 上一条 下一条 › F-01-01 黑盒用例 L0 — 用例内容与确认 修复与验证 时间线 引擎实例全局唯",
+   "actual": "← 返回 ‹ 上一条 下一条 › F-01-01 黑盒用例 L0 用例内容与确认 修复与验证 时间线 引擎实例全局唯一 ",
    "result": "PASS",
    "note": ""
   },
@@ -594,7 +594,7 @@
    "role": "admin",
    "action": "打开 GB-C01-001",
    "expected": "用例内容渲染",
-   "actual": "← 返回 ‹ 上一条 下一条 › GB-C01-001 灰盒用例 — — 用例内容与确认 修复与验证 时间线 网络不可达",
+   "actual": "← 返回 ‹ 上一条 下一条 › GB-C01-001 灰盒用例 — 用例内容与确认 修复与验证 时间线 网络不可达时失",
    "result": "PASS",
    "note": ""
   },
@@ -654,7 +654,7 @@
    "role": "admin",
    "action": "用例 F-01-01 转出",
    "expected": "跳到新问题详情（P-NNN 编号）",
-   "actual": "← 返回 ‹ 上一条 下一条 › 126 / 126 P-016 用例发现 待修复 删除问题 e2e转出_201228 归属： ImageKnife SDK 用",
+   "actual": "← 返回 ‹ 上一条 下一条 › 126 / 126 P-017 用例发现 待修复 删除问题 e2e转出_213817 归属： ImageKnife SDK 用",
    "result": "PASS",
    "note": ""
   },
@@ -844,7 +844,7 @@
    "role": "admin",
    "action": "POST /api/upstream-prs",
    "expected": "201 且响应带 fix_group_id",
-   "actual": "HTTP 201 gid=478c2fcb",
+   "actual": "HTTP 201 gid=f1563557",
    "result": "PASS",
    "note": ""
   },
@@ -1014,7 +1014,7 @@
    "role": "admin",
    "action": "改状态=已关闭/原库测试=通过",
    "expected": "状态生效",
-   "actual": "{\"id\": \"a1fb53a8-54cf-41cb-bbdd-259fdde253e1\", \"library_id\": \"9123622e-edee-4410-89d1-1fe5a1fa49f5\", \"library_name\": \"oh",
+   "actual": "{\"id\": \"80015690-d12c-4854-8c4a-00b8ee647b2e\", \"library_id\": \"9123622e-edee-4410-89d1-1fe5a1fa49f5\", \"library_name\": \"oh",
    "result": "PASS",
    "note": ""
   },
@@ -1092,7 +1092,7 @@
    "page": "平台配置 #/listconf",
    "scenario": "问题类型新增",
    "role": "admin",
-   "action": "加类型 e2e类型201228",
+   "action": "加类型 e2e类型213817",
    "expected": "枚举出现并落库",
    "actual": "枚举数 6→7",
    "result": "PASS",
@@ -1102,7 +1102,7 @@
    "page": "平台配置 #/listconf",
    "scenario": "问题类型删除",
    "role": "admin",
-   "action": "删除 e2e类型201228",
+   "action": "删除 e2e类型213817",
    "expected": "枚举移除",
    "actual": "剩余 6",
    "result": "PASS",
@@ -1252,7 +1252,7 @@
    "page": "注册/编辑/删除库",
    "scenario": "注册库",
    "role": "admin",
-   "action": "注册 e2e_tmp_lib_201228",
+   "action": "注册 e2e_tmp_lib_213817",
    "expected": "库出现",
    "actual": "已创建",
    "result": "PASS",
@@ -1302,9 +1302,9 @@
    "page": "账号管理 #/accounts",
    "scenario": "新建供应商公司",
    "role": "admin",
-   "action": "创建 e2e公司201228",
+   "action": "创建 e2e公司213817",
    "expected": "公司出现",
-   "actual": "组织 ID 17",
+   "actual": "组织 ID 18",
    "result": "PASS",
    "note": ""
   },
@@ -1332,7 +1332,7 @@
    "page": "账号管理 #/accounts",
    "scenario": "新建账号",
    "role": "admin",
-   "action": "创建 e2e_u201228",
+   "action": "创建 e2e_u213817",
    "expected": "账号出现",
    "actual": "已创建",
    "result": "PASS",
@@ -1342,9 +1342,9 @@
    "page": "账号管理 #/accounts",
    "scenario": "重置密码",
    "role": "admin",
-   "action": "重置 e2e_u201228",
+   "action": "重置 e2e_u213817",
    "expected": "返回临时密码",
-   "actual": "临时密码 S5Hy***",
+   "actual": "临时密码 FuCL***",
    "result": "PASS",
    "note": ""
   },
@@ -1362,7 +1362,7 @@
    "page": "账号管理 #/accounts",
    "scenario": "停用账号",
    "role": "admin",
-   "action": "停用 e2e_u201228",
+   "action": "停用 e2e_u213817",
    "expected": "disabled_at 置位",
    "actual": "已停用",
    "result": "PASS",
@@ -1382,7 +1382,7 @@
    "page": "账号管理 #/accounts",
    "scenario": "启用账号",
    "role": "admin",
-   "action": "启用 e2e_u201228",
+   "action": "启用 e2e_u213817",
    "expected": "disabled_at 清除",
    "actual": "已启用",
    "result": "PASS",
@@ -1392,7 +1392,7 @@
    "page": "账号管理 #/accounts",
    "scenario": "审批通过",
    "role": "admin",
-   "action": "通过 e2e_applyok_201228",
+   "action": "通过 e2e_applyok_213817",
    "expected": "账号创建",
    "actual": "已创建",
    "result": "PASS",
@@ -1402,9 +1402,9 @@
    "page": "账号管理 #/accounts",
    "scenario": "审批驳回",
    "role": "admin",
-   "action": "驳回 e2e_applyno_201228（prompt 填原因）",
+   "action": "驳回 e2e_applyno_213817（prompt 填原因）",
    "expected": "状态=已驳回+原因",
-   "actual": "{\"id\": \"c2c00faf-6bbf-4609-ba41-ea4a59e3dda5\", \"username\": \"e2e_applyno_201228\", \"name\": \"\", \"org\": \"ours\", \"role\": \"tes",
+   "actual": "{\"id\": \"dc496bbe-57d3-481f-8de3-91fa1cfbb3ba\", \"username\": \"e2e_applyno_213817\", \"name\": \"\", \"org\": \"ours\", \"role\": \"tes",
    "result": "PASS",
    "note": ""
   },
@@ -1444,7 +1444,7 @@
    "role": "admin",
    "action": "点「立即备份」",
    "expected": "app- 备份文件 +1",
-   "actual": "20→21",
+   "actual": "21→22",
    "result": "PASS",
    "note": "备份文件保留在 backups/，由 keep 裁剪"
   },
@@ -1511,7 +1511,7 @@
   {
    "page": "顶栏/侧栏",
    "scenario": "临时密码首登",
-   "role": "e2e_u201228",
+   "role": "e2e_u213817",
    "action": "临时密码登录",
    "expected": "进改密卡/主界面",
    "actual": "chpw",
@@ -1521,7 +1521,7 @@
   {
    "page": "顶栏/侧栏",
    "scenario": "首登强制改密",
-   "role": "e2e_u201228",
+   "role": "e2e_u213817",
    "action": "提交新密码",
    "expected": "进入主界面",
    "actual": "已进入",
@@ -1531,7 +1531,7 @@
   {
    "page": "顶栏/侧栏",
    "scenario": "新密码登录",
-   "role": "e2e_u201228",
+   "role": "e2e_u213817",
    "action": "新密码登录",
    "expected": "200",
    "actual": "HTTP 200",
@@ -1541,7 +1541,7 @@
   {
    "page": "顶栏/侧栏",
    "scenario": "改密再改回",
-   "role": "e2e_u201228",
+   "role": "e2e_u213817",
    "action": "顶栏改密后新密码登录",
    "expected": "200",
    "actual": "HTTP 200",
@@ -1804,7 +1804,7 @@
    "role": "viewer1",
    "action": "打开 #/case/blackbox/5eda9ebf-cdb8-41a6-9006-6fe19d9d1349",
    "expected": "正常渲染（可读）",
-   "actual": "← 返回 ‹ 上一条 下一条 › 1 / 246 F-01-01 黑盒用例 L0 — 用例内容与确认",
+   "actual": "← 返回 ‹ 上一条 下一条 › 1 / 246 F-01-01 黑盒用例 L0 用例内容与确认 修",
    "result": "PASS",
    "note": ""
   },
@@ -2102,7 +2102,7 @@
    "page": "平台方 dev 确认写入",
    "scenario": "dev 追加类型",
    "role": "dev1",
-   "action": "追加 e2eDev类型201228",
+   "action": "追加 e2eDev类型213817",
    "expected": "全局枚举出现",
    "actual": "已出现",
    "result": "PASS",
@@ -2414,7 +2414,7 @@
    "role": "gs1_admin",
    "action": "GET /api/vendor/users",
    "expected": "200 全属公司1",
-   "actual": "HTTP 200 28 人",
+   "actual": "HTTP 200 30 人",
    "result": "PASS",
    "note": ""
   },
@@ -2462,7 +2462,7 @@
    "page": "供应商管理员 #/vacct",
    "scenario": "建号",
    "role": "gs1_admin",
-   "action": "创建 e2e_gs1u201228",
+   "action": "创建 e2e_gs1u213817",
    "expected": "本方账号出现",
    "actual": "已创建",
    "result": "PASS",
@@ -2472,7 +2472,7 @@
    "page": "供应商管理员 #/vacct",
    "scenario": "停用本方账号",
    "role": "gs1_admin",
-   "action": "停用 e2e_gs1u201228",
+   "action": "停用 e2e_gs1u213817",
    "expected": "disabled_at 置位",
    "actual": "已停用",
    "result": "PASS",
@@ -2482,7 +2482,7 @@
    "page": "供应商管理员 #/vacct",
    "scenario": "启用本方账号",
    "role": "gs1_admin",
-   "action": "启用 e2e_gs1u201228",
+   "action": "启用 e2e_gs1u213817",
    "expected": "恢复",
    "actual": "已启用",
    "result": "PASS",
@@ -2492,9 +2492,9 @@
    "page": "供应商管理员 #/vacct",
    "scenario": "重置本方账号密码",
    "role": "gs1_admin",
-   "action": "重置 e2e_gs1u201228",
+   "action": "重置 e2e_gs1u213817",
    "expected": "临时密码弹窗",
-   "actual": "jm4g***",
+   "actual": "r9w6***",
    "result": "PASS",
    "note": ""
   },
@@ -2532,7 +2532,7 @@
    "page": "供应商管理员 #/vacct",
    "scenario": "本方审批通过",
    "role": "gs1_admin",
-   "action": "通过 e2e_gs1apply_201228",
+   "action": "通过 e2e_gs1apply_213817",
    "expected": "账号创建进本方",
    "actual": "已创建",
    "result": "PASS",
@@ -2674,12 +2674,12 @@
   [
    "#/case/blackbox/5eda9ebf-cdb8-41a6-9006-6fe19d9d1349",
    "confirm",
-   "解除本用例与问题 P-016 的关联？"
+   "解除本用例与问题 P-017 的关联？"
   ],
   [
    "#/case/blackbox/5eda9ebf-cdb8-41a6-9006-6fe19d9d1349",
    "confirm",
-   "问题 P-016 已无任何用例关联，是否删除该问题？"
+   "问题 P-017 已无任何用例关联，是否删除该问题？"
   ],
   [
    "#/prs",
@@ -2694,22 +2694,22 @@
   [
    "#/listconf",
    "confirm",
-   "删除类型「e2e类型201228」？存量已填该值的问题仍照常显示。"
+   "删除类型「e2e类型213817」？存量已填该值的问题仍照常显示。"
   ],
   [
    "#/admin",
    "confirm",
-   "删除库「e2e_tmp_lib_201228」？将级联软删其全部批次、四类条目、测试集、修复组与 PR（mirror 目录同步删除）。此操作不可恢复！"
+   "删除库「e2e_tmp_lib_213817」？将级联软删其全部批次、四类条目、测试集、修复组与 PR（mirror 目录同步删除）。此操作不可恢复！"
   ],
   [
    "#/accounts",
    "alert",
-   "已创建「e2e公司201228」，组织 ID：17"
+   "已创建「e2e公司213817」，组织 ID：18"
   ],
   [
    "#/accounts",
    "confirm",
-   "重置「e2e_u201228」的密码？将生成临时密码并要求首登改密。"
+   "重置「e2e_u213817」的密码？将生成临时密码并要求首登改密。"
   ],
   [
    "#/accounts",
@@ -2734,7 +2734,7 @@
   [
    "#/vacct",
    "confirm",
-   "重置「e2e_gs1u201228」的密码？将生成临时密码并要求首登改密。"
+   "重置「e2e_gs1u213817」的密码？将生成临时密码并要求首登改密。"
   ],
   [
    "#/vacct",

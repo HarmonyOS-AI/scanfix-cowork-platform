@@ -536,11 +536,6 @@ function statusTag(s) {
   };
   return tag(m[s] || 't-gray', s || '待确认');
 }
-function compileTag(s) { // 编译状态
-  if (s === 'success') return tag('t-ok', '成功');
-  if (s === 'failed') return tag('t-bad', '失败');
-  return tag('t-gray', s || '—');
-}
 function prStatusTag(s) {
   const m = { '评审中': 't-purple', '已合入': 't-ok', '已关闭': 't-gray' };
   return s ? tag(m[s] || 't-gray', s) : tag('t-gray', '未提交');
@@ -1735,7 +1730,7 @@ async function saveSuiteEditor(caseId, role) {
 }
 
 // ---------- 批次页：白盒 Demo tab ----------
-PG.demoFilter = PG.demoFilter || { compile: '', dev: '', test: '', link: '', q: '', sort: '', desc: false, page: 1, page_size: 50 };
+PG.demoFilter = PG.demoFilter || { dev: '', test: '', link: '', q: '', sort: '', desc: false, page: 1, page_size: 50 };
 // caseLinkState 用例关联状态（中文值直通 sel 下拉）：已转出问题 / 已关联问题 / 未关联（demo 产物直关联不算操作关联）
 function caseLinkState(c) {
   const ls = c.linked_issues || [];
@@ -1746,7 +1741,6 @@ function caseLinkState(c) {
 function filteredDemos() {
   const f = PG.demoFilter;
   return PG.demos.filter((c) => {
-    if (f.compile && (c.compile_status || '') !== f.compile) return false;
     if (f.dev && (c.dev_result || '待测试') !== f.dev) return false;
     if (f.test && (c.test_result || '待测试') !== f.test) return false;
     if (f.link && caseLinkState(c) !== f.link) return false;
@@ -1764,7 +1758,6 @@ const DEMO_COLUMNS = [
   { key: 'finding_key', label: '关联问题', cls: 'mono', thStyle: 'width:150px', render: (c) => c.finding_id
     ? `<span class="link mono" onclick="go('#/issue/${c.finding_id}')">${esc(c.finding_key)}</span>`
     : esc(c.finding_key || '—') },
-  { key: 'compile', label: '编译', sortable: true, sortVal: (c) => c.compile_status || '', thStyle: 'width:80px', render: (c) => compileTag(c.compile_status) },
   { key: 'test', label: '测试结果', thStyle: 'width:110px', render: (c) => ccCaseCell(c, 'demo') },
   { key: 'test_by', label: '测试操作人', thStyle: 'width:100px', render: (c) => confirmerText(c.test_by) },
   { key: 'test_at', label: '测试时间', thStyle: 'width:90px', render: (c) => timeCell(c.test_at) },
@@ -1779,17 +1772,15 @@ function demoTabHTML() {
   const list = applyClientSort(filteredDemos(), DEMO_COLUMNS, f);
   PG._tabPagerTotal = list.length; // switchBatchTab 据此 bindPager
   const pageRows = pageSlice(list, f);
-  const compiles = [...new Set(PG.demos.map((c) => c.compile_status).filter(Boolean))];
   return `
     <div class="hint blue">白盒 Bug Demo：针对白盒 Finding 生成的复现 Demo（编译产物 HAP 路径见列）。开发/测试分别点选执行结果。</div>
     <div class="filter-bar">
-      ${fItem('编译', `<select style="width:auto" onchange="PG.demoFilter.compile=this.value;PG.demoFilter.page=1;switchBatchTab('demo')">${sel(f.compile, compiles, '全部')}</select>`)}
       ${fItem('开发结果', `<select style="width:auto" onchange="PG.demoFilter.dev=this.value;PG.demoFilter.page=1;switchBatchTab('demo')">${sel(f.dev, ['通过', '不通过', '待测试'], '全部')}</select>`)}
       ${fItem('测试结果', `<select style="width:auto" onchange="PG.demoFilter.test=this.value;PG.demoFilter.page=1;switchBatchTab('demo')">${sel(f.test, ['通过', '不通过', '待测试'], '全部')}</select>`)}
       ${fItem('关联状态', `<select style="width:auto" onchange="PG.demoFilter.link=this.value;PG.demoFilter.page=1;switchBatchTab('demo')">${sel(f.link, ['已转出问题', '已关联问题', '未关联'], '全部')}</select>`)}
       ${fItem('关键字', `<input type="text" id="demoSearch" placeholder="用例/标题/关联问题" style="width:200px" value="${esc(f.q)}"
         onkeydown="if(event.key==='Enter'){PG.demoFilter.q=this.value;PG.demoFilter.page=1;switchBatchTab('demo')}">`)}
-      <div class="f-actions"><button class="btn btn-sm" onclick="PG.demoFilter={compile:'',dev:'',test:'',link:'',q:'',sort:'',desc:false,page:1,page_size:50};switchBatchTab('demo')">清空</button>
+      <div class="f-actions"><button class="btn btn-sm" onclick="PG.demoFilter={dev:'',test:'',link:'',q:'',sort:'',desc:false,page:1,page_size:50};switchBatchTab('demo')">清空</button>
       <span class="mono">${list.length} / ${PG.demos.length} 条</span></div>
     </div>
     <div class="card"><div class="card-b" style="padding:0">
@@ -1915,7 +1906,6 @@ const BB_COLUMNS = [
   { key: 'title', label: '标题', sortable: true, sortVal: (c) => c.title, cls: 'desc-cell', title: (c) => c.title, render: (c) => `<div class="clamp2">${esc(c.title)}</div>` },
   { key: 'module', label: '模块', sortable: true, sortVal: (c) => c.module_code || '', thStyle: 'width:190px', title: (c) => c.module_name || '', render: (c) => `<div style="font-size:12px">${esc(c.module_name || '—')}</div>${c.module_code ? `<div class="mono">${esc(c.module_code)}</div>` : ''}` },
   { key: 'level', label: '等级', sortable: true, sortVal: (c) => c.level || '', thStyle: 'width:60px', render: (c) => severityTag(c.level) },
-  { key: 'compile', label: 'Demo 编译', thStyle: 'width:90px', render: (c) => compileTag(c.compile_status) },
   { key: 'test', label: '测试结果', thStyle: 'width:110px', render: (c) => ccCaseCell(c, 'blackbox') },
   { key: 'test_by', label: '测试操作人', thStyle: 'width:100px', render: (c) => confirmerText(c.test_by) },
   { key: 'test_at', label: '测试时间', thStyle: 'width:90px', render: (c) => timeCell(c.test_at) },
@@ -2771,7 +2761,7 @@ async function pageCase(typ, id) {
         ${next ? `<button class="btn btn-sm" onclick="navGuard('#/case/${typ}/${next.id}')">下一条 ›</button>` : '<button class="btn btn-sm" disabled>下一条 ›</button>'}
         ${idx >= 0 ? `<span class="mono">${idx + 1} / ${nav.length}</span>` : ''}
         <b style="font-size:17px">${esc(c.case_key)}</b>
-        ${tag('t-pri', caseTypeName[typ] || typ)}${severityTag(c.level)}${compileTag(c.compile_status)}
+        ${tag('t-pri', caseTypeName[typ] || typ)}${severityTag(c.level)}
         ${failed ? tag('t-bad', '存在不通过') : ''}
       </div>
       <div class="tabs">
@@ -2820,7 +2810,6 @@ function caseContentHTML(c, typ) {
         <div class="k">关联问题</div><div>${c.finding_id
           ? `<span class="link mono" onclick="go('#/issue/${c.finding_id}')">${esc(c.finding_key)}</span>`
           : `<span class="mono">${esc(c.finding_key || '—')}</span>`}</div>
-        <div class="k">编译状态</div><div>${compileTag(c.compile_status)}</div>
         <div class="k">HAP 产物</div><div class="mono">${esc(c.hap_path || '—')}</div>
       </div></div></div>` : '';
   return `
@@ -4176,7 +4165,6 @@ async function pageStats() {
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;align-items:start">
         <div class="card"><div class="card-h"><b>黑盒用例漏斗</b><span class="mono">${bb.total} 用例</span></div><div class="card-b">
           ${funRow('生成用例', bb.total, bb.total)}
-          ${funRow('编译成功', bb.compile_ok, bb.total)}
           ${funRow('开发通过', bb.dev_pass, bb.total)}
           ${funRow('测试通过', bb.test_pass, bb.total)}
           ${funRow('关联问题', bb.linked_issue, bb.total, red)}
@@ -4184,7 +4172,6 @@ async function pageStats() {
         </div></div>
         <div class="card"><div class="card-h"><b>灰盒用例漏斗</b><span class="mono">${gb.total} 用例</span></div><div class="card-b">
           ${funRow('生成用例', gb.total, gb.total)}
-          ${funRow('编译通过', gb.compile_ok, gb.total)}
           ${funRow('开发通过', gb.dev_pass, gb.total)}
           ${funRow('测试通过', gb.test_pass, gb.total)}
           ${funRow('关联问题', gb.linked_issue, gb.total, red)}
@@ -4192,7 +4179,6 @@ async function pageStats() {
         </div></div>
       <div class="card"><div class="card-h"><b>白盒用例漏斗</b><span class="mono">${f.demo.total} 用例</span></div><div class="card-b">
           ${funRow('生成用例', f.demo.total, f.demo.total)}
-          ${funRow('编译成功', f.demo.compile_ok, f.demo.total)}
           ${funRow('开发通过', f.demo.dev_pass, f.demo.total)}
           ${funRow('测试通过', f.demo.test_pass, f.demo.total)}
           ${funRow('关联问题', f.demo.linked_issue, f.demo.total, red)}
