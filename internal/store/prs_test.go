@@ -66,3 +66,62 @@ func TestUpdatePRFixGroupLibraryCheck(t *testing.T) {
 		t.Errorf("清空后 fix_group_id=%q, want 空", upd2.FixGroupID)
 	}
 }
+
+// SetPRGroupID 库限定 + FindPRLibraryByURL 粘性查询（2026-10-26 归属漂移事故回归：
+// 同 URL 多库各一行时，按 URL 回写组 id 曾把别库行一并污染）。
+func TestSetPRGroupIDScopedByLibrary(t *testing.T) {
+	st, ctx := newTestStore(t)
+	mkLib := func(name, pkg string) *Library {
+		t.Helper()
+		l, err := st.CreateLibrary(ctx, LibraryInput{Name: strPtr2(name), PrivateRepoURL: strPtr2("https://gitcode.com/acme/mono"), UpstreamRepoURL: strPtr2("https://gitcode.com/acme/mono"), Pkg: strPtr2(pkg)}, "test")
+		if err != nil {
+			t.Fatalf("CreateLibrary %s: %v", name, err)
+		}
+		return l
+	}
+	libA := mkLib("aaa", "pkga")
+	libB := mkLib("bbb", "pkgb") // 同仓多库（不同包）
+	url := "https://gitcode.com/acme/mono/merge_requests/7"
+	if _, _, err := st.UpsertPRAuto(ctx, libA.ID, url, "t", "u", "master", "评审中", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.UpsertPRAuto(ctx, libB.ID, url, "t", "u", "master", "评审中", ""); err != nil {
+		t.Fatal(err)
+	}
+	gB, err := st.CreatePRGroup(ctx, libB.ID, "B组", url, 7, "master", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 归 B 库组：只许改 B 行，A 行不动
+	if err := st.SetPRGroupID(ctx, gB, url); err != nil {
+		t.Fatal(err)
+	}
+	var gA, gB2 string
+	if err := st.DB.QueryRow(`SELECT COALESCE(fix_group_id,'') FROM upstream_prs WHERE library_id=?`, libA.ID).Scan(&gA); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DB.QueryRow(`SELECT COALESCE(fix_group_id,'') FROM upstream_prs WHERE library_id=?`, libB.ID).Scan(&gB2); err != nil {
+		t.Fatal(err)
+	}
+	if gA != "" {
+		t.Errorf("别库行被污染: A.fix_group_id=%q", gA)
+	}
+	if gB2 != gB {
+		t.Errorf("本库行未回写: B.fix_group_id=%q want %q", gB2, gB)
+	}
+
+	// 粘性查询：两行都存在 → 返回先入库的库；集合外/无行 → 空
+	got, err := st.FindPRLibraryByURL(ctx, []string{libA.ID, libB.ID}, url)
+	if err != nil || (got != libA.ID && got != libB.ID) {
+		t.Fatalf("FindPRLibraryByURL: got %q err %v", got, err)
+	}
+	if got, _ := st.FindPRLibraryByURL(ctx, []string{libA.ID}, "https://gitcode.com/acme/mono/merge_requests/999"); got != "" {
+		t.Errorf("不存在的 PR 应返回空, got %q", got)
+	}
+	if got, _ := st.FindPRLibraryByURL(ctx, nil, url); got != "" {
+		t.Errorf("空库集合应返回空, got %q", got)
+	}
+}
+
+// strPtr2 测试内联字符串指针（seedLib 不适用同仓多包场景）。
+func strPtr2(s string) *string { return &s }

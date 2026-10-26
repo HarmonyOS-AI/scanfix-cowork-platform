@@ -142,8 +142,8 @@ func main() {
 		afterSync = append(afterSync, func(ctx context.Context) {
 			added, updated, skipped, newGroups, err := prsync.SyncAll(ctx, st, cfg.Git.Token, cfg.Sync.PRAuthorWhitelist, cfg.Sync.PRSinceDays, cfg.SyncPRGrouping())
 			if err != nil {
+				// 不 return：限流提前终止前已建组的事件仍要入预审队列，否则新组永远卡「未预审」（2026-10-26 再审发现）
 				slog.Error("PR 自动拉取失败", "err", err.Error())
-				return
 			}
 			if added+updated+skipped > 0 {
 				slog.Info("PR 自动拉取完成", "added", added, "updated", updated, "skipped", skipped)

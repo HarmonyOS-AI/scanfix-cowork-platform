@@ -1435,6 +1435,7 @@ function ensureBatchTabData(tab) {
   const url = key === 'findings' ? `/api/batches/${bid}/findings`
     : `/api/batches/${bid}/cases?tab=${{ demos: 'demo', bbs: 'blackbox', gbs: 'graybox' }[key]}`;
   api(url).then((list) => {
+    if (PG.batchId !== bid) return; // 跨批次竞态：慢响应返回时页面已换批次，旧批次数据落缓存会串到列表/徽标/详情导航（2026-10-26 再审发现）
     PG[key] = list || [];
     if (key === 'findings') PG.findingsBatch = bid;
     (PG._batchErr = PG._batchErr || {})[key] = '';
@@ -3267,6 +3268,7 @@ async function pageFixGroup(id) {
   renderIntoS(_s, '<div class="empty">加载中…</div>');
   try {
     const d = await api(`/api/fix-groups/${id}`);
+    if (_s !== PG._seq) return; // 竞态守卫：慢响应返回时已跳到别的组，旧数据不得写 PG（候选面板会拿错库的候选）
     const g = d.group;
     PG.fg = g; PG.fgOverrides = d.commit_overrides || {};
     const [cand, libPrs, prCommits, fgLibs] = await Promise.all([
@@ -3276,6 +3278,7 @@ async function pageFixGroup(id) {
       g.source === 'pr' ? api(`/api/fix-groups/${g.id}/pr-commits`).catch(() => []) : Promise.resolve(null),
       api('/api/libraries').catch(() => []),
     ]);
+    if (_s !== PG._seq) return; // 同上：四路并发返回后再守一次
     // 评审人展示（列表页同源：libraries.reviewer）
     const fgReviewer = ((fgLibs || []).find((l) => l.id === g.library_id) || {}).reviewer || '';
     PG.fgPrs = (libPrs || []).filter((p) => p.fix_group_id === g.id);
@@ -4782,7 +4785,8 @@ async function delLib(id, name) {
   if (!confirm(`删除库「${name}」？将级联软删其全部批次、四类条目、测试集、修复组与 PR（mirror 目录同步删除）。此操作不可恢复！`)) return;
   try {
     await apiDel(`/api/libraries/${id}`);
-    pageAdmin();
+    // 竞态守卫：DELETE 响应与重渲之间用户可能已跳页，pageAdmin 会捕获新页面的代次把旧内容盖上去（e2e 空库实测命中）
+    if ((location.hash || '').startsWith('#/admin')) pageAdmin();
   } catch (err) { alert(err.message); }
 }
 // 批次编辑弹窗（改分支名/版本/日期/基础分支）
@@ -4830,7 +4834,7 @@ async function resetBaseline(bid) {
   try {
     await apiPost(`/api/batches/${bid}/reset-baseline`);
     await apiPost('/api/sync/run');
-    pageAdmin();
+    if ((location.hash || '').startsWith('#/admin')) pageAdmin(); // 已跳页不盖新页（同 runSync 轮询守卫）
   } catch (err) { alert(err.message); }
 }
 // 审计/备份卡数据加载（admin 页底部两块）
@@ -5004,7 +5008,7 @@ async function retryAllPrecheck() {
 async function runSync() {
   try {
     await apiPost('/api/sync/run');
-    pageAdmin();
+    if ((location.hash || '').startsWith('#/admin')) pageAdmin(); // 已跳页不盖新页
     // 轮询直到同步结束再刷新一次（不再停在「同步中…」）
     const t = setInterval(async () => {
       try {

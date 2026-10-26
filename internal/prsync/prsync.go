@@ -368,7 +368,7 @@ type LibPickInfo struct {
 }
 
 // pickOwnerLib 多包仓 PR 归属子库判定（按优先级序）：
-// 1) base 精确命中子库批次分支/基础分支
+// 1) base 精确命中子库批次分支/基础分支（master/main 这类全仓共享主干除外——多库仓里不具区分度，留给规则 2/4）
 // 2) base 含包名（product_path 末段）或库名去常见前缀
 // 3) PR 作者经名册映射的人员是某子库开发责任人（2026-10-23 用户定：责任人信号）
 // 4) PR 改动文件路径前缀命中子库 product_path（裸 master 分支的判包手段）
@@ -382,10 +382,12 @@ func pickOwnerLib(rl []LibPickInfo, base, authorLogin string, aliasToUser map[st
 	sorted := append([]LibPickInfo{}, rl...)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Lib.Name < sorted[j].Lib.Name })
 	rl = sorted
-	// 规则 1：分支精确
+	// 规则 1：分支精确（多库仓下 master/main 共享主干不算数——battery_plus 的 base_branch=master
+	// 曾把 network_info_plus 的 master PR 吸走，2026-10-26 生产实证）
+	genericTrunk := base == "master" || base == "main"
 	for _, li := range rl {
 		for _, br := range li.Branches {
-			if br == base {
+			if br == base && !(genericTrunk && len(rl) > 1) {
 				return li.Lib, true
 			}
 		}
@@ -528,6 +530,14 @@ func syncRepo(ctx context.Context, c *Client, st *store.Store, rl []store.Librar
 	}
 	var added, updated, skipped int
 	var events []GroupEvent
+	// 归属粘性：同仓多库时 PR 一旦入库就固定在原库（信号随时间变化——批次注册/责任人调整/别名补录——
+	// 曾致同 PR 每轮换库重复建行，2026-10-26 flutter_plus_plugins 实证）。纠偏走删行重同步。
+	libIDs := make([]string, 0, len(rl))
+	libByID := map[string]store.Library{}
+	for _, l := range rl {
+		libIDs = append(libIDs, l.ID)
+		libByID[l.ID] = l
+	}
 	for _, pr := range prs {
 		base := pr.Base.Label
 		head := pr.Head.Label
@@ -538,15 +548,23 @@ func syncRepo(ctx context.Context, c *Client, st *store.Store, rl []store.Librar
 		if i := strings.IndexByte(head, ':'); i >= 0 {
 			head = head[i+1:]
 		}
-		lib, confident := pickOwnerLib(pickInfos, base, pr.User.Login, aliasToUser, nil)
-		if !confident && len(rl) > 1 {
-			// 分支无线索（裸 master 等）：拉改动文件清单按包路径判包
-			if fs, ferr := c.PRFiles(ctx, owner, repo, pr.Number); ferr == nil {
-				names := make([]string, 0, len(fs))
-				for _, f := range fs {
-					names = append(names, f.Filename)
+		var lib store.Library
+		if existLibID, err := st.FindPRLibraryByURL(ctx, libIDs, pr.HTMLURL); err != nil {
+			return added, updated, skipped, nil, err
+		} else if existLibID != "" {
+			lib = libByID[existLibID] // 粘性命中：沿用既有归属
+		} else {
+			var confident bool
+			lib, confident = pickOwnerLib(pickInfos, base, pr.User.Login, aliasToUser, nil)
+			if !confident && len(rl) > 1 {
+				// 分支无线索（裸 master 等）：拉改动文件清单按包路径判包
+				if fs, ferr := c.PRFiles(ctx, owner, repo, pr.Number); ferr == nil {
+					names := make([]string, 0, len(fs))
+					for _, f := range fs {
+						names = append(names, f.Filename)
+					}
+					lib, _ = pickOwnerLib(pickInfos, base, pr.User.Login, aliasToUser, names)
 				}
-				lib, _ = pickOwnerLib(pickInfos, base, pr.User.Login, aliasToUser, names)
 			}
 		}
 		if err := loadFor(lib); err != nil {

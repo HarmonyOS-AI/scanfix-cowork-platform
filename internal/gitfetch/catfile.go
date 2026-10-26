@@ -21,6 +21,24 @@ import (
 	"time"
 )
 
+// syncBuffer 并发安全字节缓冲：os/exec 的 stderr 收集在独立 goroutine 写入，主 goroutine 随时可能读。
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
 // CatFile 一个 mirror 上的 cat-file --batch 批读会话（每个解析会话一个，Close 回收进程）。
 type CatFile struct {
 	mng    *Manager
@@ -28,7 +46,7 @@ type CatFile struct {
 	cmd    *exec.Cmd
 	stdin  io.WriteCloser
 	stdout *bufio.Reader
-	stderr *bytes.Buffer
+	stderr *syncBuffer // os/exec 在独立 goroutine 写，读侧（错误诊断）随时可读，必须加锁（-race 实测捕获）
 
 	mu     sync.Mutex
 	broken bool // 协议/IO 异常后置真：保险丝，本轮剩余读取全部降级单次 git show
@@ -47,7 +65,7 @@ func (m *Mirror) StartCatFile(mng *Manager) (*CatFile, error) {
 	if err != nil {
 		return nil, err
 	}
-	stderr := &bytes.Buffer{}
+	stderr := &syncBuffer{}
 	cmd.Stderr = stderr
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("git cat-file --batch 启动失败: %w", err)
@@ -63,7 +81,7 @@ func (c *CatFile) Read(ctx context.Context, branch, path string) ([]byte, bool, 
 	if c.closed || c.broken {
 		return c.m.Show(ctx, c.mng, branch, path)
 	}
-	data, ok, err := c.read(ctx, branch, path)
+	data, ok, err := c.readWithWatchdog(ctx, branch, path)
 	if err == nil {
 		return data, ok, nil
 	}
@@ -71,6 +89,19 @@ func (c *CatFile) Read(ctx context.Context, branch, path string) ([]byte, bool, 
 	slog.Warn("cat-file 批读异常，本轮降级单次 git show", "mirror", c.m.Dir, "path", path, "err", err.Error())
 	c.killLocked()
 	return c.m.Show(ctx, c.mng, branch, path)
+}
+
+// readWithWatchdog 走批读协议 + ctx 看门：批读阻塞在 stdout 读上时自身无法感知取消
+//（partial clone 回源挂起/IO 卡死会拖死整个解析会话，roundTimeout 也打不断，2026-10-26 再审发现）。
+// ctx 结束即杀进程让阻塞读报错降级。看门不能持锁——Read 全程持锁，持锁看门会死锁；重复 Kill 安全。
+func (c *CatFile) readWithWatchdog(ctx context.Context, branch, path string) ([]byte, bool, error) {
+	stop := context.AfterFunc(ctx, func() {
+		if c.cmd.Process != nil {
+			_ = c.cmd.Process.Kill()
+		}
+	})
+	defer stop()
+	return c.read(ctx, branch, path)
 }
 
 // read 走批读协议读一个对象；协议错乱/IO 失败返回 error 由调用方触发降级。

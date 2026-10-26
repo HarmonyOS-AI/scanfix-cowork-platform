@@ -74,3 +74,31 @@ func TestPickOwnerLibSingleLib(t *testing.T) {
 		t.Errorf("单库应直通: got %s matched=%v", got.ID, matched)
 	}
 }
+
+// 共享主干 master/main 在多库仓不构成分支精确命中
+//（battery_plus base_branch=master 把 network_info_plus 的 master PR 吸走，2026-10-26 生产事故回归）。
+func TestPickOwnerLibGenericTrunk(t *testing.T) {
+	rl := append(libs(), LibPickInfo{Lib: store.Library{ID: "lib-bp", Name: "battery_plus"}, DevOwner: "张示例",
+		Branches: []string{"master_battery_plus_0929", "master"},
+		PkgPaths: []string{"packages/battery_plus"}})
+	// base=master + 文件指向 ni → 文件判包赢（主干命中被跳过，规则 3 无人可判）
+	got, matched := pickOwnerLib(rl, "master", "nobody", nil, []string{"packages/network_info_plus/network_info_plus/lib/x.dart"})
+	if got.ID != "lib-ni" || !matched {
+		t.Errorf("master+文件判包: got %s matched=%v, want lib-ni true", got.ID, matched)
+	}
+	// 无文件线索 → 稳定兜底（名称排序首个），绝不因主干命中归 battery_plus
+	got, matched = pickOwnerLib(rl, "master", "nobody", nil, nil)
+	if got.ID != "lib-ai" || matched {
+		t.Errorf("master 兜底: got %s matched=%v, want lib-ai false", got.ID, matched)
+	}
+	// 库专属分支含 master 字样照常精确命中
+	got, matched = pickOwnerLib(rl, "master_battery_plus_0929", "", nil, nil)
+	if got.ID != "lib-bp" || !matched {
+		t.Errorf("master_battery_plus_0929: got %s matched=%v, want lib-bp true", got.ID, matched)
+	}
+	// 单库仓 master 直通不受影响
+	got, matched = pickOwnerLib(rl[:1], "master", "", nil, nil)
+	if got.ID != "lib-ni" || !matched {
+		t.Errorf("单库 master: got %s matched=%v, want lib-ni true", got.ID, matched)
+	}
+}

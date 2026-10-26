@@ -4,6 +4,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 )
@@ -114,6 +115,25 @@ func (s *Store) ListPRURLs(ctx context.Context, libraryID string) (map[string]bo
 		out[NormalizePRURL(u)] = true
 	}
 	return out, rows.Err()
+}
+
+// FindPRLibraryByURL 在库集合内查 PR 已归属的库 id（多库仓归属粘性用：已入库的 PR 不随信号变化漂移换库，
+// 上游 PickOwner 规则修正只能影响新 PR；纠偏老数据走删行后重同步）。空串=未入库。
+func (s *Store) FindPRLibraryByURL(ctx context.Context, libIDs []string, prURL string) (string, error) {
+	prURL = NormalizePRURL(prURL)
+	if len(libIDs) == 0 || prURL == "" {
+		return "", nil
+	}
+	idsJSON, _ := json.Marshal(libIDs)
+	var id string
+	err := s.DB.QueryRowContext(ctx, `
+		SELECT library_id FROM upstream_prs
+		WHERE deleted_at IS NULL AND pr_url=? AND library_id IN (SELECT value FROM json_each(?))
+		ORDER BY created_at, id LIMIT 1`, prURL, string(idsJSON)).Scan(&id)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return id, err
 }
 
 // GetPR 单条。

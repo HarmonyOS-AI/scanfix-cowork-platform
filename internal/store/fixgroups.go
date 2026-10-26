@@ -659,14 +659,16 @@ func (s *Store) AttachPRToGroup(ctx context.Context, groupID, prURL string, prNu
 	return s.SetPRGroupID(ctx, groupID, prURL)
 }
 
-// SetPRGroupID 显式回写 PR 所属组（按 pr_url 定位，全库内唯一）。
+// SetPRGroupID 显式回写 PR 所属组（按 pr_url 定位，且限定组所属库——同 URL 曾因归属漂移
+// 在多库仓里存在多行，仅按 URL 会把别库的行也改写，2026-10-26 ni 行被 bp 组污染实证）。
 // 值变化守卫（2026-10-23 性能批次）：fix_group_id 未变时不写——每轮同步对每个在跟踪 PR 无条件重写
 // 会刷 updated_at 并产生无用 WAL 写放大。
 func (s *Store) SetPRGroupID(ctx context.Context, groupID, prURL string) error {
 	prURL = NormalizePRURL(prURL)
 	_, err := s.DB.ExecContext(ctx, `
 		UPDATE upstream_prs SET fix_group_id=? WHERE pr_url=? AND deleted_at IS NULL
-		  AND COALESCE(fix_group_id,'') != COALESCE(?, '')`, groupID, prURL, groupID)
+		  AND library_id=(SELECT library_id FROM fix_groups WHERE id=?)
+		  AND COALESCE(fix_group_id,'') != COALESCE(?, '')`, groupID, prURL, groupID, groupID)
 	return err
 }
 

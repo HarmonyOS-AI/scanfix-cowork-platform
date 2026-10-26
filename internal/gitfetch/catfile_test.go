@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // newBatchTestRepo 建临时 git 仓（main 分支；含嵌套路径、无尾换行文件、空文件）。
@@ -125,5 +126,30 @@ func TestCatFileReadAfterClose(t *testing.T) {
 	got, ok, err := cf.Read(ctx, "main", "sub/a.txt")
 	if err != nil || !ok || string(got) != "hello\n" {
 		t.Errorf("Close 后读取应降级 git show，实际 (%q,%v,%v)", got, ok, err)
+	}
+}
+
+// TestCatFileCtxWatchdog ctx 取消时看门杀进程、读取不悬挂（批读阻塞无法自行感知取消的回归）。
+func TestCatFileCtxWatchdog(t *testing.T) {
+	m, mng := newBatchTestRepo(t)
+	cf, err := m.StartCatFile(mng)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cf.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // 立即取消：看门杀进程，read 报错 → 降级 Show 也因 ctx 取消报错，整体须快速返回
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := cf.Read(ctx, "main", "sub/a.txt")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("ctx 已取消的读取应返回错误")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ctx 取消后读取悬挂超过 5s（看门未生效）")
 	}
 }
