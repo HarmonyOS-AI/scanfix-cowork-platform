@@ -924,6 +924,26 @@ async function reloadKeepScroll(fn) {
 }
 function pageError(err) { renderInto(errHint('加载失败：' + err.message)); }
 
+// scrollRestore 路由滚动位置：同页重载保持不动；跨页返回（详情↔来源页往返）恢复该页上次的位置，
+// 首次进入回顶部。离开时把旧页 scrollY 记进 PG._scrollPos（会话级，随刷新清空）。
+function scrollRestore(PG, h0, y) {
+  PG._scrollPos = PG._scrollPos || {};
+  if (PG._lastHash && PG._lastHash !== h0) PG._scrollPos[PG._lastHash] = y;
+  if (h0 === PG._lastHash) return y;
+  return PG._scrollPos[h0] || 0;
+}
+
+// goBack 详情页「← 返回」：来源是不同类页面（列表/修复组等）时走 history.back() 回来源；
+// 同家族详情间连续翻页（上一条/下一条连续确认）后直接回兜底页，避免 N 条详情逐条倒退才能出去；
+// 直接打开详情（无来源 hash）时同样回退到兜底页。
+function goBack(fallback) {
+  const p = PG._prevHash, cur = location.hash;
+  const sec = (h) => (h || '').split('/')[1];
+  const sameDetail = ['issue', 'case'].includes(sec(cur)) && sec(p) === sec(cur);
+  if (p && p !== cur && !sameDetail) history.back();
+  else go(fallback);
+}
+
 function route() {
   if (!me) return;
   PG._seq = (PG._seq || 0) + 1; // 每次路由换代次令牌
@@ -931,10 +951,9 @@ function route() {
   PG._aliasRefresh = null; // 映射保存后的页面刷新回调随路由失效，由各页面自行重设
   closeModal(); // 关掉悬挂弹窗
   closeNoteBubble(); // 跳页顺带关备注气泡（挂 body 上，renderInto 也清，双保险）
-  // 同页重载（确认保存等）保持滚动位置；真正跳页回顶部
   const h0 = location.hash || '#/dash';
-  if (h0 === PG._lastHash) PG._keepScroll = window.scrollY;
-  else PG._keepScroll = 0;
+  PG._keepScroll = scrollRestore(PG, h0, window.scrollY);
+  if (PG._lastHash && PG._lastHash !== h0) PG._prevHash = PG._lastHash; // 记录来源页（goBack 返回用）
   PG._lastHash = h0;
   const h = h0;
   const parts = h.slice(2).split('/');
@@ -2068,7 +2087,7 @@ async function pageIssue(id) {
     setCrumb(`问题详情 · ${esc(x.finding_key)}`);
     renderIntoS(_s, `
       <div style="display:flex;gap:12px;align-items:center;margin-bottom:14px;flex-wrap:wrap">
-        <button class="btn btn-sm" onclick="go('#/batch/${x.batch_id}')">← 返回</button>
+        <button class="btn btn-sm" onclick="goBack('#/batch/${x.batch_id}')">← 返回</button>
         ${prev ? `<button class="btn btn-sm" onclick="navGuard('#/issue/${prev.id}')">‹ 上一条</button>` : '<button class="btn btn-sm" disabled>‹ 上一条</button>'}
         ${next ? `<button class="btn btn-sm" onclick="navGuard('#/issue/${next.id}')">下一条 ›</button>` : '<button class="btn btn-sm" disabled>下一条 ›</button>'}
         ${idx >= 0 ? `<span class="mono">${idx + 1} / ${nav.length}</span>` : ''}
@@ -2790,7 +2809,7 @@ async function pageCase(typ, id) {
     const failed = c.dev_result === '不通过' || c.test_result === '不通过';
     renderIntoS(_s, `
       <div style="display:flex;gap:12px;align-items:center;margin-bottom:14px;flex-wrap:wrap">
-        <button class="btn btn-sm" onclick="go('#/batch/${c.batch_id}')">← 返回</button>
+        <button class="btn btn-sm" onclick="goBack('#/batch/${c.batch_id}')">← 返回</button>
         ${prev ? `<button class="btn btn-sm" onclick="navGuard('#/case/${typ}/${prev.id}')">‹ 上一条</button>` : '<button class="btn btn-sm" disabled>‹ 上一条</button>'}
         ${next ? `<button class="btn btn-sm" onclick="navGuard('#/case/${typ}/${next.id}')">下一条 ›</button>` : '<button class="btn btn-sm" disabled>下一条 ›</button>'}
         ${idx >= 0 ? `<span class="mono">${idx + 1} / ${nav.length}</span>` : ''}
@@ -3321,6 +3340,23 @@ const linkTypes = [
   ['blackbox_case', '关联黑盒用例（多选）'],
   ['graybox_case', '关联灰盒用例（多选）'],
 ];
+// linkTargetRoute 关联条目 → 详情页路由（修复组关联确认 chips 跳转用）。
+// 用真实 <a href="#/...">：hash 进浏览器历史，详情页返回（goBack / 浏览器后退）可回到本组关联确认页。
+function linkTargetRoute(targetType, targetId) {
+  if (targetType === 'whitebox_finding') return '#/issue/' + targetId;
+  const m = { whitebox_demo: 'demo', blackbox_case: 'blackbox', graybox_case: 'graybox' };
+  return m[targetType] ? '#/case/' + m[targetType] + '/' + targetId : '#/fixgroups';
+}
+// fgLinkTip 关联 chip 的悬浮气泡：AI 项带置信度+理由，末尾统一带跳转提示。
+// chip 与其内链接共用同一文案——链接自身 title 会遮住 chip 的 title，分开写会把 AI 气泡盖掉。
+function fgLinkTip(l, aiReasons) {
+  let t = '';
+  if (l.source === 'ai') {
+    const r = (aiReasons || {})[l.target_type + ':' + l.target_key] || '';
+    t = `AI 置信度 ${l.confidence || '—'}${r ? '：' + r : ''}；`;
+  }
+  return t + '点击打开详情（返回可回到本页）';
+}
 async function pageFixGroup(id) {
   const _s = PG._seq;
   setNav('fixgroups');
@@ -3374,7 +3410,7 @@ async function pageFixGroup(id) {
     }).join('');
     renderIntoS(_s, `
       <div style="display:flex;gap:12px;align-items:center;margin-bottom:14px;flex-wrap:wrap">
-        <button class="btn btn-sm" onclick="go('#/fixgroups')">← 返回</button>
+        <button class="btn btn-sm" onclick="goBack('#/fixgroups')">← 返回</button>
         <b style="font-size:17px">${esc(g.title)}</b>
         ${isPRGroup ? tag('t-purple', 'PR 驱动') : tag('t-gray', '扫描聚合')}${statusTag(g.status)}${aiPrecheckTag(g.ai_precheck_status)}
         <span class="mono" style="font-size:12px;color:var(--sub)">${esc(g.library_name)} · 评审人 ${fgReviewer ? esc(fgReviewer) : '—'}</span>
@@ -3430,7 +3466,7 @@ async function pageFixGroup(id) {
             <div class="f-row"><label>${label}</label>
               <div class="ms">
                 <div class="ms-chips" id="ms-${t}">
-                  ${(PG.fgLinks[t] || []).map((l) => `<span class="chip ${l.source === 'ai' ? 'ai' : ''}"${l.source === 'ai' ? ` title="AI 置信度 ${l.confidence || '—'}${PG.fgAiReasons[l.target_type + ':' + l.target_key] ? '：' + esc(PG.fgAiReasons[l.target_type + ':' + l.target_key]) : ''}"` : ''}>${esc(l.target_key)}${l.target_deleted ? ' ' + tag('t-warn', '已下架') : ''}${l.source === 'ai' && l.confidence ? `<span style="opacity:.75;font-size:11px"> ${l.confidence}</span>` : ''}
+                  ${(PG.fgLinks[t] || []).map((l) => `<span class="chip ${l.source === 'ai' ? 'ai' : ''}" title="${esc(fgLinkTip(l, PG.fgAiReasons))}"><a class="link mono" style="color:inherit" href="${linkTargetRoute(l.target_type, l.target_id)}" title="${esc(fgLinkTip(l, PG.fgAiReasons))}">${esc(l.target_key)}</a>${l.target_deleted ? ' ' + tag('t-warn', '已下架') : ''}${l.source === 'ai' && l.confidence ? `<span style="opacity:.75;font-size:11px"> ${l.confidence}</span>` : ''}
                     ${editable ? `<span class="x" onclick="rmLink('${t}','${l.target_id}')">×</span>` : ''}</span>`).join('')}
                   ${editable ? `<span class="chip add" onclick="toggleMsPanel('${t}')">+ 添加关联</span>` : ''}
                 </div>
@@ -5146,7 +5182,7 @@ function pageGuide() {
     开发/测试在网页上确认问题与执行用例，跟踪修复 commit 与 PR，直至修复闭环。</p>
     <table>
       <tr><th>名词</th><th>含义</th></tr>
-      <tr><td>目标仓</td><td>修复 PR 的落点仓。<b>平台字段已与扫描仓一致</b>（2026-10-16 起，原 A 仓地址已备份）；修复组 PR 拉取、AI 预审、PR commits 均走扫描仓</td></tr>
+      <tr><td>目标仓</td><td>修复 PR 的落点仓，与扫描仓一致；修复组 PR 拉取、AI 预审、PR commits 均走扫描仓</td></tr>
       <tr><td>扫描仓（B）</td><td>gitcode.com/example-scan 组织下的私仓副本，扫描输入与修复 commit 的落点，平台只拉 B</td></tr>
       <tr><td>扫描批次</td><td>库 × 扫描分支（如 br_rnoh0.72_0923），框架版本/批次日期人工标注</td></tr>
       <tr><td>四类发现</td><td>白盒问题、白盒 Demo、黑盒用例、灰盒用例——都是「候选」，确认后才成为正式问题</td></tr>
@@ -5162,7 +5198,7 @@ function pageGuide() {
       <tr><th>阵营</th><th>角色</th><th>能做什么</th></tr>
       <tr><td rowspan="4">平台方（甲方）</td><td><b>admin</b></td><td>全局最高权限：全部库可见可改、注册库/批次、分配供应商、账号/供应商管理、审计备份、同步与重排</td></tr>
       <tr><td><b>viewer</b></td><td>全局只读：能看所有数据与管理页，不能改任何数据（防误删误改）</td></tr>
-      <tr><td><b>dev / test</b></td><td>与供应商开发/测试同操作，但<b>只能改未分配给供应商的库</b>；已分配的库只读</td></tr>
+      <tr><td><b>dev / test</b></td><td>与供应商开发/测试同操作，且<b>全部库可见可改</b>（含已分配供应商的库，便于模拟调试与代确认）</td></tr>
       <tr><td colspan="2" class="muted">平台方账号由 admin 在「账号管理」创建，或登录页申请（组织选平台方）由 admin 审批</td></tr>
       <tr><td rowspan="3">供应商（乙方，可多家）</td><td><b>管理员</b></td><td>本方库的开发+测试全部操作；建/停本方账号、审批本方申请、指派责任人、维护本方人员名册</td></tr>
       <tr><td><b>开发</b></td><td>本方库：确认白盒问题、用例开发确认、转出问题、填修复轮次、关联修复组、录入 PR</td></tr>
@@ -5212,11 +5248,12 @@ function pageGuide() {
       <tr><td>修复轮次</td><td>详情页「修复轮次」卡：每轮填修复类别/方案/结果 + <b>关联 issue 链接、关联 PR 链接</b>（可手填 URL）；编辑后轮次回到「待测试复核」</td></tr>
       <tr><td>修复 commit / PR</td><td>修复提交推到<b>扫描仓的修复分支</b>即可，平台定时拉取并聚合修复组；PR 对白名单作者自动拉取，漏了可在「目标库 PR」人工录入</td></tr>
       <tr><td>修复组确认</td><td>修复组列表：AI 预审会建议关联的问题，组级四个下拉一次确认；也可在问题详情反向挂到修复组</td></tr>
+      <tr><td>GitCode 账户映射</td><td>点右上角「GitCode 映射」登记<b>自己的</b> GitCode 登录名（个人主页 @ 后的名称），用于修复 commit / PR 归到你名下；未登记时顶部会有提醒</td></tr>
     </table>
     <div class="subttl">⑤ 测试日常</div>
     <table>
       <tr><th>事项</th><th>说明</th></tr>
-      <tr><td>用例执行</td><td>三类用例详情右侧：执行结果（通过/不通过/阻塞/未测）+ 测试现象 + <b>图片附件</b>（真机截图，≤10MB）；开发确认节默认折叠避免干扰</td></tr>
+      <tr><td>用例执行</td><td>三类用例详情右侧：执行结果（通过/不通过/待测试）+ 测试现象 + <b>图片附件</b>（真机截图，≤10MB）；开发确认节默认折叠避免干扰</td></tr>
       <tr><td>转出问题</td><td>不通过的用例：转出新问题（可编辑标题/描述/等级）或关联到已有问题；解除关联在「关联」卡里操作</td></tr>
       <tr><td>修复复核</td><td>开发填了轮次后出现「复核」按钮（仅最新一轮）：判修复成功/失败，<b>失败必填意见</b>，可传图片；复核结果直接改问题综合状态</td></tr>
       <tr><td>验证测试集</td><td>「验证测试集」页按库/批次点选逐条验证</td></tr>
@@ -5259,7 +5296,7 @@ curl -k -b cj.txt -X POST "$BASE/api/rounds" -H 'Content-Type: application/json'
 
 # 增（人工录入目标库 PR）
 curl -k -b cj.txt -X POST "$BASE/api/upstream-prs" -H 'Content-Type: application/json' \
-  -d '{"library_id":"<库ID>","pr_url":"https://gitcode.com/.../pulls/12","title":"fix: ..."}'
+  -d '{"library_id":"<库ID>","pr_url":"https://gitcode.com/.../pulls/12","pr_title":"fix: ..."}'
 
 # 删（软删一条轮次 / 一条 PR）
 curl -k -b cj.txt -X DELETE "$BASE/api/rounds/<轮次ID>"
@@ -5270,7 +5307,7 @@ curl -k -b cj.txt "$BASE/api/export/batch.xlsx?batch_id=<批次ID>" -o batch.xls
 
 # 运维 token 直连（免登录，admin 权限）
 curl -k -H "Authorization: Bearer <token>" "$BASE/api/stats"</pre>
-    <p class="muted" style="font-size:12px">全部 89 个端点的参数与响应见下方内嵌文档；机器可读规范：
+    <p class="muted" style="font-size:12px">全部端点的参数与响应见下方内嵌文档；机器可读规范：
     <a href="/api/openapi.yaml" target="_blank">/api/openapi.yaml</a>　独立页：<a href="/api/docs" target="_blank">/api/docs</a></p>
   </div></div>
 

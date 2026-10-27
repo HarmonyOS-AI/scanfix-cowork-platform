@@ -1,177 +1,302 @@
 # AGENTS.md — scanfix
 
-> 供 AI 编码代理阅读，假设读者对本项目一无所知。**首次接手先读 [HANDOVER.md](HANDOVER.md)**（完整交接：背景、决策原因、现状、坑点、建议动作）。本文与 HANDOVER/记忆冲突时，裁决顺序：**用户最新指示 > `.codebuddy/memory/`（事实源）> 本文**，裁决后务必回写修正文档。**`docs/scanfix-design.md` 是唯一设计依据**（权限体系另见 **`docs/permissions-design.md`**，2026-09-29 阵营化权限设计）（第 2 节是用户原话级需求全景，含完整流程叙述），**`docs/scanfix-prototype.html` 是前端视觉/交互基准**（浏览器直接打开可交互）。跨会话记忆在 `.codebuddy/memory/`（MEMORY.md 存长期事实，按日期日志存进展）。**文档与注释一律用中文。**
+> 供首次接手本仓库的 AI 编码代理阅读。本文是当前代码的开发操作手册；**文档与注释一律使用中文**。
+>
+> - 业务设计依据：`docs/scanfix-design.md`；权限设计另见 `docs/permissions-design.md`，PR 驱动修复组见 `docs/pr-driven-fixgroups.md`。
+> - 前端视觉/交互基准：`docs/scanfix-prototype.html`，可直接用浏览器打开。
+> - `HANDOVER.md` 是 2026-08 的一次性交接文档，只适合了解背景，其中的“未实现/待办”和旧环境信息已过期。
+> - 本机若存在 `.codebuddy/memory/`，可查阅长期事实和日期日志；该目录含本地资料且被 git 忽略，不是全新克隆仓库的必需依赖。
+> - API 以 `internal/api/server.go` 路由表和 `docs/openapi.yaml` 为准，在线文档为 `/api/docs`。不要另维护容易漂移的手工端点清单。
 
-## 项目定位
+## 1. 项目定位
 
-VOD-SCAN 扫描修复协作平台：定时拉取私仓（gitcode.com/example-scan 组织）扫描分支，解析 `.ohos-scan/` 产物（白盒问题 / 白盒 Bug Demo / 黑盒用例 / 灰盒用例），网页上开发/测试**双角色分列**确认，跟踪修复 commit（跨版本分支自动聚合为修复组 + pi agent AI 预审关联 + AI 同修复并组），开发按条目登记**修复轮次**、测试复核，解析验证测试集，跟踪原库 PR，直至全链路闭环。
+scanfix 是 VOD-SCAN 扫描修复协作平台，把以下流程搬到线上：
 
-- 上游工具 VOD-SCAN 位于 `/Users/maintainer/Documents/GitHub/VOD-SCAN/`，**只读依赖**（拉其产物），不要改动它。
-- 技术底座复制自姊妹工程 `../sister-platform`（账号运维、部署门禁等平台经验可参考其 memory）。
-- 原始仓 A（如 gitcode.com/EXAMPLE-RN/...）由 VOD-SCAN 复制出备份仓 B（example-scan 组织私仓）作扫描输入；开发把修复 commit 推到 B 的扫描分支，验证后 PR 回 A。**平台只拉 B**。
+**拉取扫描分支 → 解析并展示产物 → 开发/测试确认 → 修复 commit/PR 聚合与 AI 预审 → 修复轮次与测试复核 → 验证测试集 → 原库 PR 与原库测试闭环 → 统计和 Excel 导出。**
 
-## 12 项关键设计决策（已与用户对齐，勿擅改）
+外部仓库关系必须先分清：
 
-1. 数据接入：平台主动定时 `git fetch` 私仓 mirror 解析产物（VOD-SCAN 侧零改动）
-2. 「白盒demo」= 白盒线 bug-demo 阶段产物（BUG-DEMO-{key}）
-3. 批次迭代：批次独立入库确认，确认状态重新走；~~同一问题跨批次再现按规则关联「问题族」继承共性上下文~~（**问题族已删除，2026-09-24 拍板**：聚类口径与「同一问题」对不上且与修复组职责重叠，跨版本折叠职责归修复组 fix_links M:N，详见 todo/20260924.md M4）
-4. 技术栈：Go + SQLite(modernc 纯 Go) + 原生 HTML/JS go:embed + 版本化迁移 + 阿里云单二进制
-5. 跨版本 commit（0.72/0.77/0.82）自动聚合修复组：同作者 + 72h 窗口 + 标题/文件相似 → 组级四个多选下拉一次确认，组内各分支 commit 继承，单 commit 可覆盖（override_links）
-6. AI 预审：服务器子进程调 pi agent CLI（`pi -p` 非交互），双 provider（kimi-for-coding 主 / volceapi 备，fallback 降级或 roundrobin 分路由，`opencode.backends` 可配），失败降级开发手动全选
-7. 验证测试集：开发在私仓分支提交 `fix_verify/test-cases.json`（related 字段声明关联），平台解析展示、测试点选；平台提供模板下载，内容只读
-8. 权限：**阵营化权限体系（2026-09-29 `docs/permissions-design.md`，G1-G4 已落地）**——两阵营七角色（我方 admin/viewer/dev/test + 供应商 vendor_admin/dev/test）；库归属 `libraries.vendor_id`（NULL=我方直管，一库一家）；三层执行：路由角色门（adminOnly）→ 对象写门（`internal/api/policy.go` resolveScope + `CanWriteLibrary`）→ 集合过滤（`store.LibScope` 可见集 ∩ 请求参数，供应商空集=恒假 1=0）；详情越权 404、写越权 403 + `authz_deny` 审计；行级 `writable` 后端下发
-9. 库/批次注册：**自动发现 + 人工确认 + 手动注册三通道共存**（2026-09-14 变更）——`sync.auto_discover` 开启后随全量同步末尾执行：组织（`sync.discover_org` 默认 example-scan）新仓有日期分支（结尾 MMDD）才自动登记库+批次（无日期分支的噪音仓不登记不 clone），upstream 取 fork 父仓、类型按前缀推（rntpc_→rn、fluttertpc_/flutter_→flutter、其余→sdk）；自动登记标 `auto_registered=1`（迁移 0015），admin 页黄标「自动发现·待确认」，**编辑保存即确认**，数据照常同步解析；网页+API 手动注册通道不变。`sync.discover_exclude` 可配排除前缀
-10. 原库 PR 一期人工录入；**二期已落地白名单自动拉取**（internal/prsync + `sync.pr_auto_pull` 开关，作者白名单 `sync.pr_author_whitelist`（GitCode login）+ 滚动窗口 `sync.pr_since_days`，作者命中放开分支限制；closed→已关闭；人工录入通道保留）
-11. 部署：服务器已迁移 **203.0.113.10**（老 203.0.113.11 已停用），systemd 服务 `scanfix`，路径 `/opt/scanfix/`，运行用户 admin；已装 git + node v22（/opt/node）+ pi 0.74.2（admin 用户 `~/.pi/agent/models.json` 配 kimi-for-coding 主 / volceapi 备）
-12. 命名：项目 scanfix，仓库 scanfix-platform
+- 原始仓 **A**：如 `gitcode.com/EXAMPLE-RN/...`，最终接收修复 PR。
+- 备份私仓 **B**：`gitcode.com/example-scan` 组织下的扫描输入，含扫描产物和开发修复 commit；**平台只主动 mirror/fetch B**。
+- VOD-SCAN：本机通常位于 `/Users/maintainer/Documents/GitHub/VOD-SCAN/`，是产物生产工具；对本项目是**只读外部依赖，不要修改它**。
+- 技术底座来自姊妹工程 `../sister-platform`，但业务模型和权限已经独立演进，不要直接照搬旧代码。
 
-## 技术栈与代码组织
+当前主要能力包括：五类产物解析、四类条目确认、用例转问题/关联问题、跨批次修复组、PR 驱动修复组、pi agent AI 预审与 AI 同修复并组、修复轮次、图片附件、验证测试集、PR 白名单自动拉取、人员别名、供应商隔离、过程漏斗/成员产出统计和 Excel 导出。早期“问题族”功能已于迁移 0022 删除，跨版本折叠职责归修复组，不要重新引入问题族。
 
-单 Go 二进制（module `scanfix`，go 1.26.4），直接依赖仅三个：`modernc.org/sqlite`（纯 Go SQLite，WAL 模式）、`github.com/google/uuid`（主键）、`github.com/xuri/excelize/v2`（Excel 导出）。前端为原生 HTML/JS（无构建链），经 `webfs.go` 的 `go:embed` 内嵌，**改完前端必须重新 build 重启并浏览器强刷**。Go 侧已有内存库实测测试（store/parser/api/gitfetch/aggregate 等 `*_test.go`），前端有纯函数测试（`test/frontend_pure.test.js`，node --test vm 源码抽取），另有全量 e2e（`test-report/e2e.py`，自播种空库，161 场景）。
+## 2. 技术栈、配置与运行架构
 
-```
-cmd/server/main.go        装配流程：config.Load → db.Open(建库+迁移+迁移前快照) → store/auth/backup → api.NewServer → HTTP/TLS。先看这个。
-webfs.go                  go:embed web/ → webui.Files（包名即 scanfix）。
-internal/config/          读 config.json：server/users/tokens + git(GitCode 凭证/repos_dir/blob_filter)/sync(interval_minutes/daily_time 定点/round_timeout_minutes/concurrency/exclude_prefixes/exclude_authors/all_branches/commit_author_whitelist/commit_scan/pr_auto_pull/pr_author_whitelist/pr_since_days/pr_grouping/auto_discover/discover_org/discover_exclude)/opencode(bin/timeout/max_entries/diff_kb/debounce_minutes/backends 多后端)/aggregate(window_hours/jaccard/title_ratio)；校验至少 1 个 admin。
-internal/db/              schema.sql（25 个 CREATE TABLE：23 张业务表 + audit_log + schema_migrations，权威 DDL）+ migrations.go 版本化迁移框架（当前最新 0032）。
-internal/store/           纯 SQL 数据访问（25 个文件）：nz/nzi NULL 辅助、Audit/AuditLib、库/批次 CRUD（含级联软删，覆盖 fix_rounds/attachments/fix_links）、Finding/用例/修复组/测试集/PR/人员别名、修复轮次 rounds.go、图片附件 attachments.go、AI 并组判定缓存 aimerge.go、ingest 自然键 upsert（含复核台账/批次报告）、export Excel 查询、Stats/漏斗、AuditLog、users/vendors/account_requests（G1 账号体系）、scope.go（G2-G4：LibScope 可见集 + 对象→库归属解析 + 库分配）。
-internal/auth/            阵营化会话（权限体系）：cookie + Bearer/X-API-Token，会话每请求回查 DB users（停用/改角色即时生效）；CanConfirmAsDev/CanConfirmAsTest 角色列门（含 vendor_admin 双修）、CanWriteLibrary 库写门（viewer 全拒、供应商仅本方库）。
-internal/api/             路由（Go 1.22+ method+path 语法）+ auth 中间件 + SPA 回退；policy.go 权限策略集中（G2-G4：visibleScope 可见集、resolveScope 对象→库归属、scopeRead 详情 404 守卫、libWriteGate 写门 403、多对象同库规则、authz_deny 审计、writable 行标记）；handler 分散在 handlers.go 与 12 个专题 *_handlers.go（account/alias/attachment/backup/cases/export/fixgroup/issue/pr/round/sync/testsuite）；docs.go 内嵌 openapi.yaml 提供 /api/docs 在线文档。
-internal/gitfetch/        私仓 mirror 管理（clone/update/purge、`git cat-file --batch` 长驻批读产物（catfile.go，逐文件 git show 的批量化；协议错乱自动降级单次 show）+ ls-tree、凭证 redact；clone 带 `--filter=blob:limit=1m`（git.blob_filter 可配，off 禁用）：HAP/LFS 实体等 >1M blob 不落地、读取时按需回源，存量全量 mirror 在 Ensure 时自动重克隆迁移）+ commit 识别（基线定位、三级判定（作者黑名单→作者白名单→前缀黑名单→纯产物目录）、--no-merges、unquoteGitPath）+ Syncer 调度器（定时 interval 或每天定点 sync.daily_time（如 "02:30"，设了即替代周期调度，手动同步不受影响）/手动，单轮超时 round_timeout_minutes，ParseBatch 钩子已装配 parser.ParseBatch）+ syncAllBranches 全分支增量收集（`sync.all_branches` 默认 true：登记扫描分支之外的分支按「最早基线时间之后 + 不在扫描分支上」收集增量，`git log branch --since=T ^refs/heads/<扫描分支> --no-merges`，SHA 全库去重，按分支名含框架版本归属批次）+ 单库同步端点 POST /api/libraries/{id}/sync（admin 异步）；Discover mirror 探测单轮缓存（mirrorProbeCache）；GitCode API 429/5xx 退避与仓间节流。
-internal/parser/          产物解析器：whitebox（review 优先/crash+malfunction 兜底）、bugdemo（多格式：bug-demo-cases/index.json、testCases.ts+chunk、cases.ts CaseMeta、src/whiteboxCases.ts、src/cases/caseMeta.ts）、blackbox（test-cases.json+demo-gen 编译状态）、graybox（graybox-cases.json 优先/报告表格行兜底）、testsuite（fix_verify）、review-ledger（复核台账 review-ledger.json）、reports（四份 md 报告原文）；ParseBatch 编排，单类失败继续。
-internal/aggregate/       修复组聚合（同作者+时间窗+标题包含/编辑距离≥0.7 或文件 Jaccard≥0.5，增量归组；候选按库缓存：存活校验防幻读、新建组增量追加防拆组）。
-internal/precheck/        pi agent AI 预审：新组→异步 job，全局串行+同库 debounce，多后端降级（opencode.backends：kimi-for-coding 主 / volceapi 备，fallback/roundrobin 可配；backends 空时退化为单后端 opencode 旧语义），容错解析 JSON links 落 fix_links source=ai，失败/登录过期降级 failed+admin 告警。aimerge.go：AI 同修复并组——对未完成 PR 组两两判定是否同一修复，判定走 pi，结论缓存 ai_merge_verdicts（pair 按 id 字典序归一，pair_state=双方 updated_at 拼接作失效判断，判否也缓存避免每轮重复调 AI；并组成功后清被并组缓存行）；手动 POST /api/admin/ai-merge-groups 与自动（同步末尾）统一走 TryAIMergeGroups 全局互斥。
-internal/prsync/          原库 PR 白名单自动拉取（sync.pr_auto_pull 开关）：作者白名单 pr_author_whitelist（GitCode login，命中时放开分支限制；空时退化为分支白名单：目标分支∈批次 base_branch 且源分支∈扫描/base 分支）+ 滚动窗口 pr_since_days（>0 时按「最近 N 天创建」口径，open 始终收）；pr_url 自然键 upsert 不覆盖人工字段，PR URL 形态归一（/pulls/ 与 /merge_requests/ 统一）；标题归一化自动关联修复组；closed→已关闭；同步末尾清理非白名单自动 PR。多包仓 PR 归属：精确批次分支→包名包含→作者→名册→子库开发责任人→PR 改动文件路径判包→兜底库名排序稳定（pickOwnerLib 纯函数）；多候选不判。删除 PR 联动修复组：组内无其他存活 PR 时未确认组连组软删、已确认组回退修复中（审计带 group_action）。
-internal/backup/          定时 VACUUM INTO 快照 + 裁剪（keep 可配；premigrate 迁移前快照也纳入裁剪，留 5 份）。
-internal/tlscert/         自签名 TLS 证书签发（按 tls_hosts + 本机 IP 生成 SAN；已存在则复用，换 IP 需 --regen-cert 删旧重签）。
-web/                      完整 SPA（照 docs/scanfix-prototype.html 实现）：hash 路由 #/xxx，16 页（工作台/批次四 tab/问题详情/用例详情/修复组列表+详情/问题总表(跨库)/测试集/PR/统计漏斗/列配置 listconf/使用指引 guide/admin/账号审批 accounts/供应商账号 vendor-acct/审计 audit），js/app.js 单文件（5k+ 行），cookie 会话 api() 封装 + esc() 转义 + fmtTime()。**确认交互全站页面内联**（详情页右侧吸顶确认面板 + 上一条/下一条连续确认，确认面板有输入即标脏、跳页前提示未保存（navGuard）；列表页点确认格跳详情；测试集行内展开编辑器）；批次=分支统一展示 branch_name。
-deploy/                   systemd/scanfix.service + nginx/scanfix.conf（:8081）。
-docs/                     scanfix-design.md（设计依据）、scanfix-prototype.html（前端基准）、openapi.yaml（API 契约）、permissions-design.md、pr-driven-fixgroups.md。
-```
+### 技术栈
 
-已实现的 API 面：**以 `internal/api/server.go` 路由表（110+ 端点）+ `docs/openapi.yaml` 为准**（`/api/docs` 在线文档按业务域分组）。手工文字清单必漂移，不再维护。
+- 单 Go 二进制，module 为 `scanfix`，`go.mod` 指定 **Go 1.26.4**。
+- HTTP 使用标准库 `net/http` 和 Go 1.22+ 的 method/path 路由，无 Web 框架、无 ORM。
+- SQLite 使用 `modernc.org/sqlite` 纯 Go 驱动，WAL、外键、`busy_timeout=120s`，可 `CGO_ENABLED=0` 交叉编译。
+- 前端是原生 HTML/CSS/JavaScript 单页应用，无 npm 依赖、无前端构建链；`webfs.go` 通过 `go:embed` 内嵌 `web/` 和 `docs/openapi.yaml`。
+- `go.mod` 当前有 5 个直接依赖：SQLite、UUID、excelize、`x/crypto`（bcrypt）、`x/image`。新增依赖前先确认标准库或现有依赖不能完成，不要凭常见框架经验假设依赖已存在。
 
-## VOD-SCAN 产物结构（解析器输入；2026-09-01 逐字段二次核实）
+### 关键配置文件
 
-全部在被扫仓库（分支上）。**每类产物都可能整类缺失**（datetimepicker 连 review/current、test-cases.json 都没有），解析器必须容忍缺失。
-- **多包仓（monorepo）**：产物不在仓根而在包目录下（flutter_plus_plugins → `packages/<pkg>/.ohos-scan`；openharmony_tpc_samples → `<包名>/.ohos-scan`）。两种模型：① flutter 多包仓=一个库+批次带 `product_path`（迁移 0016，同步时自动探测，优先分支名命中的包目录）；② SDK samples 型仓（`master_<包>_<日期>` 分支）= **每包一个子库**（libraries.pkg，迁移 0017，库名=包名，唯一索引 (private_repo_url, pkg)，同仓子库共享 mirror——mirror 目录按仓 URL slug 而非库名，删库有共享守卫；prsync 同上游仓只拉一次）。
-- **上游组织即类型**：EXAMPLE-RN→rn、EXAMPLE-Flutter→flutter、EXAMPLE-Application*→sdk（自动发现按 fork 父仓组织定类型，父仓未知退回仓名前缀）。
-- **分支命名**（2026-09-14 全量调研）：RN 基分支 `br_rnoh<X.Y>`（修复 fix//hotfix/ 分支也存在）；Flutter 基分支 `br_<SDK版本>` 与多包 `br_<pkg>-v<包版本>_ohos[_dev]` 并存；SDK 多为 master。日期扫描分支=基分支+`_MMDD`（多包仓可能再叠包名段）。基础分支推断=剥日期段后逐级剥尾段+验证真实存在；框架版本：rnohX.Y / 裸 X.Y / master，v 前缀或含 _ohos 的是**库自身版本号**（仅 SDK 库采用）。
-- 白盒（review 优先，crash/malfunction 兜底）：`.ohos-scan/review/current/manifest.json`（其 run_path 等是**扫描机绝对路径**，只用 `review_run_id` 拼相对路径 `review/runs/<id>/`）→ `stages/review-findings.json`（索引：id/finding_key/file/title/problem_type/evidence_level/finding_ref/source_scanner）→ `stages/findings/review-finding-*.json`（单条，与原始 Finding 同构 + `_review` 复核子对象）。单条关键字段：`defect_kind`（中文缺陷类别）、`checklist_category`、`primary_location{file,line,symbol,reason}`、`user_symptom/expected_behavior/actual_behavior`、根因链 = `root_cause` 字符串 + `call_chain[{order,role,file,line,symbol,description}]`（**无 failure_sink/observable_result 顶层字段**）、复现 = `verification{steps[],expected_assertions[],runtime_required}`、`fix_plan{primary_fix,...}`、**`evidence_level` 在 `_review` 子对象里不在顶层**。fallback `crash|malfunction/<run>/stages/findings/index.json`（清单式，单条在 file 指向文件，字段=review 单条去掉 _review）。**Finding id 不规整**（`C03-M05-P01-01` 两位与 `C03-M06-P01-001` 三位混用）；扫描不完整的库可能连 index.json 都没有。
-- 白盒 Demo：仓库根 `bug_demo/`（modal 连目录都没有）。**多种格式并存**：① mmkv 式 `data/testCases.ts`+`data/cases/chunk_*.ts`（TestCase 含 id/displayId/title/level(可空串)/moduleCode/testSteps/expectedResult/normalExpected/reproObservation）；② sound 式极简 `data/types.ts` CaseRow + **优先解析 `bug_demo/bug-demo-cases/index.json`**（JSON 索引 + items/*.json，20 字段最全）；③ masked-view 式单文件 `data/cases.ts` CaseMeta；④ 另两种新 TS 结构 `src/whiteboxCases.ts` 与 `src/cases/caseMeta.ts`（已实测）。datetimepicker/flash-list 等**只有工程无用例数据**。HAP 在 `bug_demo/` 或仓库根 `outputs/` 下找（优先文件名含 whitebox，如 `outputs/*whitebox*.hap`；名不统一 `entry-default-unsigned.hap` 或 `*-whitebox-demo-signed.hap`，部分 signed）；排除暂存目录 `.bug_demo.building-*`。用例 key = `BUG-DEMO-{problem_type}-{finding_id}`（各格式一致）。
-- 黑盒：`.ohos-scan/test-cases.json`（suite{id,name,app_package,app_card} → modules[]{moduleCode,moduleName,priority,test_cases[]} → 用例 `{id:"F-01-01",title,level,caseType,coveredApis[],coveredPaths[],coveredCompositions[],assertionStrength,defectClasses[],preconditions,test_steps[{action,checkpoint}],expected_result,postconditions}`）+ `.ohos-scan/demo-gen.json`（`compilationStatus/hapPath/statistics{modules,testCases,wiredCases(计数数字非列表),generatedFiles}/gates/moduleDefects`）。
-- 灰盒：`.ohos-scan/graybox-cases.json` **优先**（flutter/sdk 新库有，classes[]→cases[] 含 public_api/trigger/expected_result/failure_result/page_path/risk_category）；md 兜底：`.ohos-scan/graybox-report.md`。**只有 5 库的报告有用例表格**（modal / orientation / doc-viewer / image-resizer / image-picker；表头 `| 用例 | 标题 | 归属公开成员 | 风险路径（源码依据） |` 4 列，行如 `| GB-C01-001 | … |`）；其余库报告无表格，用例明细散在 ohos_graybox 的 TS 里（格式各异）→ 解析策略：有表格按行提取，无表格留空，**不解析 ohos_graybox TS**（脆弱）。**注意**：兜底提取的灰盒行 raw 可能是 markdown/TS 原文而非 JSON——所有按 JSON 解析 raw 的列表/导出 SQL 必须加 `json_valid` 守卫（生产 42 行踩过 malformed JSON 整查询报错）。
-- 验证测试集（开发提交）：仓库根 `fix_verify/test-cases.json`（VOD-SCAN 全库无此约定，纯 scanfix 侧约定，模板由平台提供）。
-- VOD-SCAN 的 chore 提交（排除规则，config `sync.exclude_prefixes`/`exclude_authors`）：实测前缀 `chore(vodscan):`/`chore: 提交扫描 HAP 产物`/`chore: add .ohos-scan`/`chore: upload HAP outputs`/`chore: prepare br_`/`feat: add bug_demo(whitebox)`；**作者是真人不能按人过滤**；localize 库历史混入 98 个 `vodscan@local` 工具开发提交（message 无规律）→ 靠 exclude_authors 排除。
-- 二期 Excel 契约：VOD-SCAN `src/vodscan_web/whitebox/export.py`，BLACKBOX 21 列、**WHITEBOX 实际 20 列**（注释自称 21 有误）。PR 自动拉取二期参考 `gitcode_pr_spy/`（导出/分析/功能点三脚本）。
-- **分支命名不统一**（br_rnoh0.72_0824 / 0.72_0823dev_0824 / br_0.72_0824 混用）→ 批次的框架版本/批次日期由 admin 登记时人工标注，**不做分支名解析**
+- `go.mod` / `go.sum`：Go 工具链与依赖版本。
+- `config.example.json`：完整、可提交的配置样例；复制为 `config.json` 后使用。
+- `config.json`：本地/生产明文凭证，已被 `.gitignore` 排除，必须 `chmod 600`，不得提交、打入二进制或写入日志。
+- `internal/db/schema.sql`：全新库的权威 DDL；`internal/db/migrations.go`：存量库的版本化迁移。
+- `.github/workflows/ci.yml` / `e2e-nightly.yml`：CI 与夜间回归的真实门禁定义。
+- `build-linux.sh` / `build-linux.ps1`：交叉编译和部署；`deploy/systemd/`、`deploy/nginx/`：服务与反向代理样例。
+- 本项目**没有也不应生成 `package.json`/`package-lock.json`**；`.gitignore` 已明确排除它们。
 
-## 常用命令
+`config.example.json` 的配置段：
 
-- `go run ./cmd/server -config config.json` 启动（先 `cp config.example.json config.json`；本地 `tls_enabled=false`）。预置 admin/dev1/test1，密码均 123456，访问 http://localhost:8081。**权限 G1 起账号主源是 DB users 表**（迁移 0026；config.json `users` 段仅在 users 表为空时作启动种子、bcrypt 哈希化迁入，播种后即失效可删；日常账号管理走 admin 页「账号管理/账号审批」卡或 `/api/admin/users` 等 API；config `tokens` 保留为我方运维 token，role 必须 admin）。
-- `./scripts/seed-demo.sh` 注入本地演示数据（固定 UUID + INSERT OR IGNORE，幂等；2 库/3 批次/四类条目/修复组/测试集/PR 各若干，覆盖各种确认状态）。**仅限本地，勿用于生产**。
-- `go vet ./... && go build ./...` 静态检查+编译；`go test ./...` Go 内存库实测（store/parser/api/gitfetch/aggregate 等）；`./scripts/check-coverage.sh` = `go test -race` + 总语句覆盖率棘轮（基线 `test/coverage-baseline.txt`）；`./scripts/check-branch-coverage.sh` = gobco 分支（条件双侧）覆盖棘轮（基线 `test/branch-coverage-baseline.txt`，约 100s 放夜间）；`./scripts/coverage-report.sh` 生成本地 HTML 逐行报告。基线均只升不降，提升后手动更新提交。前端纯函数测试 `node --test 'test/**/*.test.js'`（vm 源码抽取）；全量 e2e `SCANFIX_BASE=http://localhost:8082 /opt/homebrew/bin/python3.11 test-report/e2e.py`（自播种，全新空库可跑，161 场景）。
-- **CI 门禁**（.github/workflows）：`ci.yml` push/PR 必过（gofmt 增量变更文件 + vet + 双平台 build + race 测试 + 覆盖率棘轮 + 前端测试 + 增量测试门禁：改业务代码必须带测试改动，紧急豁免 commit message 加 [no-test]，本地自查 `scripts/check-diff-tests.sh --worktree`）；`e2e-nightly.yml` 每晚 02:17 北京时间空库全量 e2e（不挡合入，报告 artifact）。main 分支保护未启用（私有仓+免费组织下规则不生效，2026-10-26 用户拍板不做；靠 CI 红绿约束，红了必须修）。
-- `./build-linux.sh` 交叉编译（CGO_ENABLED=0，linux/amd64）→ `scanfix-linux-x86_64`；`--push --restart` 编译+推送+重启远端 systemd 服务（自动过迁移门禁；`--skip-migration-gate` 跳过）。默认 SERVER=203.0.113.10（新机；老机 203.0.113.11 已停用，勿推）。SSH 私钥/生产配置放 `.codebuddy/scanfix/`（`sshconfig/deploy-key.pem` + 生产 config.json）。
-- `--push-config` 推配置、`--push-db`/`--pull-db` 仅限播种/灾备，禁止日常改库；`--status` 只读查看远端。
-- 远端运维注意：scp 后属主是 root，必须 `chown` 对齐 admin，否则 WAL 报 readonly；远端 sqlite3 3.26 不支持 VACUUM INTO，`--pull-db` 走「停服→连同 -wal/-shm 拉回→本地折叠」。
+- `server`：监听地址、DB/备份路径、备份周期与保留数、会话 TTL、日志、TLS 和 HTTP→HTTPS 跳转。
+- `users`：**仅当 DB `users` 表为空时**作为启动种子，密码当场 bcrypt 哈希入库；已有账号后此段不再生效，可删除。日常账号管理走 admin 页面或账号 API。
+- `tokens`：我方运维自动化 token，role 必须为 `admin`，不走 DB 用户停用/改密语义。
+- `git`：GitCode 用户名/token、mirror 目录、partial clone 的 `blob_filter`（默认 `blob:limit=1m`，`off` 禁用）。
+- `sync`：周期/每日定点同步、单轮超时、并发、commit 排除与作者白名单、全分支增量、PR 自动拉取与归组、组织自动发现。
+- `opencode`：历史名称保留；实际可配置多个 pi/opencode CLI 后端，支持 `fallback` 或 `roundrobin`。样例为 kimi-for-coding 主、volceapi 备。
+- `aggregate`：commit 修复组的时间窗、文件 Jaccard 和标题相似度阈值，默认 72h / 0.5 / 0.7。
 
-## 铁律（违反会出生产事故）
+### 启动与后台任务
 
-- **数据库变更**：① 改 `internal/db/schema.sql` ② `internal/db/migrations.go` 的 `migrations` 数组**末尾追加**幂等迁移 ③ `--push --restart`（重启时对生产活数据就地应用，迁移前自动快照）。**绝不拉推整库**（生产是活数据）。
-- 时间列存 Unix 秒；软删 `deleted_at` + 部分唯一索引；主键 TEXT UUID；空值 `nz()/nzi()` 存 NULL；`updated_at` 触发器自动维护；排序白名单、查询全参数化。
-- 审计 `store.Audit` 失败仅忽略；统计归因落业务表 `*_by/*_at` 列，不依赖可清理的 audit_log。
-- **禁止自动 git commit**（用户全局规则，只有用户明确说提交才提交）。
-- 确认操作必须区分角色列：`CanConfirmAsDev()`（admin/dev）/`CanConfirmAsTest()`（admin/test）。
-- **安全**：config.json 是明文凭证（用户口令、API token、GitCode token）——`chmod 600`、不入 git、不打进二进制；凭证全在 config.json 不落地数据库。自动化走 `Authorization: Bearer <token>` 或 `X-API-Token`，UI 走 cookie 会话。
-- **SQLite 并发**：曾试 `MaxOpenConns(1)` 修 SQLITE_BUSY——「rows 迭代中再查库」模式（导出等）在单连接下自死锁、登录全局卡死，**已回退**；现靠 `busy_timeout=120s` 吸收写竞争。新增代码注意别在 rows 未关闭时再查库。
+`cmd/server/main.go` 是装配入口，顺序为：
 
-## 域模型（25 张表：23 业务 + audit_log + schema_migrations）
+1. `config.Load` 读取并校验配置。
+2. `db.Open` 建目录、执行 schema、做迁移前快照并应用未登记迁移。
+3. 重置进程重启前遗留的预审/同步中状态；必要时迁入账号种子。
+4. 创建 store/auth/backup，启动定时 `VACUUM INTO` 备份。
+5. 装配 git mirror 同步器、parser、commit 聚合器、pi 预审器；同步末尾可接自动发现、PR 拉取和 AI 并组。
+6. 创建 API/SPA server，按需准备自签名 TLS 证书，启动 HTTP/HTTPS 和可选跳转端口；收到信号后优雅关闭。
 
-```
-libraries（库：private_repo_url=B + upstream_repo_url=A + dev_owner/test_owner/reviewer 评审人 + tags 标签 + vendor_id 归属）
- └─ scan_batches（批次 = 库×扫描分支，framework_version/batch_date 人工标注，baseline_sha=产物基线，pushed_by=推送人[基线 commit 作者，同步回填空值]）
-     ├─ whitebox_findings / whitebox_demos / blackbox_cases / graybox_cases（四类条目，各带 dev_*/test_* 双列）
-     │   ├─ case_issue_links（用例↔问题 M:N，迁移 0023；对称 M:N 迁移 0025：转出=role source / 关联=role related，一转多+共存，仅防同角色重复）
-     │   └─ fix_rounds（修复轮次，迁移 0028：多态挂载四类条目；开发新增/编辑/删除轮次（fix_type 取值 lib/用例/无需修复/未修复 + fix_plan/fix_result + issue_url/pr_url），编辑已复核轮次重置回「待测试复核」；测试复核最新一轮；问题最新轮状态反哺综合状态 deriveFindingStatus；时间线纳入轮次提交/复核事件）
-     ├─ whitebox_review_ledger（复核台账：review-ledger.json，纯产物）+ batch_reports（四份 md 报告原文）
-     ├─ test_suites → test_suite_cases（验证测试集，(batch_id,path) 唯一，重提交=更新）
-     └─ fix_commits ──归属──> fix_groups（跨批次聚合；完成组关闭不再聚合）
-                                └─ fix_links（group/commit ↔ 四类条目；commit 行=覆盖组级）
-attachments（图片附件，迁移 0029：多态挂载四类条目 + fix_round 复核附图；文件本体存 data/uploads/（store.UploadDir，main 按 DB 路径推导），表存元数据，读取走 /api/attachments/{id}/file，文件名不外发）
-ai_merge_verdicts（AI 同修复并组判定缓存，迁移 0032，见 internal/precheck/aimerge.go）
-upstream_prs + audit_log + user_aliases（人员别名）+ app_settings（运行期配置）+ vendors/users/account_requests（G1 账号体系）
+运行时数据默认在 `data/app.db`、`data/repos/`、`data/uploads/`，备份在 `backups/`。这些目录均不应提交。
+
+## 3. 代码组织与模块职责
+
+```text
+cmd/server/main.go          进程装配、后台任务接线、HTTP/TLS、优雅退出
+webfs.go                    go:embed 前端和 OpenAPI 规范
+internal/config/            JSON 配置结构、默认值、校验、后端策略解析
+internal/db/                schema.sql、数据库打开、append-only 迁移与迁移前快照
+internal/store/             纯 SQL 数据访问；库/批次/条目/修复组/PR/账号/权限范围/导出/统计等
+internal/auth/              cookie + Bearer/X-API-Token 会话、DB 用户回查、角色与库写权限
+internal/api/               路由、中间件、权限策略、各业务 handler、Swagger 文档、SPA 回退
+internal/gitfetch/          B 仓 mirror、产物批读、commit 识别、同步调度、组织自动发现
+internal/parser/            whitebox/bugdemo/blackbox/graybox/testsuite、复核台账和报告解析
+internal/aggregate/         commit 相似度计算与增量修复组聚合
+internal/precheck/          pi CLI 异步预审、多后端降级/轮换、AI 同修复并组与缓存
+internal/prsync/            A 仓 PR 白名单拉取、PR 驱动建组、PR 归属和组联动
+internal/backup/            定时 VACUUM INTO、备份列举与保留数裁剪
+internal/tlscert/           自签名证书 SAN 生成与复用
+web/                        index.html + css/app.css + js/app.js；本地 Swagger UI vendor 文件
+scripts/                    播种、覆盖率棘轮、增量测试门禁、覆盖率报告
+test/                       前端纯函数 node:test 测试与覆盖率基线
+test-report/e2e.py          Playwright + API 的全量 E2E；README/results.json 为生成报告
+docs/                       设计、权限、PR 修复组规范、OpenAPI、前端原型
+deploy/                     systemd 与 nginx 配置样例
 ```
 
-关键口径（2026-08-31 二次评审定稿 + 2026-09-24 终版修正，详见设计文档 6.2 状态推进事件表与 todo/20260924.md）：
-- **有效问题 = `dev_verdict='是问题'`（终版单一口径，无特例）**：白盒问题=开发判、用例=测试判；白盒的 test-confirm 接口已下线（DB test 列保留历史数据不迁移）；`dev='非问题'` → 非问题关闭；漏斗只有「确认有效」一行。批次页「确认问题」顶级 tab（排报告后，2026-09-28 用户定：四渠道 tab 平级不变）与问题总表默认口径同此表达式。「需复核」并入综合状态列与筛选（导出对齐）。
-- 用例测试不通过 → 可关联既有问题或转出 `problem_type='case_found'` 问题（关联表 case_issue_links：related/source；转出用批次内 P-NNN 独立编号，判定默认开发=「是问题」/测试=「待确认」，不再写 test 三列——2026-09-24 终版口径），走同一状态机。
-- 回退：原库测试不通过 → 问题与关联修复组自动回「修复中」；PR 未合入被拒 → 开发在修复组手动「重开」。
-- 删库/删批单事务级联软删全部子表（`store.cascadeDeleteBatches`，覆盖 fix_rounds/attachments/fix_links）。
-- 白盒问题的 L0/L1/L2 等级 = 开发确认时人工选的 `dev_severity`（Finding JSON 本身无等级字段，只有 evidence_level/checklist_category）；黑盒用例的 level L0/L1 才是扫描产物自带。
+补充约定：
 
-## 当前进度（一期 6 项 + 二期 3 项全部完成，持续迭代中）
+- `internal/api/policy.go` 集中对象到库归属解析、读写权限门和越权审计；新增业务端点不能只做前端按钮隐藏。
+- `internal/store/scope.go` 的 `LibScope` 负责集合可见集过滤；供应商零库必须得到空集（SQL 恒假），不能退化成全量。
+- `web/js/app.js` 是约 5k 行的浏览器全局脚本，hash 路由覆盖工作台、批次六 tab、问题/用例详情、问题总表、修复组、测试集、PR、统计、平台配置、admin、账号、审计等页面。
+- 前端改动后必须重新 `go build`/重启进程，并强刷浏览器；仅修改磁盘上的 `web/` 不会改变已运行二进制里的资源。
 
-**一期（MVP）**：① gitfetch 同步器（mirror+基线定位+三级判定+调度）② 五类解析器 + `store/ingest.go` 自然键 upsert（人工确认保留、needs_review）③ aggregate 修复组聚合 ④ precheck AI 预审（pi 多后端、异步 job）⑤ 前端 hash 路由 SPA ⑥ 测试集+PR 管理闭环。
-**二期**：~~问题族规则自动关联~~（已随删族移除，2026-09-24）、PR 白名单自动拉取（`internal/prsync`）、Excel 导出（`store/export.go`，白盒 20 列/黑盒 21 列契约；**批次全量导出** `/api/export/batch.xlsx` 单工作簿 5 sheet——白盒问题[契约+平台确认列]/白盒Demo/黑盒[契约+等级步骤预期]/灰盒/确认问题，批次页「导出全量」单按钮，原契约导出保留给总表筛选导出）。
-**三轮集中审查修复**：安全/状态机/并发/可靠性/前端 → 生命周期/UX 走查 → 元素级交互图谱评审。
+## 4. 核心域模型与业务不变量
 
-**2026-09 迭代要点**（细节见 git log 与 `.codebuddy/memory/` 日期日志；此处只留影响后续开发的结论）：
-- **预审引擎**：pi agent CLI 替换 opencode（`pi -p` 非交互），双 provider kimi-for-coding 主 / volceapi 备（`opencode.backends` fallback/roundrobin 可配）。
-- **PR 驱动修复组**（spec `docs/pr-driven-fixgroups.md`）：迁移 0005 加 source/pr_* 列（**索引只能在迁移里建**——schema 先于迁移执行）；`sync.commit_scan` 老 commit 扫描默认关、`sync.pr_grouping` 默认开；PR 组 diff 走 GitCode files API（patch 双形态，`PRFile.PatchText()` 兼容）；PR merged→组修复完成、closed→修复中；`POST /api/admin/regroup-prs` 重排存量 PR 组。PR 组天生无 fix_commits——白名单清理空组软删必须排除 PR 驱动组（否则每轮同步误删重建、PR 挂已删组 id 详情 404，生产 2026-10-22 实证）。
-- **同步**：修复 commit 作者白名单 `sync.commit_author_whitelist`；全分支增量收集 `sync.all_branches` 默认开。
-- **人员别名映射**：`user_aliases`（迁移 0006）GitCode login/git author → 平台用户名，admin 页在线配置；作者列/统计归并全走 `aliasName`；供应商人名不套映射（前端 isVendor() 时透传原名）。dev/test 可自助登记 GitCode 映射（未建映射的开发登录后顶部提醒条，登录/改密/刷新三入口评估，会话内可关）；供应商名册匹配键含中文用户名（gitcode 新账号 login 为中文名场景），aliasName 中文名反向补括号 login。
-- **库标签**：`libraries.tags`（迁移 0007）逗号分隔，工作台/总表/修复组/PR 均可筛选；标签分色（优先级橙/第一批绿/第二批蓝灰/中灰），SDK 角标靛蓝。
-- **确认字段对齐**：迁移 0004（问题加 dev_root_cause/dev_ref_links）、0008（三类用例补齐同四字段，转出 case_found 继承）；问题类型枚举在线可配（迁移 0009 `app_settings` 表 + admin 卡片，确认面板全走动态枚举）；问题类型预置标注+说明。
-- **筛选体系**：列定义驱动（`tableHTML` + 每页 `*_COLUMNS`）+ 列配置页 `#/listconf`（localStorage）+ 多选下拉 `msHTML`（按钮应用制+回车）+ 表头排序（总表走后端 `findingSorts` 白名单）+ 分页器；导出跟随筛选（与 `/api/findings` 同参 `parseFindingFilter`）。归属方/推送人列默认隐藏（工作台/修复组/问题总表/PR 四页一致）。
-- **交互定调**：确认交互全站页面内联（详情页右侧吸顶面板 + 上一条/下一条），弹窗只留表单/管理类；蓝色 `.link`=详情入口，表格行不可点；批次=分支统一展示 branch_name。
-- **跨框架**：RN/Flutter/SDK 通用——prsync base 分支合成兜底仅对 RN 生效（其他靠登记时人工标 base_branch）；灰盒解析 JSON 优先（`graybox-cases.json`）md 表格兜底；框架版本 datalist 候选按库类型区分。
-- **性能（09-11）**：GetFixGroup 按 id 直查；迁移 0012 补 fix_commits/upstream_prs/fix_groups 关联索引；问题总表 SQL 分页下推；HTTP gzip + 静态资源内容 ETag/304；`/api/batches` 聚合端点收敛前端扇出；全站页面请求链并发化 + `/api/stats` 5s 缓存在途合并。
-- **问题族（09-11）**：建族不写套话备注（迁移 0010 清理存量）；自动建族标题不截断（迁移 0011 回填存量）。**⚠ 问题族功能已于 2026-09-24 拍板删除**（迁移 0022 DROP issue_families 表 + whitebox_findings.family_id 列；0010/0011 已加 sqlite_master 存在性守卫防新库重放炸；删族清单与验证记录见 todo/20260924.md Batch 1）。
-- **用例↔问题 M:N 关联表（09-28，迁移 0023）**：三用例表 related/derived_finding_id 两列 DROP（存量不搬运，未投产清零重建），改 `case_issue_links`（role source=转出 / related=关联；**对称 M:N，迁移 0025**：一转多、source+related 共存，仅防同角色重复，最小关联原则由前端软提示引导）；转出改批次内 **P-NNN** 独立编号（老 CASE-* key 不回改），转出弹窗当场编辑问题字段（M9）+ 宽弹窗/候选收窄（M12）；用例加 `dev_confirm_type` 开发确认类型（M11）。漏斗/导出/验证链/SourceCase 反查全走 links 表；links 无 deleted_at，批次级联删除时直接 DELETE。解除关联 `DELETE /api/cases/{type}/{id}/links/{findingId}`（零关联 case_found 提示可删）+ 删除转出问题 `DELETE /api/findings/{id}`（仅 case_found、须先解除全部关联）。**关联用例含已删条目时标「已下架」**。
-- **PR 状态（09-11）**：移除人工「被拒」，对齐 GitCode 三态（迁移 0013）；回退=原库测试不通过自动重开组，PR 被拒由开发手动「重开」。
-- **权限体系 G1-G4（09-29，`docs/permissions-design.md`）**：G1 迁移 0026（vendors/users/account_requests + user_aliases 归属 + audit_log.library_id）+ DB bcrypt 账号/会话回查/首登改密/申请审批流；G2 迁移 0027 `libraries.vendor_id` + `PUT /api/libraries/assign-vendor` 批量分配/收回/改派（工作台勾选行，归属 tag「已分配：XX 公司」）+ vendors CRUD（admin）+ `GET /api/vendors`（登录下拉）；G3 `internal/api/policy.go` + 18 个业务写端点库写门（先角色门后库门）+ to-issue/unlink/deleteFinding 补 viewer 拒绝 + 多对象同库规则（修 MoveCommit/AddGroupLink 跨库 bug，ConfirmFixGroup/SetCommitLinks 顺带加同库校验）+ assign-owners 降权（admin 全库/vendor_admin 本方）+ `authz_deny` 审计（audit_log.library_id 启用）；G4 `store.LibScope` 全 GET 处置（集合过滤=可见集 ∩ 请求参数；详情/批次键/库键接口 scopeRead 404；供应商 0 库=恒假 1=0）+ 行级 `writable` 下发（前端 `row.writable && canDev()/canTest()`，老行角色门兜底）+ user-aliases 归属过滤（我方全表/供应商「我方 ∪ 本方」，vendor_admin 本方 CRUD）+ sync/status 对供应商收口 + viewer 放开 admin/审计页只读（~15 写按钮 `!isViewer()` 门）+ syncer/prsync 白名单按库归属取并集（全局 config 名册 ∪ 归属供应商 user_aliases）。**库级双责任人豁免 dual_libs**：login/me 身份响应统一下发（identityResponse 组装），行级双列放开依赖它，避免新会话缺字段不生效。
+当前 schema 有 **25 张表**（23 张业务表 + `audit_log` + `schema_migrations`），迁移注册表最新为 **0032_ai_merge_verdicts**。结构关系速查：
 
-**2026-10 迭代要点**：
-- **测试体系落地**：Go 内存库实测（store 级联/用例/修复组/ingest/状态/迁移重放/预审/PR、parser、api/policy 授权、gitfetch catfile/discover、aggregate）+ 前端纯函数 node 测试 + 覆盖率棘轮（`scripts/check-coverage.sh`，基线 `test/coverage-baseline.txt` 只升不降）+ e2e-nightly 161 场景。此前「无测试靠冒烟」的时代已结束。
-- **修复轮次 fix_rounds（迁移 0028，`internal/api/round_handlers.go`）**：开发对四类条目登记修复轮次（fix_type=lib/用例/无需修复/未修复 + 方案/结果 + issue/PR 链接），编辑已复核轮次重置回「待测试复核」；测试复核最新一轮（修复成功/失败）；问题最新轮状态反哺综合状态 `deriveFindingStatus`；时间线纳入轮次提交/复核事件；批次级联软删覆盖。
-- **图片附件 attachments（迁移 0029，`internal/api/attachment_handlers.go`）**：多态挂载四类条目详情 + fix_round 复核附图（4+1），文件本体存 `data/uploads/`，表存元数据，读取走 `/api/attachments/{id}/file`（存储文件名不外发）；级联删除覆盖。
-- **AI 同修复并组（迁移 0032，`internal/precheck/aimerge.go`）**：未完成 PR 组两两 AI 判同，结论缓存 ai_merge_verdicts（判否也缓存；pair_state=双方 updated_at 拼接，任一组变化即失效重判）；手动 `POST /api/admin/ai-merge-groups` 与同步末尾自动共用 TryAIMergeGroups 全局互斥；并组成功清被并组缓存行。
-- **同步调度**：`sync.daily_time` 每天定点（如 "02:30"，设了替代 interval 周期调度，手动同步不受影响）；`sync.round_timeout_minutes` 单轮超时；单库同步 `POST /api/libraries/{id}/sync`（admin 异步）；迁移 0030 改密建议、0031 `libraries.reviewer` 评审人（修复组/PR 列表评审人列+筛选，「待我评审」一键筛选+PR 导航气泡（/api/stats 带 prs_reviewing））。
-- **PR 细节**：PR URL 形态归一（/pulls/ 与 /merge_requests/ 统一，消双行）；人工录入 PR 建组时即拉 commit 数（否则组 commit 列恒 0）+ 自动建组/挂组（同 URL 复用→同标题并入→新建，与自动拉取同口径）；删除 PR 联动修复组（组内无其他存活 PR：未确认组连组软删、已确认组回退修复中，审计带 group_action）；多包仓 PR 归属增强（目标分支→包名→作者→名册→子库责任人→改动文件路径判包，多候选不判，pickOwnerLib 纯函数）。
-- **SQLite 并发**：SQLITE_BUSY 曾试 MaxOpenConns(1) 失败回退（自死锁），busy_timeout 30s→120s 吸收写竞争。
-- **性能批（4cfdd13）**：导出 N+1 批量化、聚合候选按库缓存、git cat-file --batch 长驻批读、mirror 探测单轮缓存、GitCode 429/5xx 退避与仓间节流、listPRCommits 按需下沉、premigrate 快照纳入裁剪（留 5 份）、预审候选查询合并、列表去 raw（灰盒改 class_name 单列）；前端批次页四 tab 懒加载+客户端分页（50/页）、修复组候选面板懒渲染+防抖、四页排序纯重渲不 refetch。
-- **工作台**：统计卡随筛选聚合刷新（确认问题/PR/三类用例待测试数与进度等 8 张一行）；四类条目顺序统一为黑盒→灰盒→白盒用例→白盒问题（统计卡/批次 tab/过程矩阵/文案）；库列链接行 `../` 格式折行。
+```text
+libraries（A/B 仓、类型、标签、dev/test owner、reviewer、pkg、vendor_id）
+ └─ scan_batches（库×扫描分支；base_branch/product_path/baseline_sha/pushed_by）
+     ├─ whitebox_findings / whitebox_demos / blackbox_cases / graybox_cases
+     │   ├─ case_issue_links（三类用例 ↔ 白盒问题，对称 M:N）
+     │   ├─ fix_rounds（多态挂载四类条目，多轮修复与测试复核）
+     │   └─ attachments（四类条目或 fix_round 的图片元数据）
+     ├─ whitebox_review_ledger / batch_reports
+     ├─ test_suites → test_suite_cases
+     └─ fix_commits → fix_groups
+                       └─ fix_links（group/commit ↔ 四类条目）
+upstream_prs → fix_groups
+users / vendors / account_requests / user_aliases / app_settings
+ai_merge_verdicts / audit_log / schema_migrations
+```
 
-**遗留待办**：commit_author_whitelist 待用户提供我方 git author 清单配生产；feature-gap（暂缓）；待确认通知提醒；PR 驱动修复组灰度观察；UX 清单 `todo/20260911.md` 按 T0（8 条正确性）→T1（4 条卡死/草稿）→T2 专项包 顺序修（#25/#86/#10 曾误标已修，实际未修，列入 T0）。
+必须保持的业务口径：
 
-**前端约定（2026-09-09 定，09-11 补字体回退）**：
-- **字体栈**：正文 `"Segoe UI",-apple-system,"Helvetica Neue",Arial,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif`；等宽 `ui-monospace,Menlo,Consolas,monospace` **末尾必须接正文中文字体回退**（mono 里的中文如「无待确认」无等宽字形，否则回退浏览器默认字体跨机不一致）；`pre,code` 同样。按钮列不要挂 `.mono`（按钮 font-family:inherit 会继承等宽栈）。
-- **批次删除**：入口在 admin「同步状态」表每行（级联软删 `cascadeDeleteBatches`），批次详情页头部也有（admin）。
-- **链接约定**：蓝色 `.link` = 详情页入口；表格行本身不可点（误触+文本选择问题）。左侧导航 sticky 吸顶。
-- **JS 字符串嵌 onclick**：用 `jsStr()`（先 JS 转义再 esc），直接 `esc()` 的 `&#39;` 会被属性解码还原断句。
-- **问题/用例详情归属行**：库名（跳批次）+ 库类型 tag + 来源线 tag + 版本·分支；后端 `GetIssue` 联表带出。
-- **多卡片表格列宽对齐**（如批次黑盒/灰盒用例表）：`table-layout:fixed`（`LISTCOLS[x].tableCls='fixed-tbl'`）+ 各列 `thStyle` 显式宽度 + `table{width:100%}`，缺任一都会退回按内容自适应。
-- **路由竞态/滚动**：`renderInto` 带 seq 代次检查（慢页面旧响应不覆盖新页面）；原地重载用 `reloadKeepScroll(() => pageXxx())` 保持滚动位置（必须传函数，直接传 promise 会先执行渲染「加载中」压塌文档高度）。
+- **有效问题唯一口径是 `whitebox_findings.dev_verdict='是问题'`**。白盒问题只由开发确认，测试确认接口已下线；DB 的 test 列仅保留历史数据。`非问题` 进入非问题关闭。
+- 三类用例保留开发/测试双列。用例不通过可关联既有问题，或转出 `problem_type='case_found'` 的新问题；转出问题使用批次内 `P-NNN` 编号。
+- `case_issue_links.role`：`source`=转出，`related`=关联；允许一转多及两种角色共存，只防同用例+同问题+同角色重复。该表无 `deleted_at`，批次级联删除时直接 DELETE。
+- 修复轮次 `fix_type` 为 `lib`/`用例`/`无需修复`/`未修复`。编辑已复核轮次会重置为“待测试复核”；测试只复核最新一轮。问题最新轮次会反哺综合状态。
+- 修复组有两个来源：`commit` 组由 B 仓修复 commit 按作者+时间窗+标题/文件相似度聚合；`pr` 组由 A 仓 PR 驱动。`sync.commit_scan` 默认关，`sync.pr_grouping` 默认开。
+- 组级 `fix_links` 被组内 commit 继承，单 commit 可覆盖。PR 组天然可以没有 `fix_commits`，详情应展示 PR 卡而不是误报“组内暂无 commit”；清理空组时必须排除仍存活的 PR 驱动组。
+- PR 状态只对应 GitCode 三态：评审中/已合入/已关闭，不再有人工“被拒”。merged 可使组修复完成，closed 回到修复中；原库测试不通过会回退问题和关联组，其他重开由开发手动执行。
+- 删除 PR 时，若组内无其他存活 PR：未确认组连组软删，已确认组回退修复中，并记录审计。
+- 白盒 L0/L1/L2 来自开发人工选择的 `dev_severity`，不是 Finding 原始字段；黑盒 level 才是扫描产物字段。
+- 删库/删批必须走 `store.cascadeDeleteBatches` 的单事务级联软删，覆盖轮次、附件、链接等子数据。
+- 统计归因存业务表 `*_by/*_at`，不能依赖可清理的审计表。自动拉取 PR 的“录入产出”归 PR 作者；成员统计支持开发/测试/双角色视图。用例漏斗尾段按关联问题最高状态分修复完成/验证通过/已合入/原库测试通过四档。
 
-## 坑点（踩过的）
+## 5. 同步、修复组与 AI
 
-- macOS BSD sed 不支持 `\b`（`\bstj\b` 静默失败）；批量改名/重编号后必须 grep 验证残留。
-- schema 首启报 duplicate column name：用 python 按 CREATE TABLE 块逐表查重复列定位；**改 schema 后必跑一次启动冒烟**。
-- 前端验证：Playwright 禁 file://，需 `python3 -m http.server` 起临时服务。
-- `build-linux.sh` 的 `--push-db`/`--pull-db` 统计语句仍查从 autofix 继承的 `issues` 表（本项目无此表），有 `|| echo '?'` 兜底仅显示 `?`，不影响流程；用到时再改。
-- bash `set -e` 下 `cond && cmd` 在 cond 为假时整行返回 1 会静默杀脚本（迁移门禁里已规避）。
-- 长文档分段写入，防单次写入截断。
-- `git log --numstat` 对非 ASCII 路径输出 C 风格八进制转义（`core.quotepath`），必须 `unquoteGitPath` 解码后再做目录归属判断，否则中文文件名 commit 误判入修复池。
-- 修复 commit 判定的产物目录必须含全部 8 个（`.ohos-scan/` `outputs/` `bug_demo/` `example_scan/` `ohos_graybox/` `signed-hap/` `fixed-hap/` `fix_verify/`），漏了会让 VOD-SCAN 的 HAP chore 提交混入修复池。
-- 登录接口是 `POST /api/auth/login`（body `{username,password}`，种 cookie）；别去找 `/api/login`。
-- `store.loadChainsBatch` 的 UNION ALL 两段各含占位符时，参数必须给两份（漏一份报「missing argument with index 2」，只在有 dev 关联数据的批次暴露）。
-- `git log` 的 `^ref` 排除必须放在路径分隔符 `--` 之前，放之后会被当路径过滤静默返回空。
-- JS 模板里引用后声明的 const 会 TDZ ReferenceError 静默 pageError（pageAdmin 踩过）；多接口数据先 `Promise.all` 取齐再渲模板。
-- 阿里云 Workbench 网页终端粘贴长文本会吞字符（base64 损坏）：用 paste.rs 中转 + `curl` 拉取；写入 authorized_keys 后需 `restorecon -Rv ~/.ssh`（宝塔镜像 SELinux 上下文）。
-- **schema.sql 里被迁移 DROP/替换过的索引或列，必须同步从 schema.sql 删除**——否则迁移 DROP 后每次启动 schema 的 CREATE INDEX IF NOT EXISTS 又尝试重建，数据已不兼容新约束时直接启动失败崩溃循环（0017 换索引后生产炸过）。schema 先于迁移执行，二者要当成一个整体改。
-- 迁移 append 时注意数组升序（误插 0003 到 0002 前过）；`git log` 的 `^ref` 与路径顺序同上。
-- 外网访问必须 `https://<ip>:8081`（http:// 打 8081 会报「Client sent an HTTP request to an HTTPS server」；TLS 自签，浏览器需过证书警告）。
-- GitCode 的 PR 只有 open/closed/merged 三态：closed 多为重发替代；平台 PR 状态对齐三态（评审中/已合入/已关闭），不再设人工「被拒」（迁移 0013）。
-- SQLite 单连接（MaxOpenConns(1)）会自死锁——「rows 迭代中再查库」的模式（导出等）在单连接下全局卡死，已回退；靠 busy_timeout=120s 吸收写竞争。
-- 按 JSON 解析 raw 列的 SQL（列表/导出）必须加 `json_valid` 守卫——兜底解析的行 raw 可能是 markdown/TS 原文，一行坏数据整查询报 malformed JSON。
+- mirror 按**仓 URL slug**共享，不按库名；同仓多子库删库时有共享守卫。读取产物不 checkout，优先 `git cat-file --batch`，协议异常降级单次 `git show`。
+- partial clone 默认不落地大于 1M 的 blob，读取时按需回源；存量全量 mirror 可自动重克隆迁移。Git 凭证和 URL 日志必须 redact。
+- commit 识别包括产物基线、作者黑/白名单、message 前缀黑名单、纯产物目录排除、`--no-merges`；非 ASCII 路径必须经 `unquoteGitPath` 解码。
+- `sync.all_branches` 默认开，收集登记扫描分支之外的增量修复，SHA 全库去重；`sync.daily_time` 非空时替代周期 interval，手动同步不受影响。
+- commit 修复组默认同作者、72h 窗口，标题包含/编辑距离相似度 ≥0.7 或文件 Jaccard ≥0.5；已完成组不再聚合。
+- pi 预审异步执行，全局串行、同库 debounce；输出容错解析为 `fix_links source=ai`。失败/超时/登录过期必须降级为人工确认，不能阻塞同步。
+- AI 同修复并组处理未完成 PR 组；判定缓存按组 id 字典序归一，`pair_state` 由双方 `updated_at` 组成，判否也缓存。手动端点和同步末尾自动任务共用互斥。
+- PR 自动拉取支持作者白名单、滚动天数和 PR 归组；人工录入仍保留，标题/目标分支留空时可从 GitCode 补全。PR URL 的 `/pulls/` 与 `/merge_requests/` 形态需归一，避免双行。
+- 库/批次注册支持手动、自动发现、人工确认三通道。自动发现只登记组织内有日期分支的新仓，`auto_registered=1` 表示待确认，编辑保存即确认；确认前仍可同步解析。
+
+## 6. VOD-SCAN 产物解析约定
+
+所有产物都可能整类缺失，parser 必须容错，单类失败不能拖垮整个批次。多包仓有两类模型：Flutter 多包仓用批次 `product_path` 指向包目录；SDK samples 型仓按包拆子库（`libraries.pkg`），共享 mirror。上游组织可辅助判断 rn/flutter/sdk 类型。
+
+主要输入：
+
+- **白盒问题**：优先 `.ohos-scan/review/current/manifest.json`，只用其中 `review_run_id` 拼相对路径 `review/runs/<id>/`，再读 `stages/review-findings.json` 和 `stages/findings/review-finding-*.json`；crash/malfunction 的 findings index 作兜底。扫描机绝对路径不能直接使用。
+- Finding 单条含 `defect_kind`、`checklist_category`、`primary_location`、症状/预期/实际、`root_cause+call_chain`、`verification`、`fix_plan`；复核后的 `evidence_level` 在 `_review` 子对象。Finding id 两位/三位编号混用，不要自行规整。
+- **白盒 Demo**：仓库根 `bug_demo/`，兼容 `bug-demo-cases/index.json + items/*.json`、`data/testCases.ts + chunk_*.ts`、单文件 `data/cases.ts`、`src/whiteboxCases.ts`、`src/cases/caseMeta.ts`。key 为 `BUG-DEMO-{problem_type}-{finding_id}`。HAP 可在 `bug_demo/` 或 `outputs/`，排除 `.bug_demo.building-*`。
+- **黑盒**：`.ohos-scan/test-cases.json`（suite→modules→test_cases）和 `demo-gen.json`。`statistics.wiredCases` 是计数，不是列表。
+- **灰盒**：优先 `.ohos-scan/graybox-cases.json`，再以 `graybox-report.md` 的四列表格行兜底；没有表格就留空，不解析格式各异且脆弱的 `ohos_graybox` TS。
+- **复核台账/报告**：`review-ledger.json` 和四份 Markdown 报告原文分别入库。
+- **验证测试集**：开发提交仓库根 `fix_verify/test-cases.json`，`related` 声明关联；平台提供模板、解析展示，产物内容只读，验证结果由平台列记录。
+
+其他注意事项：
+
+- 分支命名不统一，批次的框架版本/批次日期由 admin 人工标注，**不要靠分支名硬解析业务元数据**；基础分支推断仍需验证分支真实存在。
+- VOD-SCAN chore 提交通过 `sync.exclude_prefixes`/`exclude_authors` 排除。修复判定的纯产物目录必须完整覆盖 `.ohos-scan/`、`outputs/`、`bug_demo/`、`example_scan/`、`ohos_graybox/`、`signed-hap/`、`fixed-hap/`、`fix_verify/`。
+- 灰盒兜底行的 `raw` 可能是 Markdown/TS 而非 JSON；所有 `json_extract(raw,...)` 查询必须先用 `json_valid(raw)` 守卫。
+- Excel 契约：白盒实际 20 列、黑盒 21 列；批次全量导出是单工作簿 5 sheet。编译状态目前不在前端展示，但 DB 字段、解析和导出契约仍保留。
+
+## 7. 权限与安全约定
+
+权限体系为两阵营七种角色：我方 `admin/viewer/dev/test`，供应商 `vendor_admin/dev/test`。`libraries.vendor_id=NULL` 表示我方直管，一库最多归属一家供应商。
+
+执行层次不能缺：
+
+1. 路由角色门（如 `adminOnly`）；
+2. 对象写门：`resolveScope` + `CanWriteLibrary`，写越权 403 并记 `authz_deny`；
+3. 集合过滤：`store.LibScope` 可见集与请求参数求交；详情越权返回 404，避免泄露对象是否存在。
+
+`viewer` 全站只读，但可按设计查看 admin/账号/审计等只读页面和备份列表，备份下载仍仅 admin。`vendor_admin` 可管理本方账号、名册和责任人，同时具备开发/测试确认能力。行级 `writable` 由后端下发，前端结合角色控制展示；`dual_libs` 是库级双责任人豁免，login/me 必须统一返回。
+
+安全细则：
+
+- UI 使用 HttpOnly、SameSite=Lax cookie，HTTPS 或可信反向代理声明 HTTPS 时加 Secure；自动化用 `Authorization: Bearer` 或 `X-API-Token`。
+- 会话每请求回查 DB 用户，停用/改角色即时生效；首登强制改密时只放行 me/logout/change-password。
+- DB 只存用户密码 bcrypt 哈希；GitCode token、运维 token 等明文凭据留在 config，不落业务表。
+- 所有 SQL 参数化，排序字段使用白名单；动态表名只能来自代码内固定映射。
+- 输出 HTML 用 `esc()`，URL 用 `safeUrl()`；不要把不可信字符串直接拼进 HTML/onclick。
+- 附件仅从文件头识别 JPEG/PNG/GIF，单文件 ≤10MB，**不收 WebP**（excelize 嵌图不兼容）。文件以 UUID 名称存 `data/uploads/`，存储名不外发，读取也需库可见性校验；删除是 DB 软删，磁盘文件保留。
+- 公网必须 HTTPS。自签证书按 `tls_hosts` 和本机 IP 生成 SAN，换 IP/主机后需重签。
+
+## 8. 本地开发、构建与测试
+
+### 启动与演示数据
+
+```bash
+cp config.example.json config.json
+# 修改账号、token、GitCode 凭证；本地保持 server.tls_enabled=false
+chmod 600 config.json
+go run ./cmd/server -config config.json
+# http://localhost:8081；样例种子 admin/dev1/test1 密码均为 123456
+```
+
+服务首次启动后再运行 `./scripts/seed-demo.sh [db路径]` 可幂等注入 2 库/3 批次及各类演示数据；**仅限本地，禁止用于生产**。
+
+### 常规检查
+
+```bash
+gofmt -w <改动的 Go 文件>
+go vet ./...
+go build ./...
+go test ./...
+./scripts/check-diff-tests.sh --worktree
+node --test 'test/**/*.test.js'
+```
+
+- Go 测试使用内存/临时 SQLite 和 httptest，覆盖 store、parser、api/policy、gitfetch、aggregate、precheck、prsync、迁移重放等。改业务逻辑必须补或更新邻近测试。
+- 前端纯函数测试通过 `node:vm` 从真实 `web/js/app.js` 抽取函数执行，不维护复制实现；修改函数声明形态时同步检查测试抽取器。
+- 增量测试门禁：改非测试 Go 文件必须带 `*_test.go` 改动；改 `web/` 必须带 `test/*.js` 或 `test-report/e2e.py` 改动。纯文档/配置/脚本豁免，紧急例外可在 commit message 加 `[no-test]`，不要滥用。
+- **禁止自动 git commit**；只有用户明确要求提交时才提交。
+
+### 覆盖率
+
+```bash
+./scripts/check-coverage.sh          # go test -race + 总语句覆盖率棘轮
+./scripts/check-branch-coverage.sh   # gobco 条件真假双侧覆盖棘轮，较慢
+./scripts/coverage-report.sh         # 本地 HTML 逐行报告
+```
+
+基线分别在 `test/coverage-baseline.txt` 和 `test/branch-coverage-baseline.txt`，只升不降；提升后应手动更新基线并随代码提交。分支覆盖脚本会 `go run github.com/rillig/gobco@latest`，需要可用网络/模块缓存。
+
+### 全量 E2E
+
+E2E 需要 Python 3.11+、Playwright Chromium，以及一个监听 `SCANFIX_BASE`（默认 `http://localhost:8082`）的独立测试服务：
+
+```bash
+python3 -m pip install playwright
+python3 -m playwright install chromium
+SCANFIX_BASE=http://localhost:8082 python3 test-report/e2e.py
+```
+
+脚本通过 API 自播种最小账号/供应商/库/批次夹具，Playwright 做真实 UI 点击并用 API 断言；产物类数据不存在时相关场景会 SKIP。它会写入、还原或清理测试数据，**不要指向生产环境**。报告自动写入 `test-report/README.md` 和 `test-report/results.json`，当前规模与结果以最新报告为准。
+
+### CI
+
+- `ci.yml`：main push 与所有 PR 必跑增量 gofmt、增量测试门禁、vet、本机+linux/amd64 build、race 测试与语句覆盖棘轮、前端 node 测试；Codecov 上传失败不挡门禁。
+- `e2e-nightly.yml`：北京时间每晚 02:17 在全新空库起服务，跑分支覆盖棘轮和全量 E2E，上传 14 天 artifact；不挡合入，但失败后必须处理。
+- main 未启用平台分支保护，依赖 CI 红绿约束；CI 红了不能带着失败继续合入。
+
+## 9. 前端与代码风格约定
+
+- Go 使用标准库和现有包结构，store 保持纯 SQL；遵循周边命名、错误处理与中文日志/注释风格，新 Go 文件必须 gofmt。
+- 确认交互采用页面内联：详情页右侧吸顶面板、上一条/下一条连续确认；表单和管理操作才用弹窗。输入后标脏，跳页前用 `navGuard` 提醒未保存。
+- 蓝色 `.link` 是详情入口，表格行本身不可点；批次统一展示 `branch_name`。列表采用列定义驱动、列配置 localStorage、多选筛选和分页；后端排序必须走白名单。
+- JS 字符串嵌入 `onclick` 必须用 `jsStr()`（JS 转义后再 HTML 转义），包括换行；只用 `esc()` 会被属性解码还原并破坏脚本。
+- 多接口数据先 `Promise.all` 取齐再渲染，避免模板引用后声明 const 导致 TDZ。`renderInto` 用序号防慢请求覆盖新页面；原地刷新用 `reloadKeepScroll(() => pageXxx())`，不要直接传已执行 promise。
+- 固定列表格需同时设置 `table-layout:fixed`、显式列宽和 `table{width:100%}`。按钮列不要挂 `.mono`。
+- 正文/等宽字体栈都要带 PingFang SC、Microsoft YaHei 等中文回退；等宽字体没有中文字形。
+- 四类条目展示顺序统一为黑盒→灰盒→白盒用例→白盒问题。编译状态不在 UI 展示，不要仅因历史字段存在就重新加回页面。
+
+## 10. 数据库与 SQLite 铁律
+
+任何 schema 或批量数据整形都必须同时完成：
+
+1. 修改 `internal/db/schema.sql`，让全新库直接建成最新结构；
+2. 在 `internal/db/migrations.go` 的 `migrations` 数组**末尾追加**有序、幂等迁移（已发布条目不修改、不删除、不重排）；
+3. 补迁移/重放测试并做首次启动冒烟；
+4. 通过 `./build-linux.sh --push --restart` 部署，生产重启时就地应用并自动做迁移前快照。
+
+具体规则：
+
+- 主键 TEXT UUID，时间列 Unix 秒；软删 `deleted_at`，自然键用部分唯一索引；空值用 `nz()/nzi()` 存 NULL；`updated_at` 由触发器维护。
+- schema 先于迁移执行。被迁移 DROP/替换的列或索引必须同步从 schema 删除；依赖后加列的索引只能放迁移里，否则老库启动会先炸在 schema。
+- `Up` 与迁移登记不在同一事务，因此 `Up` 必须能安全重跑（如容忍 duplicate column/no such column）。
+- 不要用 `--push-db/--pull-db` 做日常结构变更或数据回填，整库覆盖会丢生产增量。
+- 不要设置 `MaxOpenConns(1)`：代码存在 rows 迭代中再查库的模式，单连接会自死锁。写竞争依靠 `busy_timeout=120s` 和 `_txlock=immediate` 吸收；新代码仍应避免在 rows 未关闭时查询同一 DB。
+- `store.Audit` 失败只记录/忽略，不阻断主业务；越权审计按现有 `AuditLib`/`authz_deny` 模式写入。
+
+## 11. 构建、部署与运维
+
+```bash
+./build-linux.sh                         # CGO_ENABLED=0，linux/amd64 → scanfix-linux-x86_64
+./build-linux.sh --arch arm64            # linux/arm64
+./build-linux.sh --push --restart        # 编译、迁移门禁、原子替换、重启远端 scanfix
+./build-linux.sh --status                # 只读查看远端状态
+./build-linux.sh --push-config           # 推送 .codebuddy/scanfix/config.json，需确认
+./build-linux.sh --push-config --regen-cert --restart  # 换 IP/证书 SAN 后重签
+```
+
+- 默认生产机为 **203.0.113.10**，老机 `203.0.113.11` 已停用。远端目录 `/opt/scanfix/`，systemd 服务 `scanfix`，运行用户 `admin`，服务端口 `:8081`。
+- 部署私钥和生产配置默认在本机 `.codebuddy/scanfix/`，均不得提交。`--push` 前迁移门禁只读取远端 `schema_migrations` 台账并预告待应用迁移；`--skip-migration-gate` 仅用于明确需要跳过的场景。
+- `--restart` 在纯代码部署中隐含 `--push`；二进制先上传 `.new` 再原子 rename。scp 后必须对齐 admin 属主，否则 SQLite WAL 可能报 readonly。
+- `--push-db`/`--pull-db` 只用于首次播种、灾备或明确授权的取数调试，会停服，不能作为日常发布手段。远端 sqlite3 3.26 不支持 `VACUUM INTO`，pull-db 走停服后连同 WAL/SHM 拉回再本地折叠。
+- nginx 样例在 `deploy/nginx/scanfix.conf`，导出/备份下载需放宽超时；公网直连自签 HTTPS 时使用 `https://<ip>:8081`，不要用 http 打 TLS 端口。
+
+## 12. 已知坑点速查
+
+- macOS BSD sed 不支持 `\b`，批量替换可能静默失败；改名后必须 grep 验证残留。长文档宜分段写入并检查完整性。
+- schema 报 duplicate column 时，可按 CREATE TABLE 块提取列名查重；改 schema 后必须做一次全新库和存量迁移启动冒烟。
+- `git log` 的 `^ref` 排除必须放在路径分隔符 `--` 前，否则会被当成路径过滤并静默返回空；`git log --numstat` 的非 ASCII 路径要反转义。
+- `store.loadChainsBatch` 这类 UNION ALL 两段都含占位符的 SQL，参数必须按段重复提供。
+- Playwright 不用 `file://` 验证页面；静态原型验证可起 `python3 -m http.server`，完整 SPA 应通过 Go 服务和真实浏览器测试。
+- bash `set -e` 下，`cond && cmd` 在 cond 为假时整行返回 1，可能静默终止脚本；关键流程用显式 if。
+- 解析 `raw` JSON 前始终考虑非 JSON 历史数据；一行坏数据不应让整列表/导出查询失败。

@@ -61,6 +61,10 @@ const code = [
   extractFn(SRC, 'function prAuthorCell('),
   extractFn(SRC, 'function mbrColsFor('),
   extractFn(SRC, 'const MBR_COLSETS =')+';',
+  extractFn(SRC, 'function linkTargetRoute('),
+  extractFn(SRC, 'function goBack('),
+  extractFn(SRC, 'function scrollRestore('),
+  extractFn(SRC, 'function fgLinkTip('),
 ].join('\n');
 
 // 每个用例一个干净沙盒（PG/me 等全局态隔离）。
@@ -75,7 +79,7 @@ function makeSandbox(overrides = {}) {
     ...overrides,
   });
   vm.runInContext(
-    code + '\nglobalThis.__f = { esc, jsStr, ptypeOptions, ptypeLabel, ptypeSelectHTML, addPtypeQuick, aliasName, batchLabelsText, dashAgg, tabDataKey, batchTabCount, pageSlice, fgCandItemsHTML, fmtTime, sha8, safeUrl, issueGroupBodyHTML, prAuthorCell, mbrColsFor, MBR_COLSETS };',
+    code + '\nglobalThis.__f = { esc, jsStr, ptypeOptions, ptypeLabel, ptypeSelectHTML, addPtypeQuick, aliasName, batchLabelsText, dashAgg, tabDataKey, batchTabCount, pageSlice, fgCandItemsHTML, fmtTime, sha8, safeUrl, issueGroupBodyHTML, prAuthorCell, mbrColsFor, MBR_COLSETS, linkTargetRoute, goBack, scrollRestore, fgLinkTip };',
     ctx,
   );
   return ctx;
@@ -415,4 +419,167 @@ test('mbrColsFor：开发只含开发列，测试只含测试列，默认/未知
   assert.equal(mbrColsFor('all').length, 12);
   assert.equal(keys('bogus'), keys('all'));
   assert.equal(keys(''), keys('all'));
+});
+
+// ---------- 使用说明页文案契约（对外只呈现最终态；与代码口径一致，防回退） ----------
+
+test('pageGuide：不写死端点数、不含过程性表述，权限/枚举/字段名与代码一致', () => {
+  const guide = extractFn(SRC, 'function pageGuide(');
+  assert.ok(!guide.includes('个端点'), '端点数量不写死（随 openapi 漂移）');
+  assert.ok(!guide.includes('2026-'), '对外说明不含过程性日期/变更记录');
+  assert.ok(!guide.includes('已分配的库只读'), '平台方 dev/test 全库可写（auth.CanWriteLibrary）');
+  assert.ok(guide.includes('全部库可见可改'));
+  assert.ok(guide.includes('通过/不通过/待测试'), '用例执行结果枚举与 store.CaseConfirm 一致');
+  assert.ok(!guide.includes('阻塞/未测'));
+  assert.ok(guide.includes('"pr_title"'), 'PR 录入示例字段名与 store.PRInput 一致');
+  assert.ok(!guide.includes('"title":"fix'), '不得再用错误的 title 字段');
+});
+
+// ---------- linkTargetRoute / goBack（修复组关联确认 chips 跳详情 + 返回来源页） ----------
+
+test('linkTargetRoute：四类条目映射到正确详情路由，未知类型回退修复组列表', () => {
+  const { linkTargetRoute } = makeSandbox().__f;
+  assert.equal(linkTargetRoute('whitebox_finding', 'F1'), '#/issue/F1');
+  assert.equal(linkTargetRoute('whitebox_demo', 'D1'), '#/case/demo/D1');
+  assert.equal(linkTargetRoute('blackbox_case', 'B1'), '#/case/blackbox/B1');
+  assert.equal(linkTargetRoute('graybox_case', 'G1'), '#/case/graybox/G1');
+  assert.equal(linkTargetRoute('bogus', 'X'), '#/fixgroups');
+});
+
+test('goBack：有来源 hash 走 history.back（回关联确认页）；无来源/同页回退兜底', () => {
+  let backed = 0; const went = [];
+  const ctx = makeSandbox({
+    history: { back: () => { backed++; } },
+    go: (h) => went.push(h),
+    location: { hash: '#/issue/F1' },
+    PG: { _prevHash: '#/fixgroup/G9' },
+  });
+  ctx.__f.goBack('#/batch/B1');
+  assert.equal(backed, 1); assert.deepEqual(went, []);
+
+  backed = 0;
+  const ctx2 = makeSandbox({
+    history: { back: () => { backed++; } },
+    go: (h) => went.push(h),
+    location: { hash: '#/issue/F1' },
+    PG: {}, // 直接打开详情，无来源
+  });
+  ctx2.__f.goBack('#/batch/B1');
+  assert.equal(backed, 0); assert.deepEqual(went, ['#/batch/B1']);
+
+  const went3 = [];
+  const ctx3 = makeSandbox({
+    history: { back: () => { throw new Error('不应 back'); } },
+    go: (h) => went3.push(h),
+    location: { hash: '#/issue/F1' },
+    PG: { _prevHash: '#/issue/F1' }, // 同页守卫
+  });
+  ctx3.__f.goBack('#/batch/B1');
+  assert.deepEqual(went3, ['#/batch/B1']);
+});
+
+// ---------- scrollRestore（详情跳往返回到来源页原滚动位置） ----------
+
+test('scrollRestore：离开记位置、返回恢复、首进回顶、同页重载不动', () => {
+  const { scrollRestore } = makeSandbox().__f;
+  const PG = { _lastHash: '#/fixgroup/G1' };
+  // 组页 → 问题详情：记住组页滚动 1500，详情首进回顶
+  assert.equal(scrollRestore(PG, '#/issue/F1', 1500), 0);
+  assert.equal(PG._scrollPos['#/fixgroup/G1'], 1500);
+  PG._lastHash = '#/issue/F1';
+  // 详情 → 返回组页：恢复 1500
+  assert.equal(scrollRestore(PG, '#/fixgroup/G1', 300), 1500);
+  PG._lastHash = '#/fixgroup/G1';
+  // 组页同页重载（保存确认）：保持当前滚动
+  assert.equal(scrollRestore(PG, '#/fixgroup/G1', 1600), 1600);
+  // 详情页被记住 300（返回时旧页是详情，scrollY=300）
+  PG._lastHash = '#/issue/F1';
+  assert.equal(scrollRestore(PG, '#/fixgroup/G1', 300), 1500);
+  // 首次进入全新页面：无记录回顶
+  assert.equal(scrollRestore(PG, '#/dash', 0), 0);
+});
+
+// ---------- fgLinkTip（chip 悬浮气泡：AI 置信度+理由不被链接 title 盖住） ----------
+
+test('fgLinkTip：AI 项含置信度与理由，人工项仅跳转提示', () => {
+  const { fgLinkTip } = makeSandbox().__f;
+  const reasons = { 'whitebox_finding:C03-1': '同根因' };
+  const ai = fgLinkTip({ source: 'ai', confidence: 0.9, target_type: 'whitebox_finding', target_key: 'C03-1' }, reasons);
+  assert.ok(ai.includes('AI 置信度 0.9') && ai.includes('同根因') && ai.includes('点击打开详情'));
+  const aiNoReason = fgLinkTip({ source: 'ai', confidence: 0, target_type: 'whitebox_finding', target_key: 'X' }, {});
+  assert.ok(aiNoReason.includes('AI 置信度 —'), '置信度缺失显示 —');
+  const manual = fgLinkTip({ source: 'dev', target_type: 'whitebox_finding', target_key: 'C03-1' }, reasons);
+  assert.equal(manual, '点击打开详情（返回可回到本页）');
+});
+
+test('goBack：同家族详情连续翻页（上一条/下一条）直接回兜底页，不逐条倒退', () => {
+  const went = [];
+  const ctx = makeSandbox({
+    history: { back: () => { throw new Error('同家族翻页不应 history.back'); } },
+    go: (h) => went.push(h),
+    location: { hash: '#/issue/B' },
+    PG: { _prevHash: '#/issue/A' }, // 连续确认：A → B
+  });
+  ctx.__f.goBack('#/batch/B1');
+  assert.deepEqual(went, ['#/batch/B1']);
+
+  // 用例家族同理
+  const went2 = [];
+  const ctx2 = makeSandbox({
+    history: { back: () => { throw new Error('不应 back'); } },
+    go: (h) => went2.push(h),
+    location: { hash: '#/case/demo/B' },
+    PG: { _prevHash: '#/case/demo/A' },
+  });
+  ctx2.__f.goBack('#/batch/B1');
+  assert.deepEqual(went2, ['#/batch/B1']);
+
+  // 但修复组 → 问题详情是不同类页面，仍回来源组页
+  let backed = 0;
+  const ctx3 = makeSandbox({
+    history: { back: () => { backed++; } },
+    go: () => {},
+    location: { hash: '#/issue/B' },
+    PG: { _prevHash: '#/fixgroup/G1' },
+  });
+  ctx3.__f.goBack('#/batch/B1');
+  assert.equal(backed, 1);
+});
+
+// ---------- 边界补测（首次加载/空值/零值） ----------
+
+test('scrollRestore 边界：首次加载无 _lastHash、已存位置为 0、空 PG', () => {
+  const { scrollRestore } = makeSandbox().__f;
+  // 首次加载（_lastHash 不存在）：不记位、回顶，且不抛异常
+  const PG = {};
+  assert.equal(scrollRestore(PG, '#/dash', 0), 0);
+  assert.equal(Object.keys(PG._scrollPos).length, 0); // vm 沙盒对象原型不同，不断言 deepEqual
+  // 已存位置恰好是 0（顶部）：|| 0 不能把「存过 0」和「没存过」混淆出错误行为
+  const PG2 = { _lastHash: '#/issue/F1', _scrollPos: { '#/fixgroup/G1': 0 } };
+  assert.equal(scrollRestore(PG2, '#/fixgroup/G1', 800), 0);
+  // _scrollPos 未初始化但 _lastHash 有值：离开页正常记位
+  const PG3 = { _lastHash: '#/fixgroup/G1' };
+  assert.equal(scrollRestore(PG3, '#/issue/F1', 1200), 0);
+  assert.equal(PG3._scrollPos['#/fixgroup/G1'], 1200);
+});
+
+test('goBack 边界：_prevHash 为空串按无来源处理', () => {
+  const went = [];
+  const ctx = makeSandbox({
+    history: { back: () => { throw new Error('空串来源不应 back'); } },
+    go: (h) => went.push(h),
+    location: { hash: '#/issue/F1' },
+    PG: { _prevHash: '' },
+  });
+  ctx.__f.goBack('#/batch/B1');
+  assert.deepEqual(went, ['#/batch/B1']);
+});
+
+test('fgLinkTip 边界：aiReasons 传 undefined 不抛异常；理由 key 不匹配不拼接', () => {
+  const { fgLinkTip } = makeSandbox().__f;
+  const t = fgLinkTip({ source: 'ai', confidence: 0.7, target_type: 'whitebox_finding', target_key: 'K1' }, undefined);
+  assert.ok(t.includes('AI 置信度 0.7') && !t.includes('：'), '无理由时不出现理由分隔符');
+  const t2 = fgLinkTip({ source: 'ai', confidence: 0.7, target_type: 'whitebox_finding', target_key: 'K1' },
+    { 'whitebox_finding:K2': '别的理由' });
+  assert.ok(!t2.includes('别的理由'), 'key 不匹配不得串理由');
 });
