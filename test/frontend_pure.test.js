@@ -58,6 +58,7 @@ const code = [
   extractLine(SRC, 'const sha8 ='),
   extractLine(SRC, 'const safeUrl ='),
   extractFn(SRC, 'function issueGroupBodyHTML('),
+  extractFn(SRC, 'function prAuthorCell('),
 ].join('\n');
 
 // 每个用例一个干净沙盒（PG/me 等全局态隔离）。
@@ -72,7 +73,7 @@ function makeSandbox(overrides = {}) {
     ...overrides,
   });
   vm.runInContext(
-    code + '\nglobalThis.__f = { esc, jsStr, ptypeOptions, ptypeLabel, ptypeSelectHTML, addPtypeQuick, aliasName, batchLabelsText, dashAgg, tabDataKey, batchTabCount, pageSlice, fgCandItemsHTML, fmtTime, sha8, safeUrl, issueGroupBodyHTML };',
+    code + '\nglobalThis.__f = { esc, jsStr, ptypeOptions, ptypeLabel, ptypeSelectHTML, addPtypeQuick, aliasName, batchLabelsText, dashAgg, tabDataKey, batchTabCount, pageSlice, fgCandItemsHTML, fmtTime, sha8, safeUrl, issueGroupBodyHTML, prAuthorCell };',
     ctx,
   );
   return ctx;
@@ -111,9 +112,13 @@ test('jsStr：反斜杠加倍、HTML 特殊字符过 esc', () => {
   assert.equal(jsStr(null), '');
 });
 
-test('jsStr：换行原样透传（已知缺口：字面换行进 onclick 单引号串会断句，见汇报）', () => {
+test('jsStr：换行转义为 \\n 字面序列（2026-10-27 修复：字面换行进 onclick 单引号串是 SyntaxError，多行备注点不开气泡）', () => {
   const { jsStr } = makeSandbox().__f;
-  assert.equal(jsStr('a\nb'), 'a\nb');
+  assert.equal(jsStr('a\nb'), 'a\\nb');
+  assert.equal(jsStr('a\r\nb'), 'a\\nb');
+  // 进 onclick 属性后可被 JS 正确解析还原换行
+  const attr = `onclick="f('${jsStr('第一行\n第二行')}')"`;
+  assert.ok(!attr.includes('\n'), '属性内不得含字面换行');
 });
 
 // ---------- ptypeOptions / ptypeLabel ----------
@@ -383,4 +388,17 @@ test('issueGroupBodyHTML：commit 驱动组列 commit 清单', () => {
 test('issueGroupBodyHTML：commit 组无 commit 才显示「暂无」', () => {
   const { issueGroupBodyHTML } = makeSandbox().__f;
   assert.ok(issueGroupBodyHTML({ source: 'commit', commits: [] }).includes('组内暂无 commit'));
+});
+
+// ---------- prAuthorCell（PR 列表作者列：别名拆行/无括号断词） ----------
+
+test('prAuthorCell：姓名（login）拆两行', () => {
+  const { prAuthorCell } = makeSandbox().__f;
+  const out = prAuthorCell('demo_gitcode'); // 沙盒无别名映射 → 原名透传无括号
+  assert.ok(out.includes('demo_gitcode') && out.includes('break-all'));
+});
+test('prAuthorCell：带别名映射拆姓名+login 两行；未映射单行', () => {
+  const ctx = makeSandbox({ PG: { aliasByLogin: { 'demo_gitcode': '张示例' }, aliasByGit: {}, aliasByUser: {} }, me: { username: 'admin', role: 'admin' } });
+  const out = ctx.__f.prAuthorCell('demo_gitcode');
+  assert.ok(out.includes('张示例') && out.includes('（demo_gitcode）'));
 });

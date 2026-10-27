@@ -149,7 +149,7 @@ th[data-sort]:hover{color:var(--pri)}
 .own-row{white-space:nowrap;font-size:12px;line-height:1.7}
 .own-l{color:var(--sub);margin-right:4px;font-size:11px}
 /* 两行截断长文本（完整内容放 title 悬浮） */
-.clamp2{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.clamp2{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;word-break:break-word}
 /* 长文本列宽上限（配合 clamp2；table-layout:auto 下 td max-width 无效，故约束内部块） */
 .desc-cell>div{max-width:460px}
 /* 固定布局表格（同页多卡片列宽对齐，如批次黑盒/灰盒用例表；列宽由各列 thStyle 指定） */

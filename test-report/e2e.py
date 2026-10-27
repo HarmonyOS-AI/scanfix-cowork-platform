@@ -1177,6 +1177,93 @@ def test_admin_prs(ui, page):
 
 
 # ====================================================================
+# 9b. admin：PR 原库测试备注气泡（缩略格 → 点击弹全文 #noteBubble → 三种关闭时机）
+# ====================================================================
+def test_pr_note_bubble(ui, page):
+    """一次性 PR + 多行备注（含换行/单引号/反斜杠，覆盖 jsStr 换行转义回归）。
+    断言缩略单行截断、气泡全文、点格外关闭、排序重渲关闭、无 pageerror。finally 删 PR 清理。"""
+    P = "PR 备注气泡"
+    lib = (FX["ours_libs"] or FX["libs"] or [None])[0]
+    if not lib:
+        REC.skip(P, "全部", "admin", "-", "-", "无任何库可造 PR（夹具段未跑或建库失败）")
+        return
+    adm = api_as("admin")
+    pr_url = lib["private_repo_url"].rstrip("/").removesuffix(".git") + f"/merge_requests/7{TS}"
+    title = f"e2e_note_{TS}"
+    # 备注含换行 + 单引号 + 反斜杠：jsStr 转义缺陷会让 onclick 属性断句→pageerror
+    note = "第一行：原库复现崩溃\n第二行：it's a regression\n第三行：路径 C:\\tmp\\log 见附件"
+    pr_id, gid = "", ""
+    err0 = len(REC.page_errors)
+    try:
+        st, pr = adm.post("/api/upstream-prs", {"library_id": lib["id"], "pr_url": pr_url,
+                                                "pr_title": title, "target_branch": "master"})
+        pr_id = pr.get("id", "") if isinstance(pr, dict) else ""
+        gid = pr.get("fix_group_id", "") if isinstance(pr, dict) else ""
+        if st != 201 or not pr_id:
+            REC.fail(P, "造夹具 PR", "admin", "POST /api/upstream-prs", "201", f"HTTP {st}")
+            return
+        # 写入原库测试结果+备注（PUT /api/upstream-prs/{id}，字段同 submitPRUpdate）
+        st, _ = adm.put(f"/api/upstream-prs/{pr_id}",
+                        {"upstream_test_result": "不通过", "upstream_test_note": note})
+        if st != 200:
+            REC.fail(P, "写入备注", "admin", "PUT /api/upstream-prs/{id}", "200", f"HTTP {st}")
+            return
+        # UI：筛选到本行
+        goto(page, "#/prs")
+        page.fill("#pr_q", title)
+        page.click("#prApply")
+        wait_render(page)
+        cell = page.locator('#content div[title="点击查看完整备注"]')
+        (REC.ok if cell.count() == 1 else REC.fail)(P, "备注缩略格存在", "admin", "按标题筛选本行",
+                                                    "缩略格恰好 1 个", f"{cell.count()} 个")
+        if cell.count() != 1:
+            return
+        # ① 单行截断：nowrap + ellipsis + 实际溢出（scrollWidth > clientWidth）
+        st1 = cell.evaluate("""(el) => ({
+            nowrap: el.style.whiteSpace === 'nowrap',
+            ellipsis: el.style.textOverflow === 'ellipsis',
+            truncated: el.scrollWidth > el.clientWidth })""")
+        ok1 = st1["nowrap"] and st1["ellipsis"] and st1["truncated"]
+        (REC.ok if ok1 else REC.fail)(P, "单行缩略截断", "admin", "查缩略格样式", "nowrap+ellipsis+溢出截断",
+                                      json.dumps(st1, ensure_ascii=False))
+        # ② 点击弹气泡：#noteBubble 出现且全文（换行保留）
+        cell.click()
+        page.wait_for_selector("#noteBubble", state="visible")
+        bub_txt = page.evaluate("document.getElementById('noteBubble').textContent")
+        (REC.ok if bub_txt == note else REC.fail)(P, "气泡全文", "admin", "点缩略格",
+                                                  "气泡 textContent 与备注逐字相等（含换行）",
+                                                  "逐字相等" if bub_txt == note else repr(bub_txt[:80]))
+        (REC.ok if "\n" in bub_txt and bub_txt.count("\n") == 2 else REC.fail)(
+            P, "换行保留", "admin", "查气泡文本", "2 个换行符",
+            f"{bub_txt.count(chr(10))} 个")
+        # ③ 点同行其他格子（无 onclick 的录入时间格）→ 气泡外点击关闭
+        cell.locator("xpath=ancestor::tr[1]").locator("td.mono.muted").first.click()
+        gone = page.evaluate("!document.getElementById('noteBubble')")
+        (REC.ok if gone else REC.fail)(P, "点格外关闭", "admin", "点同行录入时间格", "气泡消失",
+                                       "已关闭" if gone else "仍在")
+        # ④ 重开 → 点表头排序触发重渲 → renderInto 清理气泡
+        cell.click()
+        page.wait_for_selector("#noteBubble", state="visible")
+        page.locator("#content th[data-sort]").first.click()
+        page.wait_for_function("!document.getElementById('noteBubble')", timeout=10000)
+        REC.ok(P, "重渲关闭", "admin", "重开后点排序表头", "气泡随重渲消失", "已消失")
+        # ⑤ 含换行/单引号/反斜杠的备注渲染全程无 pageerror（jsStr 回归）
+        new_errs = REC.page_errors[err0:]
+        (REC.ok if not new_errs else REC.fail)(P, "无 JS 报错", "admin", "查 pageerror",
+                                               "本场景无新增 pageerror",
+                                               "无" if not new_errs else str(new_errs[0])[:120])
+    except Exception as e:
+        REC.fail(P, "整体", "admin", "流程", "无异常", f"{type(e).__name__}: {e}")
+    finally:
+        # 清理：删 PR（未确认空组随删），幂等可重复跑
+        if pr_id:
+            st, _ = adm.delete(f"/api/upstream-prs/{pr_id}")
+            (REC.ok if st == 200 else REC.fail)(P, "清理：删除 PR", "admin",
+                                                "DELETE /api/upstream-prs/{id}", "200", f"HTTP {st}",
+                                                note="一次性数据清理（未确认空组随删）")
+
+
+# ====================================================================
 # 10. admin：数据统计
 # ====================================================================
 def test_admin_stats(ui, page):
@@ -2374,7 +2461,8 @@ def main():
                                test_admin_case, test_admin_to_issue_flow, test_admin_allfindings,
                                test_admin_fixgroups, test_admin_fixgroup_detail,
                                test_pr_group_issue_display,
-                               test_admin_testsuites, test_admin_prs, test_admin_stats,
+                               test_admin_testsuites, test_admin_prs, test_pr_note_bubble,
+                               test_admin_stats,
                                test_admin_listconf, test_admin_admin_page, test_admin_register_lib,
                                test_admin_accounts, test_admin_audit, test_topbar_sidebar):
                         guard(fn, ui, page)

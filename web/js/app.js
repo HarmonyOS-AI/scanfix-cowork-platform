@@ -28,7 +28,8 @@ function esc(s) {
 // jsStr：嵌入 onclick="fn('...')" 单引号 JS 字符串的值。
 // esc() 会把 ' 转成 &#39;，但浏览器解析属性时会还原回 '，导致 JS 字符串提前闭合断句（分支名/标题含 ' 或 \ 时按钮失效）。
 // 这里先做 JS 层转义（\ → \\，' → \x27 转义序列，不产生字面引号），再过 esc 做 HTML 属性转义。
-const jsStr = (s) => esc(String(s ?? '').replace(/\\/g, '\\\\').replace(/'/g, '\\x27'));
+// jsStr 转义链：先 JS 层（\ → \\，换行 → \n——字面换行进字符串字面量是 SyntaxError，多行备注点不开气泡，2026-10-27 评审发现；' → \x27）再 esc 属性转义
+const jsStr = (s) => esc(String(s ?? '').replace(/\\/g, '\\\\').replace(/\r\n|\r|\n/g, '\\n').replace(/'/g, '\\x27'));
 // 时间列统一：Unix 秒 → 'MM-DD HH:mm'，0 显示 —
 function fmtTime(sec) {
   if (!sec) return '—';
@@ -214,6 +215,8 @@ function closePickPops() {
 // 全局点击收浮层：先沿祖先链 closest 判断落点（不命中组件的点击占绝大多数），
 // 再只遍历 openFloats 登记表（通常为空或极短），不再每次点击做三次全文档 querySelectorAll；
 // 关闭规则与原实现逐条一致（.ms-pop 按父容器包含判断、.ms-panel/.pick-pop 按组件外点击收起）。
+// 注意必须是捕获阶段：表格里的链接 onclick 普遍带 stopPropagation，冒泡阶段监听收不到——
+// 「点链接不关浮层」的实测缺陷（2026-10-27）。
 document.addEventListener('click', (e) => {
   if (!openFloats.size) return;
   const inMs = e.target.closest('.ms');
@@ -226,8 +229,35 @@ document.addEventListener('click', (e) => {
       if (!inMs) { el.classList.remove('show'); openFloats.delete(el); }
     } else if (!inPick) { el.hidden = true; openFloats.delete(el); }
   });
-});
+}, true);
 // ---------- 筛选项/单元格展示辅助 ----------
+// showNoteBubble 备注气泡：点缩略备注弹全文（fixed 定位在单元格下方）。关闭时机：
+// 点气泡外任意处 / 点气泡内（除非正在选中文字）/ 跳页或重渲（renderInto/route 走 closeNoteBubble）。
+// 自管理捕获监听，不走 openFloats（气泡会遮盖邻近单元格，点错了不能给人「关不掉」的错觉）。
+// closeNoteBubble 全局唯一清理点：摘监听 + 删元素（显式清理，不依赖事件顺序自愈）。
+function closeNoteBubble() {
+  const b = document.getElementById('noteBubble');
+  if (b && b._close) b._close();
+}
+function showNoteBubble(el, text) {
+  closeNoteBubble();
+  const b = document.createElement('div');
+  b.id = 'noteBubble';
+  b.style.cssText = 'position:fixed;z-index:60;max-width:420px;padding:10px 12px;font-size:12px;line-height:1.6;white-space:pre-wrap;word-break:break-word;background:var(--card,#fff);color:var(--text);border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.12)';
+  b.textContent = text;
+  const close = () => { b.remove(); document.removeEventListener('click', onDoc, true); };
+  b._close = close;
+  const onDoc = (e) => { if (!b.contains(e.target)) close(); };
+  document.addEventListener('click', onDoc, true); // 捕获阶段：链接的 stopPropagation 不影响关闭
+  b.addEventListener('click', () => {
+    if (window.getSelection().toString()) return; // 拖选复制时不关
+    close();
+  });
+  document.body.appendChild(b);
+  const r = el.getBoundingClientRect();
+  b.style.left = Math.max(8, Math.min(r.left, window.innerWidth - b.offsetWidth - 12)) + 'px';
+  b.style.top = Math.min(r.bottom + 6, window.innerHeight - b.offsetHeight - 8) + 'px';
+}
 // fItem：带小标签的筛选项（对齐姊妹工程 filterbar：控件上方标注字段名）
 const fItem = (label, controlHTML) => `<div class="f"><label>${esc(label)}</label>${controlHTML}</div>`;
 // sel：枚举筛选下拉 options（首项「全部」为空值）
@@ -867,6 +897,9 @@ function setNav(name) {
 function renderInto(html, seq) {
   // seq 代次检查：慢页面的旧响应不覆盖新页面（路由竞态防护）
   if (seq !== undefined && seq !== PG._seq) return;
+  // 任何重渲（跳页/组折叠/翻页/筛选）都关掉备注气泡——它挂 body 上不随内容区消失，
+  // 源单元格已不存在，留着就是悬浮孤儿（2026-10-27 实测：点组头折叠不关）
+  closeNoteBubble();
   const el = document.getElementById('content');
   // 滚动策略：route() 跳页显式置 _keepScroll=0 回顶；其余（同页重载/页内重渲/保存后刷新）默认保持当前位置。
   // 必须在替换内容前读取——「加载中…」短页会压塌文档高度，事后再读 scrollY 已是 0。
@@ -897,6 +930,7 @@ function route() {
   PG.confirmDirty = false; // 页面重渲染即丢弃旧面板的脏标记
   PG._aliasRefresh = null; // 映射保存后的页面刷新回调随路由失效，由各页面自行重设
   closeModal(); // 关掉悬挂弹窗
+  closeNoteBubble(); // 跳页顺带关备注气泡（挂 body 上，renderInto 也清，双保险）
   // 同页重载（确认保存等）保持滚动位置；真正跳页回顶部
   const h0 = location.hash || '#/dash';
   if (h0 === PG._lastHash) PG._keepScroll = window.scrollY;
@@ -3861,20 +3895,26 @@ function renderTestSuites(_s) {
 PG.prFilter = PG.prFilter || { library_id: '', lib_type: '', vendor: '', tags: [], status: [], result: [], branch: '', q: '', reviewer: '', sort: 'submitted_at', desc: true };
 // PR_COLUMNS 目标库 PR 列定义
 const PR_COLUMNS = [
-  { key: 'title', label: 'PR', sortable: true, sortVal: (p) => p.pr_title || p.pr_url, cls: 'desc-cell', title: (p) => p.pr_title || p.pr_url, render: (p) => `<div class="clamp2"><b>${esc(p.pr_title || p.pr_url)}</b></div><div class="mono" style="font-size:11px">${safeUrl(p.pr_url) ? `<a href="${esc(p.pr_url)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">${esc(p.pr_url.replace(/^https?:\/\//, ''))}</a>` : esc(p.pr_url)}</div>` },
-  { key: 'author', label: '作者', sortable: true, sortVal: (p) => p.pr_author || '', render: (p) => esc(aliasName(p.pr_author)) },
-  { key: 'library', label: '库 / 目标分支', sortable: true, sortVal: (p) => p.library_name, cls: 'lib-col', render: (p) => `<span class="lib-flt" onclick="event.stopPropagation();prFilterLib('${p.library_id}')">${esc(p.library_name)}</span><div class="mono" style="font-size:11px">${esc(p.target_branch || '')}</div>` },
+  { key: 'title', label: 'PR', sortable: true, thStyle: 'min-width:306px', sortVal: (p) => p.pr_title || p.pr_url, cls: 'desc-cell', title: (p) => p.pr_title || p.pr_url, render: (p) => `<div class="clamp2"><b>${esc(p.pr_title || p.pr_url)}</b></div><div class="mono" style="font-size:11px;word-break:break-all">${safeUrl(p.pr_url) ? `<a href="${esc(p.pr_url)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">${esc(p.pr_url.replace(/^https?:\/\//, ''))}</a>` : esc(p.pr_url)}</div>` },
+  { key: 'author', label: '作者', sortable: true, sortVal: (p) => p.pr_author || '', render: (p) => prAuthorCell(p.pr_author) },
+  { key: 'library', label: '库 / 目标分支', sortable: true, thStyle: 'width:155px', sortVal: (p) => p.library_name, cls: 'lib-col', render: (p) => `<span class="lib-flt" onclick="event.stopPropagation();prFilterLib('${p.library_id}')">${esc(p.library_name)}</span><div class="mono" style="font-size:11px">${esc(p.target_branch || '')}</div>` },
   { key: 'vendor', label: '归属方', sortable: true, defVisible: false, sortVal: (p) => p._vendor || '', render: (p) => vendorTag(p._vendor) },
   { key: 'reviewer', label: '评审人', sortable: true, sortVal: (p) => p._reviewer || '', render: (p) => p._reviewer ? esc(p._reviewer) : '<span class="mono">—</span>' },
-  { key: 'group', label: '关联修复组', cls: 'desc-cell', render: (p) => p.fix_group_id
-    ? `<div class="clamp2"><span class="link" onclick="event.stopPropagation();go('#/fixgroup/${p.fix_group_id}')">${esc(p.fix_group_title || p.fix_group_id.slice(0, 8))}</span></div>` : '<span class="mono">—</span>' },
+  { key: 'group', label: '关联修复组', cls: 'desc-cell', thStyle: 'min-width:220px', render: (p) => p.fix_group_id
+    ? `<div style="max-width:280px;word-break:break-all;overflow-wrap:anywhere"><span class="link" onclick="event.stopPropagation();go('#/fixgroup/${p.fix_group_id}')">${esc(p.fix_group_title || p.fix_group_id.slice(0, 8))}</span></div>` : '<span class="mono">—</span>' },
   { key: 'status', label: '状态', sortable: true, sortVal: (p) => p.status, render: (p) => prStatusTag(p.status) },
-  { key: 'upstream', label: '原库测试', render: (p) => upstreamResultTag(p.upstream_test_result) + (p.upstream_test_note ? `<div style="font-size:12px;color:var(--sub)" title="${esc(p.upstream_test_note)}">${esc(p.upstream_test_note.slice(0, 30))}</div>` : '') + confirmSub(p.updated_by, p.upstream_test_at) },
+  { key: 'upstream', label: '原库测试', render: (p) => upstreamResultTag(p.upstream_test_result) + (p.upstream_test_note ? `<div class="mono" style="font-size:12px;color:var(--sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:84px;cursor:pointer" title="点击查看完整备注" onclick="event.stopPropagation();showNoteBubble(this,'${jsStr(p.upstream_test_note)}')">${esc(p.upstream_test_note)}</div>` : '') + confirmSub(p.updated_by, p.upstream_test_at) },
   { key: 'submitted_at', label: '录入', sortable: true, sortVal: (p) => p.submitted_at, cls: 'mono muted', render: (p) => fmtTime(p.submitted_at) + (p.submitted_by ? `<div style="font-size:11px">${esc(p.submitted_by)}</div>` : '') },
   { key: '_act', label: '', always: true, render: (p) => `${p.writable !== false ? `<button class="btn btn-sm" onclick="event.stopPropagation();openPRUpdate('${p.id}')">更新</button>` : ''}
     ${canDevRow(p.library_id) && p.writable !== false ? `<button class="btn btn-sm" onclick="event.stopPropagation();delPR('${p.id}')">删</button>` : ''}` },
 ];
 LISTCOLS.prs = { label: '目标库 PR', columns: PR_COLUMNS.filter((c) => c.key !== '_act') };
+// prAuthorCell 作者格：别名「姓名（login）」拆两行（长 login 不断溢出），无括号单行+断词
+function prAuthorCell(author) {
+  const a = aliasName(author);
+  const m = a.match(/^(.*)（(.*)）$/);
+  return m ? `<div>${esc(m[1])}</div><div class="mono" style="font-size:11px;color:var(--sub);word-break:break-all">（${esc(m[2])}）</div>` : `<div style="word-break:break-all">${esc(a)}</div>`;
+}
 // prFilterLib 点库名一键按此库筛选（列表页库列悬停有气泡提示）
 function prFilterLib(id) {
   PG.prFilter.library_id = id;

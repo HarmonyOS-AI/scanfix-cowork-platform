@@ -1,11 +1,11 @@
 {
  "base": "http://localhost:8082",
- "started": "2026-10-26T21:38:17.470976",
- "finished": "2026-10-26T21:38:35.284734",
+ "started": "2026-10-27T09:59:36.188617",
+ "finished": "2026-10-27T09:59:55.186887",
  "counts": {
   "PASS": 256,
   "FAIL": 0,
-  "SKIP": 10
+  "SKIP": 12
  },
  "rows": [
   {
@@ -132,9 +132,9 @@
    "page": "登录页",
    "scenario": "申请账号",
    "role": "未登录",
-   "action": "提交申请 e2e_apply_213817",
+   "action": "提交申请 e2e_apply_095936",
    "expected": "返回查询码",
-   "actual": "申请已提交，等待管理员审批。 查询码（仅此一次展示，请保存）：nHZz2592PU 可凭「用户名+查询码」在「查询申请状态」查看进度。",
+   "actual": "申请已提交，等待管理员审批。 查询码（仅此一次展示，请保存）：BGL32XrUA5 可凭「用户名+查询码」在「查询申请状态」查看进度。",
    "result": "PASS",
    "note": ""
   },
@@ -204,7 +204,7 @@
    "role": "admin",
    "action": "打开工作台",
    "expected": "统计卡+库表渲染",
-   "actual": "66 在管库 · 扫描批次 70 9114 黑盒用例待测试（已测 4/9118） 5824 灰盒用例待测试（已测 1/5",
+   "actual": "328 在管库 · 扫描批次 71 9114 黑盒用例待测试（已测 4/9118） 5824 灰盒用例待测试（已测 1/",
    "result": "PASS",
    "note": ""
   },
@@ -213,8 +213,8 @@
    "scenario": "库列表行数",
    "role": "admin",
    "action": "数表格行",
-   "expected": "66 行（全部库）",
-   "actual": "66 行",
+   "expected": "328 行（全部库）",
+   "actual": "328 行",
    "result": "PASS",
    "note": ""
   },
@@ -264,7 +264,7 @@
    "role": "admin",
    "action": "GET /api/export/libraries.xlsx",
    "expected": "200 + xlsx",
-   "actual": "HTTP 200 len=13308",
+   "actual": "HTTP 200 len=31040",
    "result": "PASS",
    "note": ""
   },
@@ -334,7 +334,7 @@
    "role": "admin",
    "action": "点批次分支 tag",
    "expected": "进入批次页",
-   "actual": "http://localhost:8082/#/batch/1ca41067-1f4b-464e-b805-bd4b4fdbc9b3",
+   "actual": "http://localhost:8082/#/batch/68aed0b5-b507-463c-bc17-63e9ed35b810",
    "result": "PASS",
    "note": ""
   },
@@ -434,7 +434,7 @@
    "role": "admin",
    "action": "GET /api/export/batch.xlsx",
    "expected": "200 + xlsx",
-   "actual": "HTTP 200 len=748513",
+   "actual": "HTTP 200 len=757578",
    "result": "PASS",
    "note": ""
   },
@@ -532,9 +532,9 @@
    "page": "用例详情 #/case/{type}/{id}",
    "scenario": "白盒 Demo详情渲染",
    "role": "admin",
-   "action": "打开 BUG-DEMO-crash-C03-DEDUP-001",
+   "action": "打开 BUG-DEMO-crash-C03-M01-P01-002",
    "expected": "用例内容渲染",
-   "actual": "← 返回 ‹ 上一条 下一条 › 1 / 125 BUG-DEMO-crash-C03-DEDUP-001 白盒 Dem",
+   "actual": "← 返回 ‹ 上一条 下一条 › 1 / 17 BUG-DEMO-crash-C03-M01-P01-002 白盒 De",
    "result": "PASS",
    "note": ""
   },
@@ -564,7 +564,7 @@
    "role": "admin",
    "action": "打开 F-01-01",
    "expected": "用例内容渲染",
-   "actual": "← 返回 ‹ 上一条 下一条 › F-01-01 黑盒用例 L0 用例内容与确认 修复与验证 时间线 引擎实例全局唯一 ",
+   "actual": "← 返回 ‹ 上一条 下一条 › F-01-01 黑盒用例 L0 存在不通过 用例内容与确认 修复与验证 时间线 红蓝双",
    "result": "PASS",
    "note": ""
   },
@@ -594,7 +594,7 @@
    "role": "admin",
    "action": "打开 GB-C01-001",
    "expected": "用例内容渲染",
-   "actual": "← 返回 ‹ 上一条 下一条 › GB-C01-001 灰盒用例 — 用例内容与确认 修复与验证 时间线 网络不可达时失",
+   "actual": "← 返回 ‹ 上一条 下一条 › GB-C01-001 灰盒用例 — 存在不通过 用例内容与确认 修复与验证 时间线 默",
    "result": "PASS",
    "note": ""
   },
@@ -654,7 +654,7 @@
    "role": "admin",
    "action": "用例 F-01-01 转出",
    "expected": "跳到新问题详情（P-NNN 编号）",
-   "actual": "← 返回 ‹ 上一条 下一条 › 126 / 126 P-017 用例发现 待修复 删除问题 e2e转出_213817 归属： ImageKnife SDK 用",
+   "actual": "← 返回 ‹ 上一条 下一条 › 20 / 20 P-020 用例发现 待修复 删除问题 e2e转出_095936 归属： rntpc_react-native",
    "result": "PASS",
    "note": ""
   },
@@ -734,7 +734,7 @@
    "role": "admin",
    "action": "GET /api/export/whitebox.xlsx",
    "expected": "200 + xlsx",
-   "actual": "HTTP 200 len=1371106",
+   "actual": "HTTP 200 len=1375833",
    "result": "PASS",
    "note": ""
   },
@@ -774,7 +774,7 @@
    "role": "admin",
    "action": "点组标题",
    "expected": "进组详情",
-   "actual": "http://localhost:8082/#/fixgroup/2be19390-d7b3-4b96-ac7d-78f05d2ff228",
+   "actual": "http://localhost:8082/#/fixgroup/219810e4-7771-4556-87bf-df3488801d53",
    "result": "PASS",
    "note": ""
   },
@@ -844,7 +844,7 @@
    "role": "admin",
    "action": "POST /api/upstream-prs",
    "expected": "201 且响应带 fix_group_id",
-   "actual": "HTTP 201 gid=f1563557",
+   "actual": "HTTP 201 gid=11ce73df",
    "result": "PASS",
    "note": ""
   },
@@ -984,7 +984,7 @@
    "role": "admin",
    "action": "搜不存在关键字",
    "expected": "0 条",
-   "actual": "库 全部 ▾ 库类型 库类型：全部 RN Flutter 原生 SDK 归属方 全部 平台方 公司1 迅捷科技 评审人 全部 admin 评审丙 评审乙 评审丁 马",
+   "actual": "库 全部 ▾ 库类型 库类型：全部 RN Flutter 原生 SDK 归属方 全部 平台方 公司1 迅捷科技 评审人 全部 评审丙 评审乙 评审丁 评审甲 标签 全",
    "result": "PASS",
    "note": ""
   },
@@ -994,7 +994,7 @@
    "role": "admin",
    "action": "检查 PR 链接",
    "expected": "存在 gitcode 外链",
-   "actual": "6 个",
+   "actual": "157 个",
    "result": "PASS",
    "note": ""
   },
@@ -1014,7 +1014,7 @@
    "role": "admin",
    "action": "改状态=已关闭/原库测试=通过",
    "expected": "状态生效",
-   "actual": "{\"id\": \"80015690-d12c-4854-8c4a-00b8ee647b2e\", \"library_id\": \"9123622e-edee-4410-89d1-1fe5a1fa49f5\", \"library_name\": \"oh",
+   "actual": "{\"id\": \"7edc6eec-963f-4fd6-b8c7-e152aa8b8cd1\", \"library_id\": \"82b1e8d1-680e-49a5-9da5-602a4d8518dd\", \"library_name\": \"qu",
    "result": "PASS",
    "note": ""
   },
@@ -1027,6 +1027,86 @@
    "actual": "已删除",
    "result": "PASS",
    "note": ""
+  },
+  {
+   "page": "PR 备注气泡",
+   "scenario": "备注缩略格存在",
+   "role": "admin",
+   "action": "按标题筛选本行",
+   "expected": "缩略格恰好 1 个",
+   "actual": "1 个",
+   "result": "PASS",
+   "note": ""
+  },
+  {
+   "page": "PR 备注气泡",
+   "scenario": "单行缩略截断",
+   "role": "admin",
+   "action": "查缩略格样式",
+   "expected": "nowrap+ellipsis+溢出截断",
+   "actual": "{\"nowrap\": true, \"ellipsis\": true, \"truncated\": true}",
+   "result": "PASS",
+   "note": ""
+  },
+  {
+   "page": "PR 备注气泡",
+   "scenario": "气泡全文",
+   "role": "admin",
+   "action": "点缩略格",
+   "expected": "气泡 textContent 与备注逐字相等（含换行）",
+   "actual": "逐字相等",
+   "result": "PASS",
+   "note": ""
+  },
+  {
+   "page": "PR 备注气泡",
+   "scenario": "换行保留",
+   "role": "admin",
+   "action": "查气泡文本",
+   "expected": "2 个换行符",
+   "actual": "2 个",
+   "result": "PASS",
+   "note": ""
+  },
+  {
+   "page": "PR 备注气泡",
+   "scenario": "点格外关闭",
+   "role": "admin",
+   "action": "点同行录入时间格",
+   "expected": "气泡消失",
+   "actual": "已关闭",
+   "result": "PASS",
+   "note": ""
+  },
+  {
+   "page": "PR 备注气泡",
+   "scenario": "重渲关闭",
+   "role": "admin",
+   "action": "重开后点排序表头",
+   "expected": "气泡随重渲消失",
+   "actual": "已消失",
+   "result": "PASS",
+   "note": ""
+  },
+  {
+   "page": "PR 备注气泡",
+   "scenario": "无 JS 报错",
+   "role": "admin",
+   "action": "查 pageerror",
+   "expected": "本场景无新增 pageerror",
+   "actual": "无",
+   "result": "PASS",
+   "note": ""
+  },
+  {
+   "page": "PR 备注气泡",
+   "scenario": "清理：删除 PR",
+   "role": "admin",
+   "action": "DELETE /api/upstream-prs/{id}",
+   "expected": "200",
+   "actual": "HTTP 200",
+   "result": "PASS",
+   "note": "一次性数据清理（未确认空组随删）"
   },
   {
    "page": "数据统计 #/stats",
@@ -1064,7 +1144,7 @@
    "role": "admin",
    "action": "GET /api/export/whitebox.xlsx",
    "expected": "200 + xlsx",
-   "actual": "HTTP 200 len=1371106",
+   "actual": "HTTP 200 len=1375833",
    "result": "PASS",
    "note": ""
   },
@@ -1074,7 +1154,7 @@
    "role": "admin",
    "action": "GET /api/export/blackbox.xlsx",
    "expected": "200 + xlsx",
-   "actual": "HTTP 200 len=2065815",
+   "actual": "HTTP 200 len=2078635",
    "result": "PASS",
    "note": ""
   },
@@ -1092,7 +1172,7 @@
    "page": "平台配置 #/listconf",
    "scenario": "问题类型新增",
    "role": "admin",
-   "action": "加类型 e2e类型213817",
+   "action": "加类型 e2e类型095936",
    "expected": "枚举出现并落库",
    "actual": "枚举数 6→7",
    "result": "PASS",
@@ -1102,7 +1182,7 @@
    "page": "平台配置 #/listconf",
    "scenario": "问题类型删除",
    "role": "admin",
-   "action": "删除 e2e类型213817",
+   "action": "删除 e2e类型095936",
    "expected": "枚举移除",
    "actual": "剩余 6",
    "result": "PASS",
@@ -1144,7 +1224,7 @@
    "role": "admin",
    "action": "类型=RN",
    "expected": "列表收敛",
-   "actual": "32 行",
+   "actual": "123 行",
    "result": "PASS",
    "note": ""
   },
@@ -1154,7 +1234,7 @@
    "role": "admin",
    "action": "点「清空」",
    "expected": "列表恢复",
-   "actual": "32→67 行",
+   "actual": "123→329 行",
    "result": "PASS",
    "note": ""
   },
@@ -1252,7 +1332,7 @@
    "page": "注册/编辑/删除库",
    "scenario": "注册库",
    "role": "admin",
-   "action": "注册 e2e_tmp_lib_213817",
+   "action": "注册 e2e_tmp_lib_095936",
    "expected": "库出现",
    "actual": "已创建",
    "result": "PASS",
@@ -1302,9 +1382,9 @@
    "page": "账号管理 #/accounts",
    "scenario": "新建供应商公司",
    "role": "admin",
-   "action": "创建 e2e公司213817",
+   "action": "创建 e2e公司095936",
    "expected": "公司出现",
-   "actual": "组织 ID 18",
+   "actual": "组织 ID 36",
    "result": "PASS",
    "note": ""
   },
@@ -1332,7 +1412,7 @@
    "page": "账号管理 #/accounts",
    "scenario": "新建账号",
    "role": "admin",
-   "action": "创建 e2e_u213817",
+   "action": "创建 e2e_u095936",
    "expected": "账号出现",
    "actual": "已创建",
    "result": "PASS",
@@ -1342,9 +1422,9 @@
    "page": "账号管理 #/accounts",
    "scenario": "重置密码",
    "role": "admin",
-   "action": "重置 e2e_u213817",
+   "action": "重置 e2e_u095936",
    "expected": "返回临时密码",
-   "actual": "临时密码 FuCL***",
+   "actual": "临时密码 FnYy***",
    "result": "PASS",
    "note": ""
   },
@@ -1362,7 +1442,7 @@
    "page": "账号管理 #/accounts",
    "scenario": "停用账号",
    "role": "admin",
-   "action": "停用 e2e_u213817",
+   "action": "停用 e2e_u095936",
    "expected": "disabled_at 置位",
    "actual": "已停用",
    "result": "PASS",
@@ -1382,7 +1462,7 @@
    "page": "账号管理 #/accounts",
    "scenario": "启用账号",
    "role": "admin",
-   "action": "启用 e2e_u213817",
+   "action": "启用 e2e_u095936",
    "expected": "disabled_at 清除",
    "actual": "已启用",
    "result": "PASS",
@@ -1392,7 +1472,7 @@
    "page": "账号管理 #/accounts",
    "scenario": "审批通过",
    "role": "admin",
-   "action": "通过 e2e_applyok_213817",
+   "action": "通过 e2e_applyok_095936",
    "expected": "账号创建",
    "actual": "已创建",
    "result": "PASS",
@@ -1402,9 +1482,9 @@
    "page": "账号管理 #/accounts",
    "scenario": "审批驳回",
    "role": "admin",
-   "action": "驳回 e2e_applyno_213817（prompt 填原因）",
+   "action": "驳回 e2e_applyno_095936（prompt 填原因）",
    "expected": "状态=已驳回+原因",
-   "actual": "{\"id\": \"dc496bbe-57d3-481f-8de3-91fa1cfbb3ba\", \"username\": \"e2e_applyno_213817\", \"name\": \"\", \"org\": \"ours\", \"role\": \"tes",
+   "actual": "{\"id\": \"572abefa-f64f-42d1-af96-e6d0c2674172\", \"username\": \"e2e_applyno_095936\", \"name\": \"\", \"org\": \"ours\", \"role\": \"tes",
    "result": "PASS",
    "note": ""
   },
@@ -1444,7 +1524,7 @@
    "role": "admin",
    "action": "点「立即备份」",
    "expected": "app- 备份文件 +1",
-   "actual": "21→22",
+   "actual": "8→9",
    "result": "PASS",
    "note": "备份文件保留在 backups/，由 keep 裁剪"
   },
@@ -1511,7 +1591,7 @@
   {
    "page": "顶栏/侧栏",
    "scenario": "临时密码首登",
-   "role": "e2e_u213817",
+   "role": "e2e_u095936",
    "action": "临时密码登录",
    "expected": "进改密卡/主界面",
    "actual": "chpw",
@@ -1521,7 +1601,7 @@
   {
    "page": "顶栏/侧栏",
    "scenario": "首登强制改密",
-   "role": "e2e_u213817",
+   "role": "e2e_u095936",
    "action": "提交新密码",
    "expected": "进入主界面",
    "actual": "已进入",
@@ -1531,7 +1611,7 @@
   {
    "page": "顶栏/侧栏",
    "scenario": "新密码登录",
-   "role": "e2e_u213817",
+   "role": "e2e_u095936",
    "action": "新密码登录",
    "expected": "200",
    "actual": "HTTP 200",
@@ -1541,7 +1621,7 @@
   {
    "page": "顶栏/侧栏",
    "scenario": "改密再改回",
-   "role": "e2e_u213817",
+   "role": "e2e_u095936",
    "action": "顶栏改密后新密码登录",
    "expected": "200",
    "actual": "HTTP 200",
@@ -1564,7 +1644,7 @@
    "role": "viewer1",
    "action": "打开 #/dash",
    "expected": "正常渲染（可读）",
-   "actual": "66 在管库 · 扫描批次 70 9114 黑盒用例待测试（已测 4/9118） 5824 灰盒用例",
+   "actual": "328 在管库 · 扫描批次 71 9114 黑盒用例待测试（已测 4/9118） 5824 灰盒用",
    "result": "PASS",
    "note": ""
   },
@@ -1802,9 +1882,9 @@
    "page": "viewer 全局只读",
    "scenario": "页面可看 case",
    "role": "viewer1",
-   "action": "打开 #/case/blackbox/5eda9ebf-cdb8-41a6-9006-6fe19d9d1349",
+   "action": "打开 #/case/blackbox/b758f70b-24f6-47c5-ad07-61bf567c3c46",
    "expected": "正常渲染（可读）",
-   "actual": "← 返回 ‹ 上一条 下一条 › 1 / 246 F-01-01 黑盒用例 L0 用例内容与确认 修",
+   "actual": "← 返回 ‹ 上一条 下一条 › 1 / 66 F-01-01 黑盒用例 L0 存在不通过 用例内容",
    "result": "PASS",
    "note": ""
   },
@@ -1882,7 +1962,7 @@
    "page": "viewer 全局只读",
    "scenario": "写 API 403 PUT case test-confirm",
    "role": "viewer1",
-   "action": "/api/cases/blackbox/5eda9ebf-cdb8-41a6-9006-6fe19d9d1349/test-confirm",
+   "action": "/api/cases/blackbox/b758f70b-24f6-47c5-ad07-61bf567c3c46/test-confirm",
    "expected": "403",
    "actual": "HTTP 403",
    "result": "PASS",
@@ -2102,7 +2182,7 @@
    "page": "平台方 dev 确认写入",
    "scenario": "dev 追加类型",
    "role": "dev1",
-   "action": "追加 e2eDev类型213817",
+   "action": "追加 e2eDev类型095936",
    "expected": "全局枚举出现",
    "actual": "已出现",
    "result": "PASS",
@@ -2193,8 +2273,8 @@
    "scenario": "只见本方库（API）",
    "role": "gs1_dev",
    "action": "GET /api/libraries",
-   "expected": "8 库全属公司1",
-   "actual": "HTTP 200 8 库",
+   "expected": "1 库全属公司1",
+   "actual": "HTTP 200 1 库",
    "result": "PASS",
    "note": ""
   },
@@ -2253,8 +2333,8 @@
    "scenario": "工作台只见本方库",
    "role": "gs1_dev",
    "action": "数库表行",
-   "expected": "8 行",
-   "actual": "8 行",
+   "expected": "1 行",
+   "actual": "1 行",
    "result": "PASS",
    "note": ""
   },
@@ -2312,60 +2392,20 @@
    "page": "供应商公司1（gs1）",
    "scenario": "本方问题开发面板可写",
    "role": "gs1_dev",
-   "action": "打开 C03-M01-P01-002",
-   "expected": "#ic_dev_verdict 存在",
-   "actual": "存在",
-   "result": "PASS",
+   "action": "-",
+   "expected": "-",
+   "actual": "无公司1 问题夹具",
+   "result": "SKIP",
    "note": ""
   },
   {
    "page": "供应商公司1（gs1）",
-   "scenario": "本方用例开发节可写",
+   "scenario": "本方用例列权限",
    "role": "gs1_dev",
-   "action": "检查 #cc_dev_result",
-   "expected": "存在",
-   "actual": "存在",
-   "result": "PASS",
-   "note": ""
-  },
-  {
-   "page": "供应商公司1（gs1）",
-   "scenario": "测试节只读",
-   "role": "gs1_dev",
-   "action": "检查 #cc_test_result",
-   "expected": "不存在",
-   "actual": "不存在",
-   "result": "PASS",
-   "note": ""
-  },
-  {
-   "page": "供应商公司1（gs1）",
-   "scenario": "本方用例测试节可写",
-   "role": "gs1_test",
-   "action": "检查 #cc_test_result",
-   "expected": "存在",
-   "actual": "存在",
-   "result": "PASS",
-   "note": ""
-  },
-  {
-   "page": "供应商公司1（gs1）",
-   "scenario": "开发节只读",
-   "role": "gs1_test",
-   "action": "检查 #cc_dev_result",
-   "expected": "不存在",
-   "actual": "不存在",
-   "result": "PASS",
-   "note": ""
-  },
-  {
-   "page": "供应商公司1（gs1）",
-   "scenario": "问题开发面板只读",
-   "role": "gs1_test",
-   "action": "打开问题详情",
-   "expected": "无开发编辑控件",
-   "actual": "无",
-   "result": "PASS",
+   "action": "-",
+   "expected": "-",
+   "actual": "无公司1 用例夹具",
+   "result": "SKIP",
    "note": ""
   },
   {
@@ -2414,7 +2454,7 @@
    "role": "gs1_admin",
    "action": "GET /api/vendor/users",
    "expected": "200 全属公司1",
-   "actual": "HTTP 200 30 人",
+   "actual": "HTTP 200 66 人",
    "result": "PASS",
    "note": ""
   },
@@ -2462,7 +2502,7 @@
    "page": "供应商管理员 #/vacct",
    "scenario": "建号",
    "role": "gs1_admin",
-   "action": "创建 e2e_gs1u213817",
+   "action": "创建 e2e_gs1u095936",
    "expected": "本方账号出现",
    "actual": "已创建",
    "result": "PASS",
@@ -2472,7 +2512,7 @@
    "page": "供应商管理员 #/vacct",
    "scenario": "停用本方账号",
    "role": "gs1_admin",
-   "action": "停用 e2e_gs1u213817",
+   "action": "停用 e2e_gs1u095936",
    "expected": "disabled_at 置位",
    "actual": "已停用",
    "result": "PASS",
@@ -2482,7 +2522,7 @@
    "page": "供应商管理员 #/vacct",
    "scenario": "启用本方账号",
    "role": "gs1_admin",
-   "action": "启用 e2e_gs1u213817",
+   "action": "启用 e2e_gs1u095936",
    "expected": "恢复",
    "actual": "已启用",
    "result": "PASS",
@@ -2492,9 +2532,9 @@
    "page": "供应商管理员 #/vacct",
    "scenario": "重置本方账号密码",
    "role": "gs1_admin",
-   "action": "重置 e2e_gs1u213817",
+   "action": "重置 e2e_gs1u095936",
    "expected": "临时密码弹窗",
-   "actual": "r9w6***",
+   "actual": "5LDm***",
    "result": "PASS",
    "note": ""
   },
@@ -2532,7 +2572,7 @@
    "page": "供应商管理员 #/vacct",
    "scenario": "本方审批通过",
    "role": "gs1_admin",
-   "action": "通过 e2e_gs1apply_213817",
+   "action": "通过 e2e_gs1apply_095936",
    "expected": "账号创建进本方",
    "actual": "已创建",
    "result": "PASS",
@@ -2563,8 +2603,8 @@
    "scenario": "只见本方 5 库（API）",
    "role": "xj_dev",
    "action": "GET /api/libraries",
-   "expected": "5 库全属迅捷",
-   "actual": "HTTP 200 5 库",
+   "expected": "1 库全属迅捷",
+   "actual": "HTTP 200 1 库",
    "result": "PASS",
    "note": ""
   },
@@ -2582,7 +2622,7 @@
    "page": "供应商隔离（迅捷 xj）",
    "scenario": "直访公司1 库 404",
    "role": "xj_dev",
-   "action": "GET /api/libraries/44994458",
+   "action": "GET /api/libraries/8f646558",
    "expected": "404",
    "actual": "HTTP 404",
    "result": "PASS",
@@ -2592,29 +2632,9 @@
    "page": "供应商隔离（迅捷 xj）",
    "scenario": "直访公司1 批次 404",
    "role": "xj_dev",
-   "action": "GET /api/batches/1ca41067",
+   "action": "GET /api/batches/68aed0b5",
    "expected": "404",
    "actual": "HTTP 404",
-   "result": "PASS",
-   "note": ""
-  },
-  {
-   "page": "供应商隔离（迅捷 xj）",
-   "scenario": "直访公司1 问题 404",
-   "role": "xj_dev",
-   "action": "GET /api/issues/258518a6",
-   "expected": "404",
-   "actual": "HTTP 404",
-   "result": "PASS",
-   "note": ""
-  },
-  {
-   "page": "供应商隔离（迅捷 xj）",
-   "scenario": "写公司1 问题 403",
-   "role": "xj_dev",
-   "action": "PUT dev-confirm",
-   "expected": "403",
-   "actual": "HTTP 403",
    "result": "PASS",
    "note": ""
   },
@@ -2623,8 +2643,8 @@
    "scenario": "工作台只见本方 5 库",
    "role": "xj_dev",
    "action": "数库表行",
-   "expected": "5 行",
-   "actual": "5 行",
+   "expected": "1 行",
+   "actual": "1 行",
    "result": "PASS",
    "note": ""
   },
@@ -2632,7 +2652,7 @@
    "page": "供应商隔离（迅捷 xj）",
    "scenario": "UI 直访公司1 批次",
    "role": "xj_dev",
-   "action": "#/batch/1ca41067",
+   "action": "#/batch/68aed0b5",
    "expected": "错误提示且无数据",
    "actual": "加载失败：资源不存在",
    "result": "PASS",
@@ -2672,14 +2692,14 @@
  "page_errors": [],
  "dialogs": [
   [
-   "#/case/blackbox/5eda9ebf-cdb8-41a6-9006-6fe19d9d1349",
+   "#/case/blackbox/b758f70b-24f6-47c5-ad07-61bf567c3c46",
    "confirm",
-   "解除本用例与问题 P-017 的关联？"
+   "解除本用例与问题 P-020 的关联？"
   ],
   [
-   "#/case/blackbox/5eda9ebf-cdb8-41a6-9006-6fe19d9d1349",
+   "#/case/blackbox/b758f70b-24f6-47c5-ad07-61bf567c3c46",
    "confirm",
-   "问题 P-017 已无任何用例关联，是否删除该问题？"
+   "问题 P-020 已无任何用例关联，是否删除该问题？"
   ],
   [
    "#/prs",
@@ -2687,29 +2707,29 @@
    "删除这条 PR 记录？（仅删平台记录，不影响 GitCode 上的 PR；若所属修复组无其他 PR：未确认的组会一并删除、已确认的组回退修复中）"
   ],
   [
-   "#/stats",
+   "#/prs",
    "alert",
    "已删除。联动：组已随删"
   ],
   [
    "#/listconf",
    "confirm",
-   "删除类型「e2e类型213817」？存量已填该值的问题仍照常显示。"
+   "删除类型「e2e类型095936」？存量已填该值的问题仍照常显示。"
   ],
   [
    "#/admin",
    "confirm",
-   "删除库「e2e_tmp_lib_213817」？将级联软删其全部批次、四类条目、测试集、修复组与 PR（mirror 目录同步删除）。此操作不可恢复！"
+   "删除库「e2e_tmp_lib_095936」？将级联软删其全部批次、四类条目、测试集、修复组与 PR（mirror 目录同步删除）。此操作不可恢复！"
   ],
   [
    "#/accounts",
    "alert",
-   "已创建「e2e公司213817」，组织 ID：18"
+   "已创建「e2e公司095936」，组织 ID：36"
   ],
   [
    "#/accounts",
    "confirm",
-   "重置「e2e_u213817」的密码？将生成临时密码并要求首登改密。"
+   "重置「e2e_u095936」的密码？将生成临时密码并要求首登改密。"
   ],
   [
    "#/accounts",
@@ -2734,7 +2754,7 @@
   [
    "#/vacct",
    "confirm",
-   "重置「e2e_gs1u213817」的密码？将生成临时密码并要求首登改密。"
+   "重置「e2e_gs1u095936」的密码？将生成临时密码并要求首登改密。"
   ],
   [
    "#/vacct",

@@ -41,6 +41,15 @@ jobs:
           if [ -n "$BAD" ]; then echo "gofmt 不通过:"; echo "$BAD"; exit 1; fi
           echo "gofmt 通过"
 
+      # 增量测试门禁：改业务代码必须带测试改动（commit message 带 [no-test] 可紧急豁免）
+      - name: 增量测试门禁
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            ./scripts/check-diff-tests.sh "${{ github.event.pull_request.base.sha }}"
+          else
+            ./scripts/check-diff-tests.sh "${{ github.event.before }}"
+          fi
+
       - name: go vet
         run: go vet ./...
 
