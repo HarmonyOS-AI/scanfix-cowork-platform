@@ -59,6 +59,8 @@ const code = [
   extractLine(SRC, 'const safeUrl ='),
   extractFn(SRC, 'function issueGroupBodyHTML('),
   extractFn(SRC, 'function prAuthorCell('),
+  extractFn(SRC, 'function mbrColsFor('),
+  extractFn(SRC, 'const MBR_COLSETS =')+';',
 ].join('\n');
 
 // 每个用例一个干净沙盒（PG/me 等全局态隔离）。
@@ -73,7 +75,7 @@ function makeSandbox(overrides = {}) {
     ...overrides,
   });
   vm.runInContext(
-    code + '\nglobalThis.__f = { esc, jsStr, ptypeOptions, ptypeLabel, ptypeSelectHTML, addPtypeQuick, aliasName, batchLabelsText, dashAgg, tabDataKey, batchTabCount, pageSlice, fgCandItemsHTML, fmtTime, sha8, safeUrl, issueGroupBodyHTML, prAuthorCell };',
+    code + '\nglobalThis.__f = { esc, jsStr, ptypeOptions, ptypeLabel, ptypeSelectHTML, addPtypeQuick, aliasName, batchLabelsText, dashAgg, tabDataKey, batchTabCount, pageSlice, fgCandItemsHTML, fmtTime, sha8, safeUrl, issueGroupBodyHTML, prAuthorCell, mbrColsFor, MBR_COLSETS };',
     ctx,
   );
   return ctx;
@@ -401,4 +403,16 @@ test('prAuthorCell：带别名映射拆姓名+login 两行；未映射单行', (
   const ctx = makeSandbox({ PG: { aliasByLogin: { 'demo_gitcode': '张示例' }, aliasByGit: {}, aliasByUser: {} }, me: { username: 'admin', role: 'admin' } });
   const out = ctx.__f.prAuthorCell('demo_gitcode');
   assert.ok(out.includes('张示例') && out.includes('（demo_gitcode）'));
+});
+
+// ---------- mbrColsFor（成员产出三视图列集，统计页角色切换） ----------
+
+test('mbrColsFor：开发只含开发列，测试只含测试列，默认/未知回退双角色全集', () => {
+  const { mbrColsFor } = makeSandbox().__f;
+  const keys = (r) => JSON.stringify(mbrColsFor(r).map((c) => c[0])); // vm 沙盒数组原型不同，走 JSON 比较
+  assert.equal(keys('dev'), JSON.stringify(['bb_dev', 'gb_dev', 'demo_dev', 'findings_dev', 'suite_dev', 'groups_confirmed', 'prs_submitted', 'prs_authored']));
+  assert.equal(keys('test'), JSON.stringify(['bb_test', 'gb_test', 'demo_test', 'suite_test']));
+  assert.equal(mbrColsFor('all').length, 12);
+  assert.equal(keys('bogus'), keys('all'));
+  assert.equal(keys(''), keys('all'));
 });

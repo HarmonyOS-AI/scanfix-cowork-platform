@@ -125,3 +125,35 @@ func TestSetPRGroupIDScopedByLibrary(t *testing.T) {
 
 // strPtr2 测试内联字符串指针（seedLib 不适用同仓多包场景）。
 func strPtr2(s string) *string { return &s }
+
+// TestStatsMembersAutoPRAttributedToAuthor 自动拉取的 PR（submitted_by='auto'）在成员产出的
+// 录入口径归入 PR 作者（经别名映射归并到平台用户名），不产生 auto 假成员（2026-10-27 用户定）。
+func TestStatsMembersAutoPRAttributedToAuthor(t *testing.T) {
+	st, ctx := newTestStore(t)
+	lib := seedLib(t, st, ctx, "libA", "https://gitcode.com/acme/aaa")
+	url := "https://gitcode.com/acme/aaa/pulls/"
+	// 人工录入：王示例
+	if _, err := st.CreatePR(ctx, PRInput{LibraryID: &lib.ID, PRURL: strPtr2(url + "1")}, "王示例"); err != nil {
+		t.Fatal(err)
+	}
+	// 自动拉取：作者 demo_gitcode（有别名映射到 张示例）
+	if _, _, err := st.UpsertPRAuto(ctx, lib.ID, url+"2", "t", "demo_gitcode", "master", "评审中", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateUserAlias(ctx, UserAlias{PlatformUsername: "张示例", GitcodeLogin: "demo_gitcode"}); err != nil {
+		t.Fatal(err)
+	}
+	m, err := st.StatsMembers(ctx, 0, 0, LibScope{}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m["auto"] != nil {
+		t.Fatalf("不应产生 auto 假成员: %+v", m["auto"])
+	}
+	if m["王示例"] == nil || m["王示例"].PRsSubmitted != 1 {
+		t.Fatalf("王示例 录入应为 1: %+v", m["王示例"])
+	}
+	if m["张示例"] == nil || m["张示例"].PRsSubmitted != 1 || m["张示例"].PRsAuthored != 1 {
+		t.Fatalf("自动 PR 应归作者张示例（录入+作者各 1）: %+v", m["张示例"])
+	}
+}

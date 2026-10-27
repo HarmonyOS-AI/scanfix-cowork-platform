@@ -13,7 +13,11 @@ type LineFunnel struct {
 	DevPass     int `json:"dev_pass"`     // 开发执行通过
 	TestPass    int `json:"test_pass"`    // 测试执行通过
 	LinkedIssue int `json:"linked_issue"` // 不通过→关联/转出问题
-	Closed      int `json:"closed"`       // 随修复闭环（关联问题已达验证通过及以后）
+	Closed      int `json:"closed"`       // 随修复闭环（关联问题已达验证通过及以后；=Verified，保留兼容）
+	FixDone        int `json:"fix_done"`        // 关联问题 ≥ 修复完成
+	Verified       int `json:"verified"`       // 关联问题 ≥ 验证通过
+	Merged         int `json:"merged"`         // 关联问题 ≥ 已合入
+	UpstreamPassed int `json:"upstream_passed"`// 关联问题 ≥ 原库测试通过（终态）
 }
 
 // WhiteboxFunnel 白盒 10 阶段漏斗。
@@ -192,8 +196,10 @@ func (s *Store) StatsFunnel(ctx context.Context, sc LibScope) (*FunnelStats, err
 	if err := caseStats("graybox_cases", "graybox", &fs.Graybox); err != nil {
 		return nil, err
 	}
-	// 随修复闭环：任一关联问题的综合状态 ≥ 验证通过（一用例只计一次）
-	closedCount := func(table, caseType string) (int, error) {
+	// 用例随修复闭环四级（2026-10-27 用例卡尾段展开，与白盒问题漏斗对齐）：按关联问题的最高综合状态
+	// 分档计数——≥修复完成/≥验证通过/≥已合入/≥原库测试通过（一用例只计一次，取各链接问题里的最高阶段）
+	closedCounts := func(table, caseType string) ([4]int, error) {
+		var out [4]int
 		cArgs := []any{caseType}
 		cCond := ` AND t.batch_id IN (SELECT id FROM scan_batches WHERE deleted_at IS NULL` + sc.SQL("library_id", &cArgs) + `)`
 		rows, err := s.DB.QueryContext(ctx, `
@@ -201,32 +207,41 @@ func (s *Store) StatsFunnel(ctx context.Context, sc LibScope) (*FunnelStats, err
 			JOIN `+table+` t ON t.id=cl.case_id AND t.deleted_at IS NULL
 			WHERE cl.case_type=?`+cCond, cArgs...)
 		if err != nil {
-			return 0, err
+			return out, err
 		}
 		defer rows.Close()
-		counted := map[string]bool{}
-		n := 0
+		maxStage := map[string]int{}
 		for rows.Next() {
 			var cid, fid string
 			if err := rows.Scan(&cid, &fid); err != nil {
-				return 0, err
+				return out, err
 			}
-			if !counted[cid] && stageOrder[statusByFinding[fid]] >= 4 {
-				counted[cid] = true
-				n++
+			if st := stageOrder[statusByFinding[fid]]; st > maxStage[cid] {
+				maxStage[cid] = st
 			}
 		}
-		return n, rows.Err()
+		for _, st := range maxStage {
+			if st >= 3 { out[0]++ }
+			if st >= 4 { out[1]++ }
+			if st >= 6 { out[2]++ }
+			if st >= 7 { out[3]++ }
+		}
+		return out, rows.Err()
 	}
-	var err2 error
-	if fs.Demo.Closed, err2 = closedCount("whitebox_demos", "demo"); err2 != nil {
-		return nil, err2
-	}
-	if fs.Blackbox.Closed, err2 = closedCount("blackbox_cases", "blackbox"); err2 != nil {
-		return nil, err2
-	}
-	if fs.Graybox.Closed, err2 = closedCount("graybox_cases", "graybox"); err2 != nil {
-		return nil, err2
+	for _, tt := range []struct {
+		table, caseType string
+		lf              *LineFunnel
+	}{
+		{"whitebox_demos", "demo", &fs.Demo},
+		{"blackbox_cases", "blackbox", &fs.Blackbox},
+		{"graybox_cases", "graybox", &fs.Graybox},
+	} {
+		cc, err := closedCounts(tt.table, tt.caseType)
+		if err != nil {
+			return nil, err
+		}
+		tt.lf.FixDone, tt.lf.Verified, tt.lf.Merged, tt.lf.UpstreamPassed = cc[0], cc[1], cc[2], cc[3]
+		tt.lf.Closed = cc[1] // 兼容字段：原「随修复闭环」= 验证通过及以后
 	}
 
 	// 按库过程矩阵（批次粒度行；可见集过滤）
@@ -583,7 +598,7 @@ func (s *Store) StatsMembers(ctx context.Context, from, to int64, sc LibScope, m
 		{"whitebox_findings", "dev_confirmed_by", "dev_confirmed_at", batchFrag, func(m *MemberStats, n int) { m.FindingsDev = n }},
 		{"whitebox_findings", "test_confirmed_by", "test_confirmed_at", batchFrag, func(m *MemberStats, n int) { m.FindingsTest = n }},
 		{"fix_groups", "dev_confirmed_by", "dev_confirmed_at", libFrag, func(m *MemberStats, n int) { m.GroupsConfirmed = n }},
-		{"upstream_prs", "submitted_by", "submitted_at", libFrag, func(m *MemberStats, n int) { m.PRsSubmitted = n }},
+		{"upstream_prs", `CASE WHEN submitted_by='auto' THEN pr_author ELSE submitted_by END`, "submitted_at", libFrag, func(m *MemberStats, n int) { m.PRsSubmitted = n }}, // 录入口径：auto（自动拉取）归入 PR 作者（修复成果归作者，2026-10-27 用户定）
 		{"upstream_prs", "pr_author", "submitted_at", libFrag, func(m *MemberStats, n int) { m.PRsAuthored = n }},
 	}
 	qs = append(qs,

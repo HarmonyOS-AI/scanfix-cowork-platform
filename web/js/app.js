@@ -4127,26 +4127,30 @@ async function submitPRUpdate(id) {
 }
 
 // ==================== 10. 数据统计 #/stats ====================
-// 成员产出卡（按人聚合归因列）
+// 成员产出卡（按人聚合归因列）；MBR_COLSETS：开发/测试/双角色三视图列集（2026-10-27 用户定）
+// mbrColsFor 成员产出列集选择（纯函数，可测）：未知角色回退双角色全集
+function mbrColsFor(role) {
+  return MBR_COLSETS[role || 'all'] || MBR_COLSETS.all;
+}
+const MBR_COLSETS = {
+  dev: [['bb_dev', '黑盒用例'], ['gb_dev', '灰盒用例'], ['demo_dev', '白盒用例'], ['findings_dev', '白盒问题'], ['suite_dev', '自验测试集'], ['groups_confirmed', '确认修复组'], ['prs_submitted', '录入 PR'], ['prs_authored', 'PR 作者']],
+  test: [['bb_test', '黑盒用例'], ['gb_test', '灰盒用例'], ['demo_test', '白盒用例'], ['suite_test', '验证测试集']],
+  all: [['bb_dev', '黑盒(开)'], ['bb_test', '黑盒(测)'], ['gb_dev', '灰盒(开)'], ['gb_test', '灰盒(测)'], ['demo_dev', '白盒用例(开)'], ['demo_test', '白盒用例(测)'], ['findings_dev', '白盒问题(开)'], ['suite_dev', '自验测试集'], ['suite_test', '验证测试集'], ['groups_confirmed', '确认修复组'], ['prs_submitted', '录入 PR'], ['prs_authored', 'PR 作者']],
+};
 async function loadMemberStats() {
   try {
     const d = await api('/api/stats/members?vendor=' + encodeURIComponent(PG.statsVendor || ''));
     const el = document.getElementById('memberStats');
     if (!el) return;
+    const cols = mbrColsFor(PG.statsMbrRole);
     const rows = Object.values(d)
+      .filter((m) => cols.some(([k]) => m[k] > 0)) // 按当前视图口径滤掉零产出成员（开发视图不再挂纯测试成员的一排「—」）
       .sort((a, b) => (b.findings_dev + b.findings_test + b.demo_dev + b.demo_test + b.bb_dev + b.bb_test + b.gb_dev + b.gb_test)
         - (a.findings_dev + a.findings_test + a.demo_dev + a.demo_test + a.bb_dev + a.bb_test + a.gb_dev + a.gb_test))
-      .map((m) => `<tr>
-        <td><b>${esc(m.username)}</b></td>
-        <td>${m.bb_dev || '—'}</td><td>${m.bb_test || '—'}</td>
-        <td>${m.gb_dev || '—'}</td><td>${m.gb_test || '—'}</td>
-        <td>${m.demo_dev || '—'}</td><td>${m.demo_test || '—'}</td>
-        <td>${m.findings_dev || '—'}</td>
-        <td>${m.suite_dev || '—'}</td><td>${m.suite_test || '—'}</td>
-        <td>${m.groups_confirmed || '—'}</td><td>${m.prs_submitted || '—'}</td><td>${m.prs_authored || '—'}</td></tr>`).join('');
+      .map((m) => `<tr><td><b>${esc(m.username)}</b></td>${cols.map(([k]) => `<td>${m[k] || '—'}</td>`).join('')}</tr>`).join('');
     el.innerHTML = `<table>
-      <tr><th>成员</th><th>黑盒用例(开)</th><th>黑盒用例(测)</th><th>灰盒用例(开)</th><th>灰盒用例(测)</th><th>白盒用例(开)</th><th>白盒用例(测)</th><th>白盒问题(开)</th><th>自验测试集</th><th>验证测试集</th><th>确认修复组</th><th>录入 PR</th><th>PR 作者</th></tr>
-      ${rows || emptyRow(13)}
+      <tr><th>成员</th>${cols.map(([, l]) => `<th>${esc(l)}</th>`).join('')}</tr>
+      ${rows || emptyRow(cols.length + 1)}
     </table>`;
   } catch {}
 }
@@ -4208,23 +4212,32 @@ async function pageStats() {
           ${funRow('开发通过', bb.dev_pass, bb.total)}
           ${funRow('测试通过', bb.test_pass, bb.total)}
           ${funRow('关联问题', bb.linked_issue, bb.total, red)}
-          ${funRow('随修复闭环', bb.closed, bb.total, 'var(--ok)')}
+          ${funRow('问题修复完成', bb.fix_done, bb.total)}
+          ${funRow('问题验证通过', bb.verified, bb.total)}
+          ${funRow('问题已合入', bb.merged, bb.total, purple)}
+          ${funRow('问题原库通过', bb.upstream_passed, bb.total, 'var(--ok)')}
         </div></div>
         <div class="card"><div class="card-h"><b>灰盒用例漏斗</b><span class="mono">${gb.total} 用例</span></div><div class="card-b">
           ${funRow('生成用例', gb.total, gb.total)}
           ${funRow('开发通过', gb.dev_pass, gb.total)}
           ${funRow('测试通过', gb.test_pass, gb.total)}
           ${funRow('关联问题', gb.linked_issue, gb.total, red)}
-          ${funRow('随修复闭环', gb.closed, gb.total, 'var(--ok)')}
+          ${funRow('问题修复完成', gb.fix_done, gb.total)}
+          ${funRow('问题验证通过', gb.verified, gb.total)}
+          ${funRow('问题已合入', gb.merged, gb.total, purple)}
+          ${funRow('问题原库通过', gb.upstream_passed, gb.total, 'var(--ok)')}
         </div></div>
       <div class="card"><div class="card-h"><b>白盒用例漏斗</b><span class="mono">${f.demo.total} 用例</span></div><div class="card-b">
           ${funRow('生成用例', f.demo.total, f.demo.total)}
           ${funRow('开发通过', f.demo.dev_pass, f.demo.total)}
           ${funRow('测试通过', f.demo.test_pass, f.demo.total)}
           ${funRow('关联问题', f.demo.linked_issue, f.demo.total, red)}
-          ${funRow('随修复闭环', f.demo.closed, f.demo.total, 'var(--ok)')}
+          ${funRow('问题修复完成', f.demo.fix_done, f.demo.total)}
+          ${funRow('问题验证通过', f.demo.verified, f.demo.total)}
+          ${funRow('问题已合入', f.demo.merged, f.demo.total, purple)}
+          ${funRow('问题原库通过', f.demo.upstream_passed, f.demo.total, 'var(--ok)')}
         </div></div>
-        <div class="card"><div class="card-h"><b>白盒问题漏斗</b><span class="mono">${scopeText}</span></div><div class="card-b">
+        <div class="card"><div class="card-h"><b>白盒问题漏斗</b><span class="mono">${w.total} 问题 · ${scopeText}</span></div><div class="card-b">
           ${funRow('扫描发现', w.total, w.total)}
           ${funRow('确认有效', w.dev_valid, w.total)}
           ${funRow('挂修复组', w.linked, w.total)}
@@ -4235,7 +4248,9 @@ async function pageStats() {
           ${funRow('原库测试通过', w.upstream_passed, w.total, 'var(--ok)')}
         </div></div>
         </div>
-      <div class="card" style="grid-column:1/3"><div class="card-h"><b>成员产出</b><span class="mono">双角色确认/执行/验证/录入归因</span></div><div class="card-b" style="padding:0" id="memberStats"><div class="empty">加载中…</div></div></div>
+      <div class="card" style="grid-column:1/3"><div class="card-h"><b>成员产出</b><span class="mono">双角色确认/执行/验证/录入归因</span><div class="spacer"></div>
+      ${['dev','test','all'].map((v) => `<button class="btn btn-sm ${ (PG.statsMbrRole||'all')===v ? 'btn-pri' : ''}" onclick="PG.statsMbrRole='${v}';loadMemberStats()">${{dev:'开发',test:'测试',all:'双角色'}[v]}</button>`).join('')}
+    </div><div class="card-b" style="padding:0" id="memberStats"><div class="empty">加载中…</div></div></div>
       <div class="card"><div class="card-h"><b>按库过程矩阵</b><span class="mono">发现 → 确认 → 用例执行 → 修复 → 验证 → 合入 → 原库通过；前四列为各类型条目数（0=上游该阶段无产物）</span><div class="spacer"></div>
         <select id="st_type" style="width:auto" onchange="PG.statsType=this.value;pageStats()">${libTypeOpts(stType)}</select>
         <select id="st_tag" style="width:auto" onchange="PG.statsTag=this.value;pageStats()"><option value="">全部标签</option>${libTagOptions(stLibs).map((t) => `<option value="${esc(t)}" ${stTag === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>

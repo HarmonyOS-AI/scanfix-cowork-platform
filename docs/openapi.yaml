@@ -630,7 +630,7 @@ paths:
       tags: [统计]
       summary: 三线漏斗 + 按库过程矩阵（口径见设计 6.2）
       responses:
-        '200': { description: '{whitebox,blackbox,graybox,matrix}' }
+        '200': { description: '{whitebox,demo,blackbox,graybox,matrix}；用例三线含 fix_done/verified/merged/upstream_passed 尾段分档' }
   /api/libraries/{id}/progress:
     get:
       tags: [统计]
