@@ -4141,12 +4141,12 @@ async function loadMemberStats() {
         <td>${m.bb_dev || '—'}</td><td>${m.bb_test || '—'}</td>
         <td>${m.gb_dev || '—'}</td><td>${m.gb_test || '—'}</td>
         <td>${m.demo_dev || '—'}</td><td>${m.demo_test || '—'}</td>
-        <td>${m.findings_dev || '—'}</td><td>${m.findings_test || '—'}</td>
+        <td>${m.findings_dev || '—'}</td>
         <td>${m.suite_dev || '—'}</td><td>${m.suite_test || '—'}</td>
         <td>${m.groups_confirmed || '—'}</td><td>${m.prs_submitted || '—'}</td><td>${m.prs_authored || '—'}</td></tr>`).join('');
     el.innerHTML = `<table>
-      <tr><th>成员</th><th>黑盒用例(开)</th><th>黑盒用例(测)</th><th>灰盒用例(开)</th><th>灰盒用例(测)</th><th>白盒用例(开)</th><th>白盒用例(测)</th><th>白盒问题(开)</th><th>白盒问题(测·历史)</th><th>自验测试集</th><th>验证测试集</th><th>确认修复组</th><th>录入 PR</th><th>PR 作者</th></tr>
-      ${rows || emptyRow(14)}
+      <tr><th>成员</th><th>黑盒用例(开)</th><th>黑盒用例(测)</th><th>灰盒用例(开)</th><th>灰盒用例(测)</th><th>白盒用例(开)</th><th>白盒用例(测)</th><th>白盒问题(开)</th><th>自验测试集</th><th>验证测试集</th><th>确认修复组</th><th>录入 PR</th><th>PR 作者</th></tr>
+      ${rows || emptyRow(13)}
     </table>`;
   } catch {}
 }
