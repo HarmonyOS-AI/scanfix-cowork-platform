@@ -823,6 +823,7 @@ function showMain() {
   document.getElementById('navAudit').classList.toggle('hidden', !canSeeAdmin);
   document.getElementById('navVacct').classList.toggle('hidden', !isVendorAdmin());
   refreshNavBadge();
+  startTodoPoll();
   route();
 }
 async function login(e) {
@@ -875,6 +876,220 @@ async function refreshNavBadge(force) {
     pb.classList.toggle('hidden', !s.prs_reviewing);
     pb.textContent = `${s.prs_reviewing} 待评审`;
   } catch {}
+  refreshTodoBadge(); // 待办气泡（侧栏 + 顶栏铃铛）
+}
+// 待办气泡 5 分钟轮询（登录后启动一次）
+let _todoPollStarted = false;
+function startTodoPoll() {
+  if (_todoPollStarted) return;
+  _todoPollStarted = true;
+  setInterval(refreshTodoBadge, 300000);
+}
+
+// ---------- 待办中心（todo/20261027-todo-center.md）：气泡 / 铃铛下拉 / 待办页 ----------
+
+// fmtTodoCount 气泡数字（业界惯例 99+ 封顶）
+function fmtTodoCount(n) { return n > 99 ? '99+' : String(n || 0); }
+// todoAge 欠账时长人性化（<1h 刚刚；<24h N 小时；否则 N 天）
+function todoAge(ts) {
+  const d = Date.now() / 1000 - ts;
+  if (d < 3600) return '刚刚';
+  if (d < 86400) return Math.floor(d / 3600) + ' 小时';
+  return Math.floor(d / 86400) + ' 天';
+}
+// todoRoleOf 类型 → 角色色点（D=开发蓝 T=测试绿 R=评审紫）
+function todoRoleOf(t) { return (t || '')[0] === 'D' ? 'dev' : (t || '')[0] === 'T' ? 'test' : 'review'; }
+
+// refreshTodoBadge 侧栏 + 铃铛气泡（同源同数；0 隐藏）
+async function refreshTodoBadge() {
+  try {
+    const d = await api('/api/todos/count');
+    [['navTodoBadge'], ['bellTodoBadge']].forEach(([id]) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.classList.toggle('hidden', !d.count);
+      el.textContent = fmtTodoCount(d.count);
+    });
+  } catch {}
+}
+
+// toggleTodoPanel 铃铛下拉：前 5 条最该处理的 + 查看全部；点外部/Esc 关闭
+async function toggleTodoPanel(ev) {
+  if (ev) ev.stopPropagation();
+  const old = document.getElementById('todoPanel');
+  if (old) { closeTodoPanel(); return; }
+  closeNoteBubble(); closeModal();
+  const p = document.createElement('div');
+  p.className = 'todo-panel'; p.id = 'todoPanel';
+  p.innerHTML = '<div class="tp-h">待办通知</div><div class="tp-list"><div class="empty">加载中…</div></div>';
+  p.addEventListener('click', (e) => e.stopPropagation());
+  document.body.appendChild(p);
+  document.addEventListener('click', closeTodoPanel);
+  document.addEventListener('keydown', todoPanelEsc);
+  try {
+    const d = await api('/api/todos?page_size=5');
+    const rows = (d.items || []).map((it) => `
+      <div class="tp-item" onclick="closeTodoPanel();go('${it.link}')">
+        <span class="todo-dot ${todoRoleOf(it.type)}"></span>
+        <div class="t">${esc(it.title)}<div class="m">${esc(it.library_name || '平台')} · ${esc(it.type)}</div></div>
+        <span class="todo-age ${['D5','D6'].includes(it.type) ? 'hot' : ''}">${todoAge(it.first_seen_at)}</span>
+      </div>`).join('');
+    p.querySelector('.tp-list').innerHTML = rows || '<div class="empty">没有待办，都处理完了</div>';
+    p.querySelector('.tp-h').innerHTML = `待办通知 <span class="mono" style="margin-left:8px;color:var(--bad)">${d.total || 0}</span>`;
+    const all = document.createElement('a');
+    all.className = 'tp-all'; all.textContent = `查看全部 ${d.total || 0} 条 →`;
+    all.onclick = () => { closeTodoPanel(); go('#/todos'); };
+    p.appendChild(all);
+  } catch (e) {
+    p.querySelector('.tp-list').innerHTML = `<div class="empty">加载失败：${esc(e.message)}</div>`;
+  }
+}
+function closeTodoPanel() {
+  const p = document.getElementById('todoPanel');
+  if (p) p.remove();
+  document.removeEventListener('click', closeTodoPanel);
+  document.removeEventListener('keydown', todoPanelEsc);
+}
+function todoPanelEsc(e) { if (e.key === 'Escape') closeTodoPanel(); }
+
+// pageTodos 待办页：统计条 + 按类型/按库/按时间分组（分组卡可折叠，PG.todoCollapsed 会话记忆） + 近 7 天已消除留痕
+// todoGroupCollapsed 分组默认折叠态：无记忆时第一组展开、其余收起（防长页面一直下拉）
+function todoGroupCollapsed(stored, gi) { return stored !== undefined ? stored : gi > 0; }
+function toggleTodoGroup(key, def) {
+  PG.todoCollapsed = PG.todoCollapsed || {};
+  PG.todoCollapsed[key] = !todoGroupCollapsed(PG.todoCollapsed[key], def);
+  applyTodoGroupDOM(); // 纯 DOM 切换，不重拉数据（原来 pageTodos() 会整页刷新）
+}
+function toggleAllTodoGroups(collapse) {
+  PG.todoCollapsed = PG.todoCollapsed || {};
+  document.querySelectorAll('[data-tg]').forEach((el) => { PG.todoCollapsed[el.dataset.tg] = collapse; });
+  applyTodoGroupDOM();
+}
+// applyTodoGroupDOM 按 PG.todoCollapsed 同步各分组卡的显隐与箭头（不触发任何请求）
+function applyTodoGroupDOM() {
+  document.querySelectorAll('[data-tg]').forEach((card) => {
+    const collapsed = !!(PG.todoCollapsed || {})[card.dataset.tg];
+    const body = card.querySelector('.card-b');
+    if (body) body.style.display = collapsed ? 'none' : '';
+    const b = card.querySelector('.card-h b');
+    if (b) b.textContent = (collapsed ? '▸ ' : '▾ ') + b.textContent.replace(/^[▸▾] /, '');
+  });
+}
+async function pageTodos() {
+  const _s = PG._seq;
+  setNav('todos'); setCrumb('待办事项');
+  renderIntoS(_s, '<div class="empty">加载中…</div>');
+  try {
+    const dayStart = Math.floor(new Date().setHours(0, 0, 0, 0) / 1000); // 浏览器本地零点（与今日统计/日期分组同口径）
+    const ft = PG.todoType || '', fl = PG.todoLib || '';
+    const filtered = !!(ft || fl);
+    const page = PG.todoPage || 1;
+    const qs = filtered
+      ? `&type=${encodeURIComponent(ft)}&library_id=${encodeURIComponent(fl)}&page=${page}&page_size=200`
+      : '&page_size=500';
+    const [smD, listD, doneD, libs] = await Promise.all([
+      api('/api/todos/summary?day_start=' + dayStart),
+      api('/api/todos?x=1' + qs),
+      api('/api/todos?status=resolved&page_size=500'),
+      api('/api/libraries').catch(() => []),
+    ]);
+    const sm = smD.summary, typeNames = smD.type_names || {};
+    PG.todoGroup = PG.todoGroup || 'type';
+    const group = PG.todoGroup;
+    const libName = {}; (libs || []).forEach((l) => { libName[l.id] = l.name; });
+    const items = listD.items || [];
+    const rowHTML = (it) => `
+      <div class="todo-row">
+        <span class="todo-dot ${todoRoleOf(it.type)}"></span>
+        <div class="t"><a class="link" href="${it.link}">${esc(it.title)}</a>
+          <div class="m">${esc(it.library_name || '平台')} · ${esc(typeNames[it.type] || it.type)} · 首次 ${fmtTime(it.first_seen_at)}</div></div>
+        <span class="todo-age ${['D5','D6'].includes(it.type) ? 'hot' : ''}">${todoAge(it.first_seen_at)}</span>
+        <a class="btn btn-sm" href="${it.link}">去处理</a>
+      </div>`;
+    // 分组：type=按类型（D5/D6 回退置顶）；lib=按库；day=按首次欠账日期（前端本地时区，与 by_day 服务端时区脱钩）
+    let groups = [];
+    if (group === 'type') {
+      const order = ['D5','D6','D2','D4','D3','T2','T1','R1','R2'];
+      groups = order.filter((t) => (sm.by_type || {})[t]).map((t) => [
+        typeNames[t] || t, items.filter((it) => it.type === t)]);
+    } else if (group === 'lib') {
+      const byLib = {};
+      items.forEach((it) => { (byLib[it.library_id] = byLib[it.library_id] || []).push(it); });
+      groups = Object.entries(byLib).map(([lid, arr]) => [
+        lid ? (libName[lid] || arr[0].library_name || lid) : '平台事务', arr]);
+    } else {
+      const days = [...new Set(items.map((it) => new Date(it.first_seen_at * 1000).toLocaleDateString('sv')))].sort().reverse();
+      const today = new Date().toLocaleDateString('sv');
+      const yesterday = new Date(Date.now() - 86400000).toLocaleDateString('sv');
+      groups = days.map((d) => [
+        `${d === today ? '今天' : d === yesterday ? '昨天' : d} 欠下`,
+        items.filter((it) => new Date(it.first_seen_at * 1000).toLocaleDateString('sv') === d)]);
+    }
+    const doneRows = (doneD.items || []).filter((it) => it.resolved_at * 1000 >= Date.now() - 7 * 86400000)
+      .map((it) => `<div class="todo-row"><span class="todo-dot ${todoRoleOf(it.type)}" style="opacity:.35"></span>
+        <div class="t" style="color:var(--sub)">${esc(it.title)}<div class="m">已自动消除 · ${fmtTime(it.resolved_at)}</div></div></div>`).join('');
+    renderIntoS(_s, `
+      <div class="hint blue" style="display:flex;align-items:center">待办是「状态驱动」的：打开本页/铃铛时实时重算，处理完刷新即消；「近 7 天已消除」保留处理留痕。
+        <div class="spacer"></div>
+        <button class="btn btn-sm" onclick="pageTodos();refreshTodoBadge()">刷新</button>
+        ${isAdmin() ? `<button class="btn btn-sm" style="margin-left:8px" onclick="runTodoCompute()">全量补算</button>` : ''}</div>
+      <div style="display:flex;gap:12px;margin-bottom:10px;flex-wrap:wrap;align-items:center">
+        <span class="mono">待处理 <b style="color:var(--bad)">${sm.open_total}</b></span>
+        <span class="mono">今日新增 ${sm.today_new}</span>
+        <span class="mono">今日已消除 ${sm.today_done}</span>
+        <div class="spacer"></div>
+        ${!filtered ? `<div class="todo-seg">${[['type','按类型'],['lib','按库'],['day','按时间']].map(([v, l]) =>
+          `<div class="opt${group === v ? ' on' : ''}" onclick="PG.todoGroup='${v}';pageTodos()">${l}</div>`).join('')}</div>
+        <a class="link" style="font-size:12px" href="javascript:void(0)" onclick="toggleAllTodoGroups(false)">全部展开</a>
+        <a class="link" style="font-size:12px" href="javascript:void(0)" onclick="toggleAllTodoGroups(true)">全部收起</a>` : ''}
+      </div>
+      <div style="display:flex;gap:10px;margin-bottom:14px;flex-wrap:wrap;align-items:center">
+        ${fItem('类型', `<select id="todo_ft" style="width:auto"><option value="">全部</option>${Object.entries(typeNames).map(([t, n]) => `<option value="${t}" ${ft === t ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>`)}
+        ${fItem('库', `<select id="todo_fl" style="width:auto;max-width:260px"><option value="">全部</option>${(libs || []).map((l) => `<option value="${l.id}" ${fl === l.id ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select>`)}
+        <button class="btn btn-pri btn-sm" onclick="applyTodoFilter()">筛选</button>
+        ${filtered ? '<button class="btn btn-sm" onclick="clearTodoFilter()">清空</button>' : ''}
+      </div>
+      ${filtered ? `
+        <div class="card"><div class="card-h"><b>筛选结果</b><span class="mono">${listD.total} 条</span></div>
+          <div class="card-b">${items.map(rowHTML).join('') || '<div class="empty">该条件下没有待办</div>'}</div></div>
+        <div style="display:flex;gap:10px;align-items:center;justify-content:center;margin:12px 0">
+          <button class="btn btn-sm" ${page <= 1 ? 'disabled' : ''} onclick="PG.todoPage=${page - 1};pageTodos()">上一页</button>
+          <span class="mono">第 ${page} 页 · 共 ${listD.total} 条（每页 200）</span>
+          <button class="btn btn-sm" ${page * 200 >= (listD.total || 0) ? 'disabled' : ''} onclick="PG.todoPage=${page + 1};pageTodos()">下一页</button>
+        </div>`
+      : items.length === 0 ? '<div class="card"><div class="card-b"><div class="empty">没有待办，都处理完了</div></div></div>'
+        : groups.filter(([, arr]) => arr.length > 0).map(([title, arr], gi) => {
+          const gkey = group + ':' + title;
+          const collapsed = todoGroupCollapsed((PG.todoCollapsed || {})[gkey], gi);
+          // 默认态落进记忆（纯 DOM 折叠 applyTodoGroupDOM 依赖完整映射，否则首次点击会把未点组全展开）
+          PG.todoCollapsed = PG.todoCollapsed || {};
+          if (PG.todoCollapsed[gkey] === undefined) PG.todoCollapsed[gkey] = collapsed;
+          return `
+        <div class="card" data-tg="${esc(gkey)}"><div class="card-h" style="cursor:pointer" title="点击折叠/展开" onclick="toggleTodoGroup('${jsStr(gkey)}', ${gi > 0})"><b>${collapsed ? '▸' : '▾'} ${esc(title)}</b><span class="mono">${arr.length} 条</span></div>
+          <div class="card-b"${collapsed ? ' style="display:none"' : ''}>${arr.map(rowHTML).join('')}</div></div>`;
+        }).join('')}
+      ${!filtered && (listD.total || 0) > items.length ? `<div class="hint">条目较多，仅显示前 ${items.length} 条（共 ${listD.total} 条）；可用上方类型/库筛选后分页处理。</div>` : ''}
+      ${doneRows ? `<div class="card"><div class="card-h"><b>近 7 天已消除</b><span class="mono">处理完成自动留痕</span></div>
+        <div class="card-b">${doneRows}</div></div>` : ''}`);
+  } catch (err) { pageError(err); }
+}
+// applyTodoFilter / clearTodoFilter 类型+库筛选（服务端过滤+分页，解决 500 条截断后条目不可达）
+function applyTodoFilter() {
+  PG.todoType = document.getElementById('todo_ft').value;
+  PG.todoLib = document.getElementById('todo_fl').value;
+  PG.todoPage = 1;
+  pageTodos();
+}
+function clearTodoFilter() {
+  PG.todoType = ''; PG.todoLib = ''; PG.todoPage = 1;
+  pageTodos();
+}
+// runTodoCompute admin 手动补算一轮（补算后刷新列表与气泡）
+async function runTodoCompute() {
+  try {
+    await apiPost('/api/admin/todos/run');
+    await pageTodos(); refreshTodoBadge();
+  } catch (err) { alert(err.message); }
 }
 
 // ---------- 路由（hash 驱动，刷新保持） ----------
@@ -950,24 +1165,29 @@ function route() {
   PG.confirmDirty = false; // 页面重渲染即丢弃旧面板的脏标记
   PG._aliasRefresh = null; // 映射保存后的页面刷新回调随路由失效，由各页面自行重设
   closeModal(); // 关掉悬挂弹窗
+  closeTodoPanel(); // 跳页顺带关铃铛下拉
   closeNoteBubble(); // 跳页顺带关备注气泡（挂 body 上，renderInto 也清，双保险）
   const h0 = location.hash || '#/dash';
   PG._keepScroll = scrollRestore(PG, h0, window.scrollY);
   if (PG._lastHash && PG._lastHash !== h0) PG._prevHash = PG._lastHash; // 记录来源页（goBack 返回用）
   PG._lastHash = h0;
   const h = h0;
-  const parts = h.slice(2).split('/');
+  const qIdx = h.indexOf('?'); // hash 查询串（如 #/prs?lib=x&rev=me&st=评审中，待办带筛选跳转）
+  const hPath = qIdx >= 0 ? h.slice(0, qIdx) : h;
+  const hQuery = qIdx >= 0 ? h.slice(qIdx + 1) : '';
+  const parts = hPath.slice(2).split('/');
   window.scrollTo(0, 0);
   switch (parts[0]) {
     case 'batch': return pageBatch(parts[1]);
-    case 'issue': return pageIssue(parts[1]);
-    case 'case': return pageCase(parts[1], parts[2]);
+    case 'issue': if (parts[2]) PG.issueTab = parts[2]; return pageIssue(parts[1]); // 支持 #/issue/{id}/fix 直达 tab（待办跳转）
+    case 'case': if (parts[3]) PG.caseTab = parts[3]; return pageCase(parts[1], parts[2]); // 支持 #/case/{typ}/{id}/fix
     case 'fixgroups': return pageFixGroups();
     case 'fixgroup': return pageFixGroup(parts[1]);
     case 'allfindings': return pageAllFindings();
     case 'testsuites': return pageTestSuites();
-    case 'prs': return pagePRs();
+    case 'prs': PG.prQuery = hQuery; return pagePRs();
     case 'stats': return pageStats();
+    case 'todos': return pageTodos();
     case 'listconf': return pageListConf();
     case 'guide': return pageGuide();
     case 'admin':
@@ -3956,9 +4176,20 @@ function prFilterLib(id) {
   PG.prFilter.library_id = id;
   pagePRs();
 }
+// prQueryFilter hash 查询 → PR 筛选（待办 R1 跳转：库+评审人=我+状态评审中）。
+// 待办跳转是完整口径：先清掉旧筛选（保留 sort/desc），避免残留的评审人/关键字等把目标 PR 滤没。
+function prQueryFilter(qs, pf, username) {
+  const qp = new URLSearchParams(qs || '');
+  Object.assign(pf, { library_id: '', lib_type: '', vendor: '', tags: [], status: [], result: [], branch: '', q: '', reviewer: '' });
+  if (qp.get('lib')) pf.library_id = qp.get('lib');
+  if (qp.get('rev') === 'me') pf.reviewer = username;
+  if (qp.get('st')) pf.status = [qp.get('st')];
+  return pf;
+}
 async function pagePRs() {
   const _s = PG._seq;
   setNav('prs'); setCrumb('目标库 PR');
+  if (PG.prQuery) { prQueryFilter(PG.prQuery, PG.prFilter, me.username); PG.prQuery = ''; } // 一次性应用（待办跳转）
   renderIntoS(_s, '<div class="empty">加载中…</div>');
   try {
     const [prs, libs] = await Promise.all([api('/api/upstream-prs'), api('/api/libraries')]);

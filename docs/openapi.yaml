@@ -770,6 +770,30 @@ paths:
       summary: 按人产出统计（?from=&to= Unix 秒；聚合确认/执行/验证/组确认/PR 录入归因列）
       responses:
         '200': { description: '{username: {...}}' }
+  /api/todos/count:
+    get:
+      tags: [待办]
+      summary: 本人 open 待办数（侧栏/顶栏铃铛气泡；读时先对本人实时重算）
+      responses:
+        '200': { description: '{count}' }
+  /api/todos:
+    get:
+      tags: [待办]
+      summary: 本人待办列表（?status=open|resolved&type=&library_id=&from=&to=&page=&page_size=；默认 open、回退类 D5/D6 优先、欠账时长降序；读时先对本人实时重算）
+      responses:
+        '200': { description: '{items, total}；page_size=5 即铃铛下拉数据源' }
+  /api/todos/summary:
+    get:
+      tags: [待办]
+      summary: 本人待办聚合（按类型/按库 + 今日新增/已消除；?day_start=浏览器本地零点 Unix 秒，缺省服务器本地零点）
+      responses:
+        '200': { description: '{summary:{by_type,by_library,open_total,today_new,today_done}, type_names}' }
+  /api/admin/todos/run:
+    post:
+      tags: [配置与管理]
+      summary: 全量补算一轮待办（admin；为所有用户重算并 diff 落库，审计 todo_run）
+      responses:
+        '200': { description: '{类型: [新增, 仍存, 消除]}' }
   /api/libraries/assign-owners:
     post:
       tags: [库与批次]

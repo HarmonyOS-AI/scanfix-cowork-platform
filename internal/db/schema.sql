@@ -566,3 +566,31 @@ CREATE TABLE IF NOT EXISTS ai_merge_verdicts (
   judged_at  INTEGER NOT NULL DEFAULT (strftime('%s','now'))
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_ai_merge_verdicts ON ai_merge_verdicts(group_a, group_b);
+
+-- 待办中心（迁移 0033）：状态驱动的待办条目，定时物化、完成自动消除（todo/20261027-todo-center.md）。
+-- dedup_key = {type}:{object_id}:{username}；同一事同人同时只有一条 open（部分唯一索引）。
+CREATE TABLE IF NOT EXISTS todo_items (
+  id            TEXT PRIMARY KEY,
+  dedup_key     TEXT NOT NULL,
+  type          TEXT NOT NULL,             -- D1..D6/T1..T3/R1..R3
+  username      TEXT NOT NULL,             -- 归属人（平台用户名）
+  library_id    TEXT,
+  batch_id      TEXT,
+  object_type   TEXT NOT NULL,             -- finding/case/fix_group/round/suite_case/pr/library/account_request
+  object_id     TEXT NOT NULL,
+  title         TEXT NOT NULL,
+  link          TEXT NOT NULL,             -- 前端 hash 路由
+  first_seen_at INTEGER NOT NULL,
+  last_seen_at  INTEGER NOT NULL,
+  status        TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','resolved','dismissed')),
+  resolved_at   INTEGER,
+  resolve_kind  TEXT,                      -- auto=状态消除 / manual=人工忽略（二期）
+  created_at    INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  updated_at    INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_todo_dedup ON todo_items(dedup_key) WHERE status='open';
+CREATE INDEX IF NOT EXISTS ix_todo_user ON todo_items(username,status,first_seen_at);
+CREATE INDEX IF NOT EXISTS ix_todo_lib ON todo_items(library_id,status);
+CREATE TRIGGER IF NOT EXISTS trg_todo_items_updated AFTER UPDATE ON todo_items
+  FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
+  BEGIN UPDATE todo_items SET updated_at = strftime('%s','now') WHERE id = NEW.id; END;

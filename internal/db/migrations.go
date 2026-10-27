@@ -685,6 +685,47 @@ var migrations = []migration{
 			return err
 		},
 	},
+	{
+		// 待办中心（2026-10-27，todo/20261027-todo-center.md）：状态驱动待办，定时物化、完成自动消除。
+		// 表结构同 schema.sql 末尾（IF NOT EXISTS 幂等）。
+		ID: "0033_todo_items",
+		Up: func(ctx context.Context, d *sql.DB) error {
+			if _, err := d.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS todo_items (
+				id            TEXT PRIMARY KEY,
+				dedup_key     TEXT NOT NULL,
+				type          TEXT NOT NULL,
+				username      TEXT NOT NULL,
+				library_id    TEXT,
+				batch_id      TEXT,
+				object_type   TEXT NOT NULL,
+				object_id     TEXT NOT NULL,
+				title         TEXT NOT NULL,
+				link          TEXT NOT NULL,
+				first_seen_at INTEGER NOT NULL,
+				last_seen_at  INTEGER NOT NULL,
+				status        TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','resolved','dismissed')),
+				resolved_at   INTEGER,
+				resolve_kind  TEXT,
+				created_at    INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+				updated_at    INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+			)`); err != nil {
+				return err
+			}
+			if _, err := d.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS uq_todo_dedup ON todo_items(dedup_key) WHERE status='open'`); err != nil {
+				return err
+			}
+			if _, err := d.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS ix_todo_user ON todo_items(username,status,first_seen_at)`); err != nil {
+				return err
+			}
+			if _, err := d.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS ix_todo_lib ON todo_items(library_id,status)`); err != nil {
+				return err
+			}
+			_, err := d.ExecContext(ctx, `CREATE TRIGGER IF NOT EXISTS trg_todo_items_updated AFTER UPDATE ON todo_items
+				FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
+				BEGIN UPDATE todo_items SET updated_at = strftime('%s','now') WHERE id = NEW.id; END`)
+			return err
+		},
+	},
 }
 
 // runMigrations 按 schema_migrations 台账幂等重放未应用的迁移；迁移前对当前库做 VACUUM INTO 快照。

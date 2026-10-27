@@ -92,6 +92,7 @@ func (c *Config) SyncCommitScan() bool {
 	return c.Sync.CommitScan != nil && *c.Sync.CommitScan
 }
 
+
 // SyncPRGrouping PR 驱动建组（默认开；关=只收 PR 不建组）。
 func (c *Config) SyncPRGrouping() bool {
 	return c.Sync.PRGrouping == nil || *c.Sync.PRGrouping

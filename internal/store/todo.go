@@ -1,0 +1,590 @@
+// 待办中心（todo/20261027-todo-center.md）：状态驱动、完成自动消除。
+// 纯读时实时重算：读端点先对本人做候选重算+diff（single-flight 去重、todoMu 与全量互斥），
+// 处理完刷新即消；first_seen/已消除留痕由物化行在每次重算时维护；admin 可全量补算。查询强制本人。
+package store
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+)
+
+// todoMu 重算互斥（评审 R1 修复）：候选生成+全类型 diff 必须串行，否则并发轮次会用旧快照
+// 把刚消除的待办重新插回、或把刚产生的合法待办误消（全量轮次与读时实时重算交错时真实发生）。
+var todoMu sync.Mutex
+
+// todoLastRefresh 已废弃（TTL 会漏动作后的新状态），改用 single-flight：
+// 同用户并发重算只执行一轮，后来者等待复用结果（页面 summary/list/resolved 并发三请求只算一次），
+// 串行的新请求仍每轮新鲜重算，处理完刷新即消。
+var todoInflight = map[string]chan struct{}{}
+
+// TodoItem 待办条目（library_name 展示用 join 带出，不落列）。
+type TodoItem struct {
+	ID          string `json:"id"`
+	Type        string `json:"type"`
+	Username    string `json:"username"`
+	LibraryID   string `json:"library_id"`
+	LibraryName string `json:"library_name"`
+	BatchID     string `json:"batch_id"`
+	ObjectType  string `json:"object_type"`
+	ObjectID    string `json:"object_id"`
+	Title       string `json:"title"`
+	Link        string `json:"link"`
+	FirstSeenAt int64  `json:"first_seen_at"`
+	LastSeenAt  int64  `json:"last_seen_at"`
+	Status      string `json:"status"`
+	ResolvedAt  int64  `json:"resolved_at"`
+	ResolveKind string `json:"resolve_kind"`
+}
+
+// todoCandidate 一轮计算产出的一条「该存在的待办」。
+type todoCandidate struct {
+	typ, username, libID, batchID, objType, objID, title, link string
+}
+
+func (c todoCandidate) dedup() string { return c.typ + ":" + c.objID + ":" + c.username }
+
+// todoAssigner 归属人解析：库责任人（活跃账号，支持 username 或姓名、忽略首尾空格，
+// 与 DualOwnerLibraryIDs 同口径）→ 未指派/无法匹配则不产生待办（R1/R2 管理类除外）。
+type todoAssigner struct {
+	admins       []string            // 活跃 admin
+	vendorAdmins map[string][]string // vendor_id → 活跃 vendor_admin
+	active       map[string]bool     // 活跃用户名
+	canonical    map[string]string   // trim(username/姓名) → 规范 username
+}
+
+func (s *Store) newTodoAssigner(ctx context.Context) (*todoAssigner, error) {
+	a := &todoAssigner{vendorAdmins: map[string][]string{}, active: map[string]bool{}, canonical: map[string]string{}}
+	rows, err := s.DB.QueryContext(ctx, `SELECT username, role, COALESCE(vendor_id,'') FROM users
+		WHERE deleted_at IS NULL AND disabled_at IS NULL`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var u, role, vid string
+		if err := rows.Scan(&u, &role, &vid); err != nil {
+			return nil, err
+		}
+		a.active[u] = true
+		a.canonical[strings.TrimSpace(u)] = u
+		switch role {
+		case "admin":
+			a.admins = append(a.admins, u)
+		case "vendor_admin":
+			a.vendorAdmins[vid] = append(a.vendorAdmins[vid], u)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// 姓名别名（取最近一条已通过账号申请的 name，与 identity.Name 同口径）
+	for u := range a.active {
+		if nm := strings.TrimSpace(s.UserDisplayName(ctx, u)); nm != "" {
+			a.canonical[nm] = u
+		}
+	}
+	return a, nil
+}
+
+// resolve 责任人字段 → 规范用户名（trim + 姓名别名；无法匹配=未指派）。
+func (a *todoAssigner) resolve(owner string) string {
+	return a.canonical[strings.TrimSpace(owner)]
+}
+
+// todoLib 计算期库维度缓存。
+type todoLib struct {
+	id, name, vendorID  string
+	dev, test, reviewer string
+}
+
+func (s *Store) todoLibraries(ctx context.Context) (map[string]*todoLib, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT id, name, COALESCE(vendor_id,''), COALESCE(dev_owner,''),
+		COALESCE(test_owner,''), COALESCE(reviewer,'') FROM libraries WHERE deleted_at IS NULL`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]*todoLib{}
+	for rows.Next() {
+		l := &todoLib{}
+		if err := rows.Scan(&l.id, &l.name, &l.vendorID, &l.dev, &l.test, &l.reviewer); err != nil {
+			return nil, err
+		}
+		out[l.id] = l
+	}
+	return out, rows.Err()
+}
+
+// ComputeTodos 全量重算一轮待办（定时任务 + admin 手动补算）。
+// 返回各类型 [新增, 仍存, 消除] 计数。按类型分事务，单类型失败不拖垮整轮。
+func (s *Store) ComputeTodos(ctx context.Context) (map[string][3]int, error) {
+	todoMu.Lock()
+	defer todoMu.Unlock()
+	a, err := s.newTodoAssigner(ctx)
+	if err != nil {
+		return nil, err
+	}
+	libs, err := s.todoLibraries(ctx)
+	if err != nil {
+		return nil, err
+	}
+	cands, err := s.todoCandidates(ctx, a, libs)
+	if err != nil {
+		return nil, err
+	}
+	stats := map[string][3]int{}
+	// 必须遍历全部类型而非仅本轮有候选的类型：零候选类型的存量 open 行也要被 auto resolved
+	// （否则确认/处理完成后旧待办永远消不掉——TestTodoLifecycle 抓到的真 bug）。
+	// 已下线类型（D1 逐条待确认 / T3 验证测试集 / R3 新库确认 / A1 待指派，2026-10-27 裁剪）
+	// 也保留在列表里：不再产生候选，存量行随下一轮自动消除。
+	for _, typ := range []string{"D1", "D2", "D3", "D4", "D5", "D6", "T1", "T2", "T3", "R1", "R2", "R3", "A1"} {
+		n, err := s.applyTodoType(ctx, typ, cands[typ], "")
+		if err != nil {
+			return stats, fmt.Errorf("待办类型 %s 计算失败: %w", typ, err)
+		}
+		stats[typ] = n
+	}
+	return stats, nil
+}
+
+// RefreshUserTodos 读时实时重算（纯实时模式）。
+// 打开待办页/铃铛/气泡时调用：候选生成同全量口径（全库 ~70ms 级），但只对当前用户的行做 diff，
+// 其他用户的待办不受影响。全程持 todoMu 与全量轮次互斥（防旧快照覆盖新状态）；
+// 同用户并发重算 single-flight 去重（页面并发三请求只算一次，串行请求仍每轮新鲜重算）。
+func (s *Store) RefreshUserTodos(ctx context.Context, username string) error {
+	// 同用户并发去重：在算则等其完成复用（页面并发三请求只算一次），不在算则登记为本轮执行者
+	todoMu.Lock()
+	if ch, ok := todoInflight[username]; ok {
+		todoMu.Unlock()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ch:
+			return nil
+		}
+	}
+	ch := make(chan struct{})
+	todoInflight[username] = ch
+	todoMu.Unlock()
+	defer func() {
+		todoMu.Lock()
+		delete(todoInflight, username)
+		close(ch)
+		todoMu.Unlock()
+	}()
+	todoMu.Lock() // 与全量轮次互斥（防旧快照覆盖新状态）
+	defer todoMu.Unlock()
+	a, err := s.newTodoAssigner(ctx)
+	if err != nil {
+		return err
+	}
+	libs, err := s.todoLibraries(ctx)
+	if err != nil {
+		return err
+	}
+	cands, err := s.todoCandidates(ctx, a, libs)
+	if err != nil {
+		return err
+	}
+	for typ, cs := range cands {
+		mine := cs[:0]
+		for _, c := range cs {
+			if c.username == username {
+				mine = append(mine, c)
+			}
+		}
+		cands[typ] = mine
+	}
+	for _, typ := range []string{"D1", "D2", "D3", "D4", "D5", "D6", "T1", "T2", "T3", "R1", "R2", "R3", "A1"} {
+		if _, err := s.applyTodoType(ctx, typ, cands[typ], username); err != nil {
+			return fmt.Errorf("待办类型 %s 实时重算失败: %w", typ, err)
+		}
+	}
+	return nil
+}
+
+// applyTodoType 单类型 diff 落库：新出现插行、仍存刷 last_seen、消失 auto resolved（一个事务）。
+// onlyUser 非空时只 diff 该用户的行（读时实时重算），空=全量。
+func (s *Store) applyTodoType(ctx context.Context, typ string, cs []todoCandidate, onlyUser string) ([3]int, error) {
+	var out [3]int
+	now := time.Now().Unix()
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return out, err
+	}
+	defer tx.Rollback()
+	existing := map[string]string{} // dedup_key → id
+	q := `SELECT dedup_key, id FROM todo_items WHERE type=? AND status='open'`
+	args := []any{typ}
+	if onlyUser != "" {
+		q += ` AND username=?`
+		args = append(args, onlyUser)
+	}
+	rows, err := tx.QueryContext(ctx, q, args...)
+	if err != nil {
+		return out, err
+	}
+	for rows.Next() {
+		var k, id string
+		if err := rows.Scan(&k, &id); err != nil {
+			rows.Close()
+			return out, err
+		}
+		existing[k] = id
+	}
+	rows.Close()
+	seen := map[string]bool{}
+	for _, c := range cs {
+		k := c.dedup()
+		if seen[k] { // 同轮同人同事不重复（兜底多管理员去重）
+			continue
+		}
+		seen[k] = true
+		if _, ok := existing[k]; ok {
+			// 仍存：刷 last_seen + 同步标题/链接（规则文案或跳转目标调整后，旧行不残留旧链接）
+			if _, err := tx.ExecContext(ctx, `UPDATE todo_items SET last_seen_at=?, title=?, link=? WHERE id=?`, now, c.title, c.link, existing[k]); err != nil {
+				return out, err
+			}
+			out[1]++
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO todo_items
+			(id,dedup_key,type,username,library_id,batch_id,object_type,object_id,title,link,first_seen_at,last_seen_at,status)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'open')`,
+			newID(), k, c.typ, c.username, nz(c.libID), nz(c.batchID), c.objType, c.objID, c.title, c.link, now, now); err != nil {
+			return out, err
+		}
+		out[0]++
+	}
+	for k, id := range existing {
+		if !seen[k] {
+			if _, err := tx.ExecContext(ctx, `UPDATE todo_items SET status='resolved', resolved_at=?, resolve_kind='auto' WHERE id=?`, now, id); err != nil {
+				return out, err
+			}
+			out[2]++
+		}
+	}
+	return out, tx.Commit()
+}
+
+// todoCandidates 全类型候选生成。返回 type → 候选列表。
+func (s *Store) todoCandidates(ctx context.Context, a *todoAssigner, libs map[string]*todoLib) (map[string][]todoCandidate, error) {
+	out := map[string][]todoCandidate{}
+	add := func(typ string, users []string, libID, batchID, objType, objID, title, link string) {
+		for _, u := range users {
+			out[typ] = append(out[typ], todoCandidate{typ, u, libID, batchID, objType, objID, title, link})
+		}
+	}
+	// 归属规则（2026-10-27 用户定）：只派给库的开发/测试责任人（活跃账号）；
+	// 未指派责任人的库完全不产生待办（不兜底、不聚合，避免存量洪泛）。
+	devOf := func(libID string) []string {
+		if l := libs[libID]; l != nil {
+			if u := a.resolve(l.dev); u != "" {
+				return []string{u}
+			}
+		}
+		return nil
+	}
+	testOf := func(libID string) []string {
+		if l := libs[libID]; l != nil {
+			if u := a.resolve(l.test); u != "" {
+				return []string{u}
+			}
+		}
+		return nil
+	}
+	// 简单行查询：扫描回调补归属与文案。fn 参数：对象 id、业务 key、批次 id、库 id。
+	scan := func(q, typ, objType string, pick func(string) []string, fn func(id, key, batchID, libID string) (title, link string)) error {
+		rows, err := s.DB.QueryContext(ctx, q)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id, key, batchID, libID string
+			if err := rows.Scan(&id, &key, &batchID, &libID); err != nil {
+				return err
+			}
+			title, link := fn(id, key, batchID, libID)
+			add(typ, pick(libID), libID, batchID, objType, id, title, link)
+		}
+		return rows.Err()
+	}
+
+	// 三用例表共用片段（D3 开发确认 / T1 测试执行 / T2 轮次复核）
+	caseTables := []struct {
+		table, typ, ownerType string
+	}{
+		{"whitebox_demos", "demo", "whitebox_demo"},
+		{"blackbox_cases", "blackbox", "blackbox_case"},
+		{"graybox_cases", "graybox", "graybox_case"},
+	}
+	for _, ct := range caseTables {
+		base := ` FROM ` + ct.table + ` t JOIN scan_batches b ON b.id=t.batch_id AND b.deleted_at IS NULL WHERE t.deleted_at IS NULL`
+		sel := `SELECT t.id, t.case_key, t.batch_id, b.library_id` + base
+		// T1 用例待执行（测试；含撤销确认后的字面量「待测试」，与工作台同口径）
+		if err := scan(sel+` AND COALESCE(t.test_result,'') IN ('','待测试')`, "T1", "case", testOf,
+			func(id, key, _, _ string) (string, string) {
+				return "用例 " + key + " 待执行", "#/case/" + ct.typ + "/" + id
+			}); err != nil {
+			return nil, err
+		}
+		// D3 测试已执行、开发确认待办（「待测试」=撤销未执行，不算已执行）
+		if err := scan(sel+` AND COALESCE(t.test_result,'') NOT IN ('','待测试') AND COALESCE(t.dev_confirm_type,'')=''`, "D3", "case", devOf,
+			func(id, key, _, _ string) (string, string) {
+				return "用例 " + key + " 待开发确认", "#/case/" + ct.typ + "/" + id
+			}); err != nil {
+			return nil, err
+		}
+		// T2 最新修复轮次待复核（测试；轮次挂在用例上）
+		if err := scan(sel+` AND EXISTS (SELECT 1 FROM fix_rounds r WHERE r.owner_type='`+ct.ownerType+`' AND r.owner_id=t.id
+			AND r.deleted_at IS NULL AND r.status='待测试复核'
+			AND r.round_no=(SELECT MAX(r2.round_no) FROM fix_rounds r2 WHERE r2.owner_type=r.owner_type AND r2.owner_id=r.owner_id AND r2.deleted_at IS NULL))`,
+			"T2", "case", testOf,
+			func(id, key, _, _ string) (string, string) {
+				return "用例 " + key + " 修复轮次待复核", "#/case/" + ct.typ + "/" + id + "/fix"
+			}); err != nil {
+			return nil, err
+		}
+	}
+	// T2 问题上的轮次待复核
+	if err := scan(`SELECT f.id, f.finding_key, f.batch_id, b.library_id FROM whitebox_findings f
+		JOIN scan_batches b ON b.id=f.batch_id AND b.deleted_at IS NULL
+		WHERE f.deleted_at IS NULL AND EXISTS (SELECT 1 FROM fix_rounds r WHERE r.owner_type='whitebox_finding' AND r.owner_id=f.id
+			AND r.deleted_at IS NULL AND r.status='待测试复核'
+			AND r.round_no=(SELECT MAX(r2.round_no) FROM fix_rounds r2 WHERE r2.owner_type=r.owner_type AND r2.owner_id=r.owner_id AND r2.deleted_at IS NULL))`,
+		"T2", "finding", testOf,
+		func(id, key, _, _ string) (string, string) {
+			return "问题 " + key + " 修复轮次待复核", "#/issue/" + id + "/fix"
+		}); err != nil {
+		return nil, err
+	}
+
+	// D4 修复组待确认（开发；PR 组天然无 commit，不算空组）
+	if err := scan(`SELECT g.id, g.title, '', g.library_id FROM fix_groups g
+		WHERE g.deleted_at IS NULL AND COALESCE(g.dev_confirmed_by,'')=''
+		AND (g.source='pr' OR EXISTS (SELECT 1 FROM fix_commits c WHERE c.fix_group_id=g.id AND c.deleted_at IS NULL))`,
+		"D4", "fix_group", devOf,
+		func(id, title, _, _ string) (string, string) {
+			return "修复组待确认：" + title, "#/fixgroup/" + id
+		}); err != nil {
+		return nil, err
+	}
+
+	// R1 PR 待评审（评审人，未指派归 admin）
+	if err := scan(`SELECT p.id, COALESCE(NULLIF(p.pr_title,''),p.pr_url), '', p.library_id FROM upstream_prs p
+		WHERE p.deleted_at IS NULL AND p.status='评审中'`, "R1", "pr",
+		func(libID string) []string {
+			if l := libs[libID]; l != nil {
+				if u := a.resolve(l.reviewer); u != "" {
+					return []string{u}
+				}
+			}
+			return a.admins
+		},
+		func(id, title, _, libID string) (string, string) {
+			// 跳到 PR 列表并带筛选：本库 + 状态评审中；已指派评审人的库再加「评审人=我」
+			// （兜底给 admin 的库评审人字段为空，若也按我筛会一条都看不到）
+			link := "#/prs?lib=" + libID + "&st=评审中"
+			if l := libs[libID]; l != nil && a.resolve(l.reviewer) != "" {
+				link += "&rev=me"
+			}
+			return "PR 待评审：" + title, link
+		}); err != nil {
+		return nil, err
+	}
+
+	// D2/D5/D6：有效问题的链式综合状态派生（与详情/漏斗同一状态机，不另造口径）
+	frows, err := s.DB.QueryContext(ctx, `SELECT f.id, f.finding_key, f.batch_id, b.library_id
+		FROM whitebox_findings f JOIN scan_batches b ON b.id=f.batch_id AND b.deleted_at IS NULL
+		WHERE f.deleted_at IS NULL AND f.dev_verdict='是问题'`)
+	if err != nil {
+		return nil, err
+	}
+	type vf struct{ id, key, batchID, libID string }
+	var vfinds []vf
+	for frows.Next() {
+		var f vf
+		if err := frows.Scan(&f.id, &f.key, &f.batchID, &f.libID); err != nil {
+			frows.Close()
+			return nil, err
+		}
+		vfinds = append(vfinds, f)
+	}
+	frows.Close()
+	chains, err := s.loadChainsBatch(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	for _, f := range vfinds {
+		c := chains[f.id]
+		if c == nil {
+			continue
+		}
+		st := deriveFindingStatus("是问题", c.GroupStatuses, c.VerifyTotal, c.VerifyPass, c.LatestPRStatus, c.LatestUpstreamRes, c.LatestRound)
+		switch {
+		case c.LatestRound == "修复失败" && st == "修复中":
+			add("D5", devOf(f.libID), f.libID, f.batchID, "finding", f.id, "问题 "+f.key+" 复核失败，需重新修复", "#/issue/"+f.id+"/fix")
+		case c.LatestUpstreamRes == "不通过" && st == "修复中":
+			add("D6", devOf(f.libID), f.libID, f.batchID, "finding", f.id, "问题 "+f.key+" 原库测试不通过，已回退", "#/issue/"+f.id+"/fix")
+		case st == "待修复" && c.LatestRound == "":
+			add("D2", devOf(f.libID), f.libID, f.batchID, "finding", f.id, "问题 "+f.key+" 已确认，待登记修复（轮次/修复组）", "#/issue/"+f.id+"/fix")
+		}
+	}
+
+	// R2 账号申请待审批（供应商申请→本方管理员，平台方申请→admin）
+	arRows, err := s.DB.QueryContext(ctx, `SELECT id, username, org, COALESCE(vendor_id,'') FROM account_requests WHERE status='pending'`)
+	if err != nil {
+		return nil, err
+	}
+	defer arRows.Close()
+	for arRows.Next() {
+		var id, uname, org, vid string
+		if err := arRows.Scan(&id, &uname, &org, &vid); err != nil {
+			return nil, err
+		}
+		users, link := a.admins, "#/accounts"
+		if org == "vendor" {
+			users, link = a.vendorAdmins[vid], "#/vacct"
+		}
+		add("R2", users, "", "", "account_request", id, "账号申请待审批："+uname, link)
+	}
+	if err := arRows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// CountOpenTodos 当前账号 open 待办数（侧栏/铃铛气泡）。
+func (s *Store) CountOpenTodos(ctx context.Context, username string) (int, error) {
+	var n int
+	err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM todo_items WHERE username=? AND status='open'`, username).Scan(&n)
+	return n, err
+}
+
+// TodoFilter 待办列表筛选（username 由 API 强制为当前账号）。
+type TodoFilter struct {
+	Username  string
+	Status    string // open/resolved，默认 open
+	Type      string
+	LibraryID string
+	From, To  int64 // first_seen_at 区间（可选）
+	Page      int
+	PageSize  int
+}
+
+// ListTodos 待办列表（默认回退类 D5/D6 优先，其余按欠账时长降序）。
+func (s *Store) ListTodos(ctx context.Context, f TodoFilter) ([]TodoItem, int, error) {
+	if f.Status == "" {
+		f.Status = "open"
+	}
+	if f.Page <= 0 {
+		f.Page = 1
+	}
+	if f.PageSize <= 0 || f.PageSize > 500 {
+		f.PageSize = 50
+	}
+	args := []any{f.Username, f.Status}
+	cond := ` WHERE t.username=? AND t.status=?`
+	if f.Type != "" {
+		cond += ` AND t.type=?`
+		args = append(args, f.Type)
+	}
+	if f.LibraryID != "" {
+		cond += ` AND t.library_id=?`
+		args = append(args, f.LibraryID)
+	}
+	if f.From > 0 {
+		cond += ` AND t.first_seen_at>=?`
+		args = append(args, f.From)
+	}
+	if f.To > 0 {
+		cond += ` AND t.first_seen_at<?`
+		args = append(args, f.To)
+	}
+	var total int
+	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM todo_items t`+cond, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	order := `CASE WHEN t.status='open' AND t.type IN ('D5','D6') THEN 0 ELSE 1 END, t.first_seen_at ASC`
+	if f.Status == "resolved" {
+		order = `t.resolved_at DESC` // 已消除留痕按消除时间倒序
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT t.id,t.type,t.username,COALESCE(t.library_id,''),COALESCE(l.name,''),
+		COALESCE(t.batch_id,''),t.object_type,t.object_id,t.title,t.link,t.first_seen_at,t.last_seen_at,
+		t.status,COALESCE(t.resolved_at,0),COALESCE(t.resolve_kind,'')
+		FROM todo_items t LEFT JOIN libraries l ON l.id=t.library_id`+cond+`
+		ORDER BY `+order+`
+		LIMIT ? OFFSET ?`, append(args, f.PageSize, (f.Page-1)*f.PageSize)...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := []TodoItem{}
+	for rows.Next() {
+		var it TodoItem
+		if err := rows.Scan(&it.ID, &it.Type, &it.Username, &it.LibraryID, &it.LibraryName, &it.BatchID,
+			&it.ObjectType, &it.ObjectID, &it.Title, &it.Link, &it.FirstSeenAt, &it.LastSeenAt,
+			&it.Status, &it.ResolvedAt, &it.ResolveKind); err != nil {
+			return nil, 0, err
+		}
+		out = append(out, it)
+	}
+	return out, total, rows.Err()
+}
+
+// TodoSummary 待办页分组聚合：按类型 / 按库（open 口径）。
+// 日期分组由前端本地时区计算（评审 R2 修复：服务端/浏览器时区不一致会让临界时段条目整组消失）；
+// 今日统计用调用方传入的 dayStart（浏览器本地零点 Unix 秒，0=服务器本地零点兜底）。
+type TodoSummary struct {
+	ByType    map[string]int `json:"by_type"`
+	ByLibrary map[string]int `json:"by_library"` // library_id → 数（名字前端映射）
+	OpenTotal int            `json:"open_total"`
+	TodayNew  int            `json:"today_new"`  // 今日新增（first_seen_at>=dayStart）
+	TodayDone int            `json:"today_done"` // 今日自动消除
+}
+
+func (s *Store) TodoSummary(ctx context.Context, username string, dayStart int64) (*TodoSummary, error) {
+	sm := &TodoSummary{ByType: map[string]int{}, ByLibrary: map[string]int{}}
+	if dayStart <= 0 {
+		now := time.Now()
+		dayStart = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).Unix()
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT type, COALESCE(library_id,''), first_seen_at FROM todo_items WHERE username=? AND status='open'`, username)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var typ, lib string
+		var fs int64
+		if err := rows.Scan(&typ, &lib, &fs); err != nil {
+			return nil, err
+		}
+		sm.ByType[typ]++
+		sm.ByLibrary[lib]++
+		sm.OpenTotal++
+		if fs >= dayStart {
+			sm.TodayNew++
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM todo_items WHERE username=? AND status='resolved' AND resolved_at>=?`, username, dayStart).Scan(&sm.TodayDone); err != nil {
+		return nil, err
+	}
+	return sm, nil
+}
+
+// TodoTypeNames 待办类型中文名（前端分组标题/筛选选项）。
+var TodoTypeNames = map[string]string{
+	"D1": "白盒问题待确认", "D2": "修复未启动", "D3": "用例开发确认", "D4": "修复组待确认",
+	"D5": "复核失败需重修", "D6": "原库回退需重修",
+	"T1": "用例待执行", "T2": "修复轮次待复核", "T3": "验证测试集待验证",
+	"R1": "PR 待评审", "R2": "账号申请待审批", "R3": "新库待确认",
+	"A1": "待指派责任人",
+}

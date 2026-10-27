@@ -215,3 +215,28 @@ pre.raw{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddin
 .login-card button{width:100%;border:none;background:var(--pri);color:#fff;border-radius:6px;padding:9px;cursor:pointer;font-size:14px}
 .login-card button:hover{background:#1d4ed8}
 .login-card .err{color:var(--bad);font-size:12px;margin-top:10px;min-height:18px}
+
+/* 待办中心：红色数字气泡（侧栏 + 顶栏铃铛）、铃铛下拉面板、待办页 */
+.todo-badge{display:inline-flex;align-items:center;justify-content:center;min-width:17px;height:17px;padding:0 4px;border-radius:9px;background:var(--bad);color:#fff;font-size:10px;font-weight:700;line-height:1;font-family:ui-monospace,Menlo,Consolas,monospace}
+.bell-btn{position:relative;display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;border:none;border-radius:6px;background:transparent;color:var(--sub);cursor:pointer;margin-right:6px}
+.bell-btn:hover{background:var(--gray-bg);color:var(--text)}
+.todo-badge.bell{position:absolute;top:-3px;right:-5px;box-shadow:0 0 0 2px #fff}
+.todo-panel{position:fixed;top:52px;right:16px;width:380px;max-width:calc(100vw - 32px);background:#fff;border:1px solid var(--line);border-radius:10px;box-shadow:0 12px 40px rgba(15,23,42,.18);z-index:900;overflow:hidden}
+.todo-panel .tp-h{display:flex;align-items:center;padding:12px 14px;border-bottom:1px solid var(--line);font-weight:600}
+.todo-panel .tp-list{max-height:400px;overflow:auto}
+.todo-panel .tp-item{display:flex;gap:10px;align-items:flex-start;padding:11px 14px;cursor:pointer;border-bottom:1px solid var(--gray-bg)}
+.todo-panel .tp-item:hover{background:var(--gray-bg)}
+.todo-panel .tp-item .t{flex:1;font-size:13px;line-height:1.5}
+.todo-panel .tp-item .m{font-size:11px;color:var(--sub);margin-top:2px}
+.todo-panel .tp-all{display:block;text-align:center;padding:11px;color:var(--pri);font-size:13px;cursor:pointer;border-top:1px solid var(--line)}
+.todo-panel .tp-all:hover{background:var(--gray-bg)}
+.todo-dot{flex:none;width:8px;height:8px;border-radius:50%;margin-top:6px}
+.todo-dot.dev{background:var(--pri)}.todo-dot.test{background:var(--ok)}.todo-dot.review{background:var(--purple)}
+.todo-age{flex:none;width:56px;text-align:right;font-size:11px;color:var(--sub);white-space:nowrap}
+.todo-age.hot{color:var(--bad);font-weight:600}
+.todo-row{display:flex;gap:10px;align-items:center;padding:9px 0;border-bottom:1px solid var(--gray-bg)}
+.todo-row .t{flex:1;min-width:0;max-width:640px;font-size:13px} /* 限宽：时间/按钮固定在内容后对齐，不甩到最右沿 */
+.todo-row .m{font-size:11px;color:var(--sub);margin-top:2px}
+.todo-seg{display:inline-flex;gap:0;border:1px solid var(--line);border-radius:6px;overflow:hidden}
+.todo-seg .opt{padding:5px 14px;font-size:12px;cursor:pointer;background:#fff;color:var(--sub)}
+.todo-seg .opt.on{background:var(--pri);color:#fff}

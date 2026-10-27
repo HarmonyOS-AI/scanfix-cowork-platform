@@ -75,6 +75,7 @@
     <div class="nav-item" data-nav="fixgroups" onclick="go('#/fixgroups')" title="修复组"><span class="nav-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a4 4 0 0 0-5.6 5.6L3 18v3h3l6.1-6.1a4 4 0 0 0 5.6-5.6L14 12l-2-2 2.7-3.7z"/></svg></span><span class="nav-label">修复组 <span class="tag t-warn hidden" id="navFgBadge" style="font-size:10px"></span></span></div>
     <div class="nav-item" data-nav="testsuites" onclick="go('#/testsuites')" title="验证测试集"><span class="nav-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 12l2 2 4-4"/></svg></span><span class="nav-label">验证测试集</span></div>
     <div class="nav-item" data-nav="prs" onclick="go('#/prs')" title="目标库 PR"><span class="nav-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="8" r="2.5"/><path d="M6 8.5v7M18 10.5a7 7 0 0 1-7 7"/></svg></span><span class="nav-label">目标库 PR <span class="tag t-warn hidden" id="navPrBadge" style="font-size:10px"></span></span></div>
+    <div class="nav-item" data-nav="todos" onclick="go('#/todos')" title="待办事项"><span class="nav-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg></span><span class="nav-label">待办事项 <span class="todo-badge hidden" id="navTodoBadge"></span></span></div>
     <div class="nav-item" data-nav="stats" onclick="go('#/stats')" title="数据统计"><span class="nav-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 20v-6M12 20V5M18 20v-9M3 20h18"/></svg></span><span class="nav-label">数据统计</span></div>
     <div class="nav-item" data-nav="listconf" onclick="go('#/listconf')" title="平台配置"><span class="nav-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></svg></span><span class="nav-label">平台配置</span></div>
     <div class="nav-item" data-nav="guide" onclick="go('#/guide')" title="使用说明"><span class="nav-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></span><span class="nav-label">使用说明</span></div>
@@ -89,6 +90,10 @@
     <div class="topbar">
       <div class="crumb" id="crumb"><b>工作台</b></div>
       <div class="spacer"></div>
+      <button class="bell-btn" id="todoBell" onclick="toggleTodoPanel(event)" title="待办通知" aria-label="待办通知">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>
+        <span class="todo-badge bell hidden" id="bellTodoBadge"></span>
+      </button>
       <span style="font-size:13px;color:var(--sub)" id="whoami"></span>
       <div class="avatar" id="avatar"></div>
       <button class="btn btn-sm" onclick="openMyAlias()" title="维护本人 GitCode 登录名 / git author 映射（PR 与修复 commit 归属识别用）">GitCode 映射</button>

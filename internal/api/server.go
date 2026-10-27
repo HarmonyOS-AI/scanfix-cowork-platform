@@ -146,6 +146,10 @@ func (s *Server) Handler() http.Handler {
 
 	// 统计
 	mux.HandleFunc("GET /api/stats", s.auth(s.stats, false))
+	mux.HandleFunc("GET /api/todos/count", s.auth(s.todosCount, false))
+	mux.HandleFunc("GET /api/todos", s.auth(s.todosList, false))
+	mux.HandleFunc("GET /api/todos/summary", s.auth(s.todosSummary, false))
+	mux.HandleFunc("POST /api/admin/todos/run", s.auth(s.todosRun, true))
 	mux.HandleFunc("GET /api/stats/funnel", s.auth(s.statsFunnel, false))
 	mux.HandleFunc("GET /api/stats/members", s.auth(s.statsMembers, false))
 	mux.HandleFunc("GET /api/libraries/{id}/progress", s.auth(s.scopeRead(skLibrary, s.libraryProgress), false))

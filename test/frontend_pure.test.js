@@ -65,6 +65,11 @@ const code = [
   extractFn(SRC, 'function goBack('),
   extractFn(SRC, 'function scrollRestore('),
   extractFn(SRC, 'function fgLinkTip('),
+  extractFn(SRC, 'function fmtTodoCount('),
+  extractFn(SRC, 'function todoAge('),
+  extractFn(SRC, 'function todoRoleOf('),
+  extractFn(SRC, 'function todoGroupCollapsed('),
+  extractFn(SRC, 'function prQueryFilter('),
 ].join('\n');
 
 // 每个用例一个干净沙盒（PG/me 等全局态隔离）。
@@ -75,11 +80,12 @@ function makeSandbox(overrides = {}) {
     prompt: () => null,
     alert: () => {},
     document: { getElementById: () => null },
+    URLSearchParams, // node 内置全局，沙盒需显式注入
     apiPost: async () => ({ types: [] }),
     ...overrides,
   });
   vm.runInContext(
-    code + '\nglobalThis.__f = { esc, jsStr, ptypeOptions, ptypeLabel, ptypeSelectHTML, addPtypeQuick, aliasName, batchLabelsText, dashAgg, tabDataKey, batchTabCount, pageSlice, fgCandItemsHTML, fmtTime, sha8, safeUrl, issueGroupBodyHTML, prAuthorCell, mbrColsFor, MBR_COLSETS, linkTargetRoute, goBack, scrollRestore, fgLinkTip };',
+    code + '\nglobalThis.__f = { esc, jsStr, ptypeOptions, ptypeLabel, ptypeSelectHTML, addPtypeQuick, aliasName, batchLabelsText, dashAgg, tabDataKey, batchTabCount, pageSlice, fgCandItemsHTML, fmtTime, sha8, safeUrl, issueGroupBodyHTML, prAuthorCell, mbrColsFor, MBR_COLSETS, linkTargetRoute, goBack, scrollRestore, fgLinkTip, fmtTodoCount, todoAge, todoRoleOf, todoGroupCollapsed, prQueryFilter };',
     ctx,
   );
   return ctx;
@@ -582,4 +588,68 @@ test('fgLinkTip 边界：aiReasons 传 undefined 不抛异常；理由 key 不�
   const t2 = fgLinkTip({ source: 'ai', confidence: 0.7, target_type: 'whitebox_finding', target_key: 'K1' },
     { 'whitebox_finding:K2': '别的理由' });
   assert.ok(!t2.includes('别的理由'), 'key 不匹配不得串理由');
+});
+
+// ---------- 待办中心纯函数（气泡计数/欠账时长/角色色点） ----------
+
+test('fmtTodoCount：0/正常值/99+ 封顶', () => {
+  const { fmtTodoCount } = makeSandbox().__f;
+  assert.equal(fmtTodoCount(0), '0');
+  assert.equal(fmtTodoCount(7), '7');
+  assert.equal(fmtTodoCount(99), '99');
+  assert.equal(fmtTodoCount(100), '99+');
+  assert.equal(fmtTodoCount(1234), '99+');
+});
+
+test('todoAge：刚刚/N 小时/N 天', () => {
+  const { todoAge } = makeSandbox().__f;
+  const now = Date.now() / 1000;
+  assert.equal(todoAge(now - 60), '刚刚');
+  assert.equal(todoAge(now - 3599), '刚刚');
+  assert.equal(todoAge(now - 3600), '1 小时');
+  assert.equal(todoAge(now - 86399), '23 小时');
+  assert.equal(todoAge(now - 86400), '1 天');
+  assert.equal(todoAge(now - 3 * 86400), '3 天');
+});
+
+test('todoRoleOf：D=dev T=test R=review，异常值回退 review', () => {
+  const { todoRoleOf } = makeSandbox().__f;
+  assert.equal(todoRoleOf('D2'), 'dev');
+  assert.equal(todoRoleOf('T2'), 'test');
+  assert.equal(todoRoleOf('R1'), 'review');
+  assert.equal(todoRoleOf(''), 'review');
+  assert.equal(todoRoleOf(undefined), 'review');
+});
+
+test('todoGroupCollapsed：默认首组展开其余收起，记忆值优先', () => {
+  const { todoGroupCollapsed } = makeSandbox().__f;
+  assert.equal(todoGroupCollapsed(undefined, 0), false);
+  assert.equal(todoGroupCollapsed(undefined, 1), true);
+  assert.equal(todoGroupCollapsed(undefined, 5), true);
+  assert.equal(todoGroupCollapsed(false, 3), false, '记忆展开优先于默认收起');
+  assert.equal(todoGroupCollapsed(true, 0), true, '记忆收起优先于默认展开');
+});
+
+test('prQueryFilter：库+评审人=我+状态 应用；先清旧筛选（保留排序），空查询也复位', () => {
+  const { prQueryFilter } = makeSandbox().__f;
+  const pf = { library_id: '', reviewer: '', status: [] };
+  prQueryFilter('lib=L1&rev=me&st=' + encodeURIComponent('评审中'), pf, '邹益人');
+  assert.equal(pf.library_id, 'L1');
+  assert.equal(pf.reviewer, '邹益人');
+  assert.deepEqual(Array.from(pf.status), ['评审中']);
+  // 空查询也复位（待办跳转是完整口径，但保留 sort/desc）
+  const pf2 = { library_id: 'KEEP', reviewer: '某人', status: ['已合入'], sort: 'submitted_at', desc: true };
+  prQueryFilter('', pf2, '邹益人');
+  assert.equal(pf2.library_id, '');
+  assert.equal(pf2.reviewer, '');
+  assert.deepEqual(Array.from(pf2.status), []);
+  assert.equal(pf2.sort, 'submitted_at');
+  // 残留筛选（评审人/关键字/标签）不得把目标 PR 滤没
+  const pf3 = { library_id: 'OLD', reviewer: '某人', status: ['已合入'], q: 'foo', tags: ['高'], branch: 'master' };
+  prQueryFilter('lib=L2&st=' + encodeURIComponent('评审中'), pf3, '邹益人');
+  assert.equal(pf3.library_id, 'L2');
+  assert.equal(pf3.reviewer, '', '无 rev=me 时旧 reviewer 必须清空（兜底 R1 跳转否则看不到）');
+  assert.equal(pf3.q, '');
+  assert.deepEqual(Array.from(pf3.tags), []);
+  assert.deepEqual(Array.from(pf3.status), ['评审中']);
 });
