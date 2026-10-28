@@ -5,6 +5,18 @@
 let me = null;                 // 当前登录人 {username, role}
 const PG = {};                 // 当前页面缓存数据（批次/列表等，供弹窗回调引用）
 
+// 待办读请求短期复用：连续开关铃铛/进入待办页不重复请求；业务写成功后立即清空。
+const TODO_CACHE_MS = 5000;
+const _todoRespCache = new Map();
+function invalidateTodoCache() { _todoRespCache.clear(); }
+function apiTodo(path, force = false) {
+  const now = Date.now(), hit = _todoRespCache.get(path);
+  if (!force && hit && now - hit.at < TODO_CACHE_MS) return hit.promise;
+  const promise = api(path).catch((err) => { _todoRespCache.delete(path); throw err; });
+  _todoRespCache.set(path, { at: now, promise });
+  return promise;
+}
+
 async function api(path, opts = {}) {
   const r = await fetch(path, {
     headers: { 'Content-Type': 'application/json' },
@@ -16,6 +28,7 @@ async function api(path, opts = {}) {
   // 首登强制改密：任何业务接口被 403 must_change_pw 拦截时跳改密卡
   if (r.status === 403 && data.code === 'must_change_pw' && me) { showChpw(); }
   if (!r.ok) throw new Error(data.error || r.statusText);
+  if ((opts.method || 'GET').toUpperCase() !== 'GET') invalidateTodoCache();
   return data;
 }
 const apiPut = (p, body) => api(p, { method: 'PUT', body: JSON.stringify(body) });
@@ -900,10 +913,10 @@ function todoAge(ts) {
 // todoRoleOf 类型 → 角色色点（D=开发蓝 T=测试绿 R=评审紫）
 function todoRoleOf(t) { return (t || '')[0] === 'D' ? 'dev' : (t || '')[0] === 'T' ? 'test' : 'review'; }
 
-// refreshTodoBadge 侧栏 + 铃铛气泡（同源同数；0 隐藏）
-async function refreshTodoBadge() {
+// refreshTodoBadge 侧栏 + 铃铛气泡（同源同数；0 隐藏；force=true 用于手动刷新）
+async function refreshTodoBadge(force = false) {
   try {
-    const d = await api('/api/todos/count');
+    const d = await apiTodo('/api/todos/count', force);
     [['navTodoBadge'], ['bellTodoBadge']].forEach(([id]) => {
       const el = document.getElementById(id);
       if (!el) return;
@@ -927,7 +940,7 @@ async function toggleTodoPanel(ev) {
   document.addEventListener('click', closeTodoPanel);
   document.addEventListener('keydown', todoPanelEsc);
   try {
-    const d = await api('/api/todos?page_size=5');
+    const d = await apiTodo('/api/todos?page_size=5');
     const rows = (d.items || []).map((it) => `
       <div class="tp-item" onclick="closeTodoPanel();go('${it.link}')">
         <span class="todo-dot ${todoRoleOf(it.type)}"></span>
@@ -975,7 +988,7 @@ function applyTodoGroupDOM() {
     if (b) b.textContent = (collapsed ? '▸ ' : '▾ ') + b.textContent.replace(/^[▸▾] /, '');
   });
 }
-async function pageTodos() {
+async function pageTodos(force = false) {
   const _s = PG._seq;
   setNav('todos'); setCrumb('待办事项');
   renderIntoS(_s, '<div class="empty">加载中…</div>');
@@ -988,9 +1001,9 @@ async function pageTodos() {
       ? `&type=${encodeURIComponent(ft)}&library_id=${encodeURIComponent(fl)}&page=${page}&page_size=200`
       : '&page_size=500';
     const [smD, listD, doneD, libs] = await Promise.all([
-      api('/api/todos/summary?day_start=' + dayStart),
-      api('/api/todos?x=1' + qs),
-      api('/api/todos?status=resolved&page_size=500'),
+      apiTodo('/api/todos/summary?day_start=' + dayStart, force),
+      apiTodo('/api/todos?x=1' + qs, force),
+      apiTodo('/api/todos?status=resolved&page_size=500', force),
       api('/api/libraries').catch(() => []),
     ]);
     const sm = smD.summary, typeNames = smD.type_names || {};
@@ -1029,9 +1042,9 @@ async function pageTodos() {
       .map((it) => `<div class="todo-row"><span class="todo-dot ${todoRoleOf(it.type)}" style="opacity:.35"></span>
         <div class="t" style="color:var(--sub)">${esc(it.title)}<div class="m">已自动消除 · ${fmtTime(it.resolved_at)}</div></div></div>`).join('');
     renderIntoS(_s, `
-      <div class="hint blue" style="display:flex;align-items:center">待办是「状态驱动」的：打开本页/铃铛时实时重算，处理完刷新即消；「近 7 天已消除」保留处理留痕。
+      <div class="hint blue" style="display:flex;align-items:center">待办是「状态驱动」的：处理完刷新即消；连续打开会短暂复用结果；「近 7 天已消除」保留处理留痕。
         <div class="spacer"></div>
-        <button class="btn btn-sm" onclick="pageTodos();refreshTodoBadge()">刷新</button>
+        <button class="btn btn-sm" onclick="pageTodos(true);refreshTodoBadge(true)">刷新</button>
         ${isAdmin() ? `<button class="btn btn-sm" style="margin-left:8px" onclick="runTodoCompute()">全量补算</button>` : ''}</div>
       <div style="display:flex;gap:12px;margin-bottom:10px;flex-wrap:wrap;align-items:center">
         <span class="mono">待处理 <b style="color:var(--bad)">${sm.open_total}</b></span>

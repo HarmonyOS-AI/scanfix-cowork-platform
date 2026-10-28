@@ -1,6 +1,6 @@
 // 待办中心（todo/20261027-todo-center.md）：状态驱动、完成自动消除。
-// 纯读时实时重算：读端点先对本人做候选重算+diff（single-flight 去重、todoMu 与全量互斥），
-// 处理完刷新即消；first_seen/已消除留痕由物化行在每次重算时维护；admin 可全量补算。查询强制本人。
+// 读端点对本人做候选重算+diff（single-flight 去重、todoMu 与全量互斥），5 秒短缓存削减连续点击；
+// 业务写请求后主动失效，处理完刷新即消；first_seen/已消除留痕由物化行维护。查询强制本人。
 package store
 
 import (
@@ -15,10 +15,30 @@ import (
 // 把刚消除的待办重新插回、或把刚产生的合法待办误消（全量轮次与读时实时重算交错时真实发生）。
 var todoMu sync.Mutex
 
-// todoLastRefresh 已废弃（TTL 会漏动作后的新状态），改用 single-flight：
-// 同用户并发重算只执行一轮，后来者等待复用结果（页面 summary/list/resolved 并发三请求只算一次），
-// 串行的新请求仍每轮新鲜重算，处理完刷新即消。
+// 同用户并发重算只执行一轮，后来者等待复用结果（页面 summary/list/resolved 并发三请求只算一次）。
 var todoInflight = map[string]chan struct{}{}
+
+// 5 秒短缓存只用于削减连续点击；写请求后由 API 中间件清空，后台直写最多延迟 5 秒。
+// key 带 Store 指针，避免测试或同进程多库实例之间串缓存。
+const todoCacheTTL = 5 * time.Second
+
+type todoCacheKey struct {
+	st       *Store
+	username string
+}
+
+var todoFresh = map[todoCacheKey]time.Time{}
+
+// InvalidateTodoCache 清空本 Store 的待办短缓存；正在执行的重算不受影响。
+func (s *Store) InvalidateTodoCache() {
+	todoMu.Lock()
+	defer todoMu.Unlock()
+	for k := range todoFresh {
+		if k.st == s {
+			delete(todoFresh, k)
+		}
+	}
+}
 
 // TodoItem 待办条目（library_name 展示用 join 带出，不落列）。
 type TodoItem struct {
@@ -150,13 +170,17 @@ func (s *Store) ComputeTodos(ctx context.Context) (map[string][3]int, error) {
 	return stats, nil
 }
 
-// RefreshUserTodos 读时实时重算（纯实时模式）。
-// 打开待办页/铃铛/气泡时调用：候选生成同全量口径（全库 ~70ms 级），但只对当前用户的行做 diff，
-// 其他用户的待办不受影响。全程持 todoMu 与全量轮次互斥（防旧快照覆盖新状态）；
-// 同用户并发重算 single-flight 去重（页面并发三请求只算一次，串行请求仍每轮新鲜重算）。
+// RefreshUserTodos 读时重算本人待办；5 秒内的连续读复用首轮结果，写后失效保证操作反馈及时。
+// 候选生成同全量口径，但只对当前用户的行做 diff，其他用户的待办不受影响。
+// 全程持 todoMu 与全量轮次互斥；同用户并发重算 single-flight 去重。
 func (s *Store) RefreshUserTodos(ctx context.Context, username string) error {
-	// 同用户并发去重：在算则等其完成复用（页面并发三请求只算一次），不在算则登记为本轮执行者
+	key := todoCacheKey{st: s, username: username}
 	todoMu.Lock()
+	if time.Since(todoFresh[key]) < todoCacheTTL {
+		todoMu.Unlock()
+		return nil
+	}
+	// 同用户并发去重：在算则等其完成复用，不在算则登记为本轮执行者。
 	if ch, ok := todoInflight[username]; ok {
 		todoMu.Unlock()
 		select {
@@ -203,6 +227,7 @@ func (s *Store) RefreshUserTodos(ctx context.Context, username string) error {
 			return fmt.Errorf("待办类型 %s 实时重算失败: %w", typ, err)
 		}
 	}
+	todoFresh[key] = time.Now()
 	return nil
 }
 

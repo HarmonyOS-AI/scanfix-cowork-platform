@@ -567,7 +567,7 @@ CREATE TABLE IF NOT EXISTS ai_merge_verdicts (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_ai_merge_verdicts ON ai_merge_verdicts(group_a, group_b);
 
--- 待办中心（迁移 0033）：状态驱动的待办条目，定时物化、完成自动消除（todo/20261027-todo-center.md）。
+-- 待办中心（迁移 0033）：状态驱动的待办条目，读时重算+短缓存、完成自动消除（todo/20261027-todo-center.md）。
 -- dedup_key = {type}:{object_id}:{username}；同一事同人同时只有一条 open（部分唯一索引）。
 CREATE TABLE IF NOT EXISTS todo_items (
   id            TEXT PRIMARY KEY,

@@ -16,7 +16,7 @@ import (
 var refreshErrLogAt = map[string]time.Time{}
 var refreshErrMu sync.Mutex
 
-// refreshTodos 读时实时重算本人待办；失败降级读存量表（记日志不阻断）。
+// refreshTodos 读时重算本人待办（5 秒短缓存）；失败降级读存量表（记日志不阻断）。
 func (s *Server) refreshTodos(r *http.Request, username string) {
 	if err := s.st.RefreshUserTodos(r.Context(), username); err != nil {
 		refreshErrMu.Lock()

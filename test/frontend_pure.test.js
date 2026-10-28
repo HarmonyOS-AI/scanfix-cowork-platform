@@ -11,12 +11,14 @@ const vm = require('node:vm');
 
 const SRC = fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'app.js'), 'utf8');
 
-// extractFn 抽取 `function name(...)` 声明（含 async function）：从首个 { 起做花括号配对。
-// 被测函数模板串里的 ${...} 花括号均成对，朴素计数即可。
+// extractFn 抽取 `function name(...)` 声明（含 async function）：从参数表后的函数体 { 起做花括号配对。
+// 不能取首个 {：opts = {} 这类默认参数会被误判为函数体。模板串里的 ${...} 花括号均成对，朴素计数即可。
 function extractFn(src, marker) {
   const start = src.indexOf(marker);
   assert.notEqual(start, -1, `找不到声明: ${marker}`);
-  let i = src.indexOf('{', start);
+  let i = src.indexOf(') {', start);
+  assert.notEqual(i, -1, `找不到函数体: ${marker}`);
+  i += 1;
   let depth = 0;
   for (let j = i; j < src.length; j++) {
     if (src[j] === '{') depth++;
@@ -38,6 +40,11 @@ function extractLine(src, marker) {
 }
 
 const code = [
+  extractLine(SRC, 'const TODO_CACHE_MS ='),
+  extractLine(SRC, 'const _todoRespCache ='),
+  extractFn(SRC, 'function invalidateTodoCache('),
+  extractFn(SRC, 'function apiTodo('),
+  extractFn(SRC, 'async function api('),
   extractFn(SRC, 'function esc('),
   extractLine(SRC, 'const jsStr ='),
   extractLine(SRC, 'const canDev ='),
@@ -88,7 +95,7 @@ function makeSandbox(overrides = {}) {
     ...overrides,
   });
   vm.runInContext(
-    code + '\nglobalThis.__f = { esc, jsStr, ptypeOptions, ptypeLabel, ptypeSelectHTML, addPtypeQuick, aliasName, batchLabelsText, dashAgg, tabDataKey, batchTabCount, pageSlice, fgCandItemsHTML, fmtTime, sha8, safeUrl, issueGroupBodyHTML, prAuthorCell, mbrColsFor, MBR_COLSETS, linkTargetRoute, goBack, scrollRestore, fgLinkTip, fmtTodoCount, todoAge, todoRoleOf, todoGroupCollapsed, prQueryFilter, caseNumColor, caseFullColor, ownerCell };',
+    code + '\nglobalThis.__f = { api, apiTodo, invalidateTodoCache, esc, jsStr, ptypeOptions, ptypeLabel, ptypeSelectHTML, addPtypeQuick, aliasName, batchLabelsText, dashAgg, tabDataKey, batchTabCount, pageSlice, fgCandItemsHTML, fmtTime, sha8, safeUrl, issueGroupBodyHTML, prAuthorCell, mbrColsFor, MBR_COLSETS, linkTargetRoute, goBack, scrollRestore, fgLinkTip, fmtTodoCount, todoAge, todoRoleOf, todoGroupCollapsed, prQueryFilter, caseNumColor, caseFullColor, ownerCell };',
     ctx,
   );
   return ctx;
@@ -725,4 +732,37 @@ test('ownerCell：先测试后开发（2026-10-28 用户定）', () => {
   assert.ok(html.indexOf('李四') < html.indexOf('张三'), '测试应排在开发前');
   assert.ok(html.includes('未指派') === false);
   assert.ok(ownerCell('', '').includes('未指派'));
+});
+
+// ---------- 待办读缓存：并发去重 / 5 秒复用 / 写后失效 ----------
+
+test('待办前端缓存：并发与连续读复用，业务写后立即失效', async () => {
+  let now = 1000, reads = 0, writes = 0;
+  const { api, apiTodo, invalidateTodoCache } = makeSandbox({
+    Date: { now: () => now },
+    fetch: async (path, opts) => {
+      if ((opts.method || 'GET').toUpperCase() === 'GET') reads++;
+      else writes++;
+      return { status: 200, ok: true, json: async () => ({ path }) };
+    },
+  }).__f;
+  await Promise.all([apiTodo('/api/todos'), apiTodo('/api/todos')]);
+  assert.equal(reads, 1, '同路径并发请求必须合并');
+  now += 1000;
+  await apiTodo('/api/todos');
+  assert.equal(reads, 1, '5 秒内连续读不得重复请求');
+  await apiTodo('/api/todos', true);
+  assert.equal(reads, 2, '手动刷新必须绕过短缓存');
+  await apiTodo('/api/todos');
+  assert.equal(reads, 2, '强制刷新后的结果仍可供连续读复用');
+  await api('/api/rounds', { method: 'POST' });
+  assert.equal(writes, 1);
+  await apiTodo('/api/todos');
+  assert.equal(reads, 3, '业务写后待办缓存必须失效');
+  invalidateTodoCache();
+  await apiTodo('/api/todos');
+  assert.equal(reads, 4, '手动失效后应重新请求');
+  now += 5001;
+  await apiTodo('/api/todos');
+  assert.equal(reads, 5, '超过 5 秒应重新请求');
 });

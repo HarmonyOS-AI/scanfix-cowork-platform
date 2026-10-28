@@ -289,6 +289,51 @@ func TestRefreshUserTodosScoped(t *testing.T) {
 	}
 }
 
+// TestRefreshUserTodosShortCache 连续读命中短缓存，显式失效后立即重算。
+func TestRefreshUserTodosShortCache(t *testing.T) {
+	s := newTestStore(t)
+	libID, batchID := libAndBatch(t, s)
+	mustTodoUser(t, s, "devA", "ours", "dev", "")
+	if _, err := s.DB.Exec(`UPDATE libraries SET dev_owner='devA' WHERE id=?`, libID); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	fid := mustFinding(t, s, batchID, "C03-CACHE")
+	if _, err := s.DevConfirm(ctx, fid, "是问题", "崩溃", "L1", "", "", "", "", "", "", "", "devA"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RefreshUserTodos(ctx, "devA"); err != nil {
+		t.Fatal(err)
+	}
+	if todoCountOf(t, s, "devA", "D2") != 1 {
+		t.Fatal("首轮应生成 D2")
+	}
+	// 把最近仍存时间改成哨兵：若第二轮仍执行 diff，它会被刷新；命中缓存则保持不动。
+	if _, err := s.DB.Exec(`UPDATE todo_items SET last_seen_at=1 WHERE username='devA' AND type='D2' AND status='open'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RefreshUserTodos(ctx, "devA"); err != nil {
+		t.Fatal(err)
+	}
+	var seen int64
+	if err := s.DB.QueryRow(`SELECT last_seen_at FROM todo_items WHERE username='devA' AND type='D2' AND status='open'`).Scan(&seen); err != nil {
+		t.Fatal(err)
+	}
+	if seen != 1 {
+		t.Fatalf("短缓存内不应重复 diff，last_seen_at=%d", seen)
+	}
+	s.InvalidateTodoCache()
+	if err := s.RefreshUserTodos(ctx, "devA"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DB.QueryRow(`SELECT last_seen_at FROM todo_items WHERE username='devA' AND type='D2' AND status='open'`).Scan(&seen); err != nil {
+		t.Fatal(err)
+	}
+	if seen <= 1 {
+		t.Fatal("失效后应立即重算并刷新 last_seen_at")
+	}
+}
+
 // TestTodoRevokeReopen 撤销执行回归（二次评审 R1）：执行→D3 出现/T1 消除；撤销为「待测试」→ D3 消除、T1 重开。
 func TestTodoRevokeReopen(t *testing.T) {
 	s := newTestStore(t)

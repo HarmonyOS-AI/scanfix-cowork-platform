@@ -68,9 +68,20 @@ func (w *statusRecorder) Flush() {
 	}
 }
 
-// chain 组合中间件：安全响应头 -> requestID -> 访问日志 -> gzip -> panic 兜底 -> 业务 handler。
+// chain 组合中间件：安全响应头 -> requestID -> 访问日志 -> gzip -> panic 兜底 -> 待办写后失效 -> 业务 handler。
 func (s *Server) chain(h http.Handler) http.Handler {
-	return securityHeaders(s.withRequestID(s.accessLog(gzipMiddleware(s.recoverPanic(h)))))
+	return securityHeaders(s.withRequestID(s.accessLog(gzipMiddleware(s.recoverPanic(s.invalidateTodosOnWrite(h))))))
+}
+
+// invalidateTodosOnWrite 任意业务写请求后清空本 Store 的待办短缓存。
+// 不逐项维护失效规则，避免新增操作漏接导致已完成待办残留；失败请求也清空，代价仅是下一读重算。
+func (s *Server) invalidateTodosOnWrite(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r)
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+			s.st.InvalidateTodoCache()
+		}
+	})
 }
 
 // gzipResponseWriter 惰性切换压缩输出：204/304 等无体响应不带 Content-Encoding。
