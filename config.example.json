@@ -51,6 +51,7 @@
   "sync": {
     "interval_minutes": 30,
     "daily_time": "02:30",
+    "pr_pull_times": ["08:05", "09:05", "10:05", "11:05", "12:05", "13:05", "14:05", "15:05", "16:05", "17:05", "18:05", "19:05", "20:05", "21:05", "22:05"],
     "round_timeout_minutes": 120,
     "concurrency": 2,
     "exclude_prefixes": "chore(vodscan):,chore: 提交扫描 HAP 产物,chore: add .ohos-scan,chore: upload HAP outputs,chore: prepare br_,feat: add bug_demo(whitebox)",

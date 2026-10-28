@@ -53,6 +53,7 @@ type Sync struct {
 	AutoDiscover          bool   `json:"auto_discover"`           // 组织仓+日期分支自动发现注册（待人工确认，编辑保存即确认），默认关
 	DiscoverOrg           string `json:"discover_org"`            // 自动发现的 GitCode 组织（默认 example-scan）
 	DiscoverExclude       string `json:"discover_exclude"`        // 自动发现排除的仓名（逗号分隔，如测试用例仓等非扫描对象）
+	PRPullTimes           []string `json:"pr_pull_times"`          // PR 独立定时拉取时点（本地时间 HH:MM 列表，如 08:05/09:05.../22:05；空=仅随全量同步，2026-10-28 用户定）
 }
 
 // PrecheckBackend 一个预审后端（CLI 调用方式；按序降级或轮换分路由）。
@@ -256,6 +257,11 @@ func (c *Config) normalizeAndValidate() error {
 	if c.Sync.DailyTime != "" {
 		if !dailyTimeRe.MatchString(c.Sync.DailyTime) {
 			return fmt.Errorf("sync.daily_time 非法(%q)：应为 HH:MM（24 小时制，如 02:30）", c.Sync.DailyTime)
+		}
+	}
+	for _, t := range c.Sync.PRPullTimes {
+		if !dailyTimeRe.MatchString(t) {
+			return fmt.Errorf("sync.pr_pull_times 含非法时点(%q)：应为 HH:MM（24 小时制，如 08:05）", t)
 		}
 	}
 	if c.Sync.Concurrency <= 0 {

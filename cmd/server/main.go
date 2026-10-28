@@ -175,6 +175,8 @@ func main() {
 			}
 		}
 	}
+	// PR 独立定时拉取（sync.pr_pull_times；与全量同步解耦）
+	startPRPullScheduler(ctx, st, cfg.Git.Token, cfg.Sync.PRAuthorWhitelist, cfg.Sync.PRSinceDays, cfg.SyncPRGrouping(), pc, cfg.Sync.PRPullTimes)
 	sy.Start(ctx)
 
 	webRoot, err := fs.Sub(webui.Files, "web")

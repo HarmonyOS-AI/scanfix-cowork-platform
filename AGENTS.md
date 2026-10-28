@@ -49,7 +49,7 @@ scanfix 是 VOD-SCAN 扫描修复协作平台，把以下流程搬到线上：
 - `users`：**仅当 DB `users` 表为空时**作为启动种子，密码当场 bcrypt 哈希入库；已有账号后此段不再生效，可删除。日常账号管理走 admin 页面或账号 API。
 - `tokens`：我方运维自动化 token，role 必须为 `admin`，不走 DB 用户停用/改密语义。
 - `git`：GitCode 用户名/token、mirror 目录、partial clone 的 `blob_filter`（默认 `blob:limit=1m`，`off` 禁用）。
-- `sync`：周期/每日定点同步、单轮超时、并发、commit 排除与作者白名单、全分支增量、PR 自动拉取与归组、组织自动发现。
+- `sync`：周期/每日定点同步、单轮超时、并发、commit 排除与作者白名单、全分支增量、PR 自动拉取与归组、组织自动发现。**PR 独立定时拉取 `pr_pull_times`**（HH:MM 列表，空=仅随全量同步；当前生产 08:05~22:05 每小时一次，与全量同步 02:30 解耦）。
 - `opencode`：历史名称保留；实际可配置多个 pi/opencode CLI 后端，支持 `fallback` 或 `roundrobin`。样例为 kimi-for-coding 主、volceapi 备。
 - `aggregate`：commit 修复组的时间窗、文件 Jaccard 和标题相似度阈值，默认 72h / 0.5 / 0.7。
 

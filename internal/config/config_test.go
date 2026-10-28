@@ -212,3 +212,20 @@ func TestResolvedBackends(t *testing.T) {
 		t.Errorf("非法 strategy 应回落 fallback，实际 %q", c3.ResolvedStrategy())
 	}
 }
+
+// TestPRPullTimesConfig PR 独立拉取时点校验（sync.pr_pull_times）。
+func TestPRPullTimesConfig(t *testing.T) {
+	for _, bad := range []string{
+		`{"sync": {"pr_pull_times": ["25:05"]}}`,
+		`{"sync": {"pr_pull_times": ["8:05"]}}`,
+		`{"sync": {"pr_pull_times": ["08:05:01"]}}`,
+	} {
+		if _, err := config.Load(writeConfig(t, bad)); err == nil {
+			t.Errorf("%s 应报错", bad)
+		}
+	}
+	c, err := config.Load(writeConfig(t, `{"sync": {"pr_pull_times": ["08:05", "22:05"]}}`))
+	if err != nil || len(c.Sync.PRPullTimes) != 2 {
+		t.Errorf("合法时点应放行: %+v err=%v", c.Sync.PRPullTimes, err)
+	}
+}
