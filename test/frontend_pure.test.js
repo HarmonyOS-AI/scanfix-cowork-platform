@@ -684,3 +684,7 @@ test('白盒问题列：有效/已确认/总数三段数字+颜色', () => {
   assert.ok(SRC.includes('caseNumColor(r.p.findings_valid)'), '有效问题数红色');
   assert.ok(SRC.includes('caseFullColor(r.p.findings_confirmed, r.p.findings_total)'), '确认完成度色');
 });
+
+test('白盒问题列名保持「白盒问题确认」（不得擅改列名）', () => {
+  assert.ok(SRC.includes("key: 'findings', label: '白盒问题确认'"));
+});
