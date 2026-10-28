@@ -70,6 +70,8 @@ const code = [
   extractFn(SRC, 'function todoRoleOf('),
   extractFn(SRC, 'function todoGroupCollapsed('),
   extractFn(SRC, 'function prQueryFilter('),
+  extractFn(SRC, 'function caseNumColor('),
+  extractFn(SRC, 'function caseFullColor('),
 ].join('\n');
 
 // 每个用例一个干净沙盒（PG/me 等全局态隔离）。
@@ -85,7 +87,7 @@ function makeSandbox(overrides = {}) {
     ...overrides,
   });
   vm.runInContext(
-    code + '\nglobalThis.__f = { esc, jsStr, ptypeOptions, ptypeLabel, ptypeSelectHTML, addPtypeQuick, aliasName, batchLabelsText, dashAgg, tabDataKey, batchTabCount, pageSlice, fgCandItemsHTML, fmtTime, sha8, safeUrl, issueGroupBodyHTML, prAuthorCell, mbrColsFor, MBR_COLSETS, linkTargetRoute, goBack, scrollRestore, fgLinkTip, fmtTodoCount, todoAge, todoRoleOf, todoGroupCollapsed, prQueryFilter };',
+    code + '\nglobalThis.__f = { esc, jsStr, ptypeOptions, ptypeLabel, ptypeSelectHTML, addPtypeQuick, aliasName, batchLabelsText, dashAgg, tabDataKey, batchTabCount, pageSlice, fgCandItemsHTML, fmtTime, sha8, safeUrl, issueGroupBodyHTML, prAuthorCell, mbrColsFor, MBR_COLSETS, linkTargetRoute, goBack, scrollRestore, fgLinkTip, fmtTodoCount, todoAge, todoRoleOf, todoGroupCollapsed, prQueryFilter, caseNumColor, caseFullColor };',
     ctx,
   );
   return ctx;
@@ -652,4 +654,33 @@ test('prQueryFilter：库+评审人=我+状态 应用；先清旧筛选（保留
   assert.equal(pf3.q, '');
   assert.deepEqual(Array.from(pf3.tags), []);
   assert.deepEqual(Array.from(pf3.status), ['评审中']);
+});
+
+// ---------- 工作台用例两行三段数字（测=不通过/已执行/总数；开=库问题/已确认/总数） ----------
+
+test('工作台用例列：紧凑三段数字 + 颜色（计数红/全绿/未满橙）', () => {
+  for (const t of ['bb', 'gb', 'demo']) {
+    assert.ok(SRC.includes(`caseNumColor(r.p.${t}_test_fail)`), `${t} 测行不通过计数色`);
+    assert.ok(SRC.includes(`caseFullColor(r.p.${t}_tested, r.p.${t}_total)`), `${t} 测行完成度色`);
+    assert.ok(SRC.includes(`caseNumColor(r.p.${t}_lib_issue)`), `${t} 开行库问题计数色`);
+    assert.ok(SRC.includes(`caseFullColor(r.p.${t}_deved, r.p.${t}_total)`), `${t} 开行完成度色`);
+    assert.ok(!SRC.includes('不通过 ·'), '单元格不得带中文计数后缀（会撑宽列）');
+    assert.ok(!SRC.includes(`测：\${r.p.${t}_test_pass || 0}`), `${t} 列不得再用通过数充当已测`);
+  }
+});
+
+test('caseNumColor/caseFullColor：计数红色、全绿/未满橙/全零灰', () => {
+  const { caseNumColor, caseFullColor } = makeSandbox().__f;
+  assert.equal(caseNumColor(3), 'var(--bad)');
+  assert.equal(caseNumColor(0), 'var(--sub)');
+  assert.equal(caseNumColor(undefined), 'var(--sub)');
+  assert.equal(caseFullColor(111, 111), 'var(--ok)', '已执行=总数绿色');
+  assert.equal(caseFullColor(38, 111), 'var(--warn)', '未满橙色');
+  assert.equal(caseFullColor(0, 111), 'var(--sub)', '未开始灰色');
+  assert.equal(caseFullColor(0, 0), 'var(--sub)', '无数据灰色（不算全绿）');
+});
+
+test('白盒问题列：有效/已确认/总数三段数字+颜色', () => {
+  assert.ok(SRC.includes('caseNumColor(r.p.findings_valid)'), '有效问题数红色');
+  assert.ok(SRC.includes('caseFullColor(r.p.findings_confirmed, r.p.findings_total)'), '确认完成度色');
 });

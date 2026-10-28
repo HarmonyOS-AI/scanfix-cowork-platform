@@ -98,3 +98,36 @@ func TestFunnelCaseClosureStages(t *testing.T) {
 		t.Fatalf("原库通过后：原库=1 合入=1 修复完成=1, 实际 %+v", fs.Demo)
 	}
 }
+
+// TestLibraryProgressCaseTriple 工作台用例两行三列口径（2026-10-28 用户定）：
+// 测=不通过数·已执行/总数；开=库问题数·已确认/总数。已执行/已确认含不通过。
+func TestLibraryProgressCaseTriple(t *testing.T) {
+	s := newTestStore(t)
+	libID, batchID := libAndBatch(t, s)
+	ctx := context.Background()
+	caseID := mustDemoCase(t, s, batchID, "BUG-DEMO-TRI")
+	// 测试不通过 + 开发确认库问题
+	if _, err := s.CaseConfirm(ctx, "demo", caseID, "test", "不通过", "现象", "", "", "", "", "", "", "", "", "", "test1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CaseConfirm(ctx, "demo", caseID, "dev", "不通过", "", "", "", "", "", "", "", "", "", "库问题", "dev1"); err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.LibraryProgress(ctx, libID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.DemoTotal != 1 || p.DemoTested != 1 || p.DemoDeved != 1 || p.DemoTestFail != 1 || p.DemoLibIssue != 1 {
+		t.Fatalf("两行三列口径异常: total=%d tested=%d deved=%d testFail=%d libIssue=%d",
+			p.DemoTotal, p.DemoTested, p.DemoDeved, p.DemoTestFail, p.DemoLibIssue)
+	}
+	// 工作台批量接口同口径（此前只在单库接口补过字段导致页面 0 的回归）
+	all, err := s.AllLibraryProgress(ctx, store.LibScope{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ap := all[libID]
+	if ap == nil || ap.DemoTested != 1 || ap.DemoDeved != 1 || ap.DemoTestFail != 1 || ap.DemoLibIssue != 1 {
+		t.Fatalf("AllLibraryProgress 口径异常: %+v", ap)
+	}
+}
