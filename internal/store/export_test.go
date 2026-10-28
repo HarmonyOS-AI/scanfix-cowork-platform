@@ -345,8 +345,8 @@ func TestExportLibraryRows(t *testing.T) {
 	if !strings.Contains(r[8], "br_rnoh0.72_0824") {
 		t.Fatalf("分支列不符: %q", r[8])
 	}
-	// 白盒问题进度 1/1（已确认）
-	if r[10] != "1/1" {
+	// 白盒问题进度 1/1/1（有效/已确认/总数，2026-10-28 三段口径）
+	if r[10] != "1/1/1" {
 		t.Fatalf("问题确认进度不符: %q", r[10])
 	}
 
@@ -396,5 +396,34 @@ func TestExportVendorColumn(t *testing.T) {
 	rows, _ = s.ExportWhiteboxRows(ctx, store.FindingFilter{BatchID: fx.batchID, Vendor: v.ID})
 	if len(rows) != 1 {
 		t.Fatalf("按供应商过滤应命中: len=%d", len(rows))
+	}
+}
+
+// TestExportLibraryRowsTriple 库列表导出与工作台同口径（2026-10-28 用户查）：
+// 用例列=测:不通过/已测/总 + 开:库问题/已确认/总；白盒问题确认=有效/已确认/总数。
+func TestExportLibraryRowsTriple(t *testing.T) {
+	s := newTestStore(t)
+	_, batchID := libAndBatch(t, s)
+	ctx := context.Background()
+	caseID := mustDemoCase(t, s, batchID, "BUG-DEMO-EX")
+	if _, err := s.CaseConfirm(ctx, "demo", caseID, "test", "不通过", "现象", "", "", "", "", "", "", "", "", "", "test1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CaseConfirm(ctx, "demo", caseID, "dev", "不通过", "", "", "", "", "", "", "", "", "", "库问题", "dev1"); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.ExportLibraryRows(ctx, store.LibExportFilter{}, store.LibScope{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("应只有本库一行: %d", len(rows))
+	}
+	r := rows[0]
+	if r[10] != "0/0/0" {
+		t.Fatalf("白盒问题确认列应为 0/0/0: %s", r[10])
+	}
+	if r[11] != "测 1/1/1\n开 1/1/1" {
+		t.Fatalf("白盒用例列应为 测 1/1/1 开 1/1/1: %q", r[11])
 	}
 }

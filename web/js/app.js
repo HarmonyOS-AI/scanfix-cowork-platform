@@ -273,8 +273,8 @@ function bindEnter(ids, apply) {
 // ownerCell：责任人两行堆叠（开发/测试；全空显未指派）
 function ownerCell(dev, test) {
   const parts = [];
-  if (dev) parts.push(`<div class="own-row"><span class="own-l">开发</span>${esc(dev)}</div>`);
   if (test) parts.push(`<div class="own-row"><span class="own-l">测试</span>${esc(test)}</div>`);
+  if (dev) parts.push(`<div class="own-row"><span class="own-l">开发</span>${esc(dev)}</div>`);
   return parts.join('') || '<span class="mono">未指派</span>';
 }
 // hasOwnAlias 本人是否已有映射（用户名或姓名命中；申请制账号可能用户名≠姓名）
@@ -1214,7 +1214,10 @@ function route() {
 PG.dashFilter = PG.dashFilter || { type: '', vendor: '', owner: '', todo: [], q: '', branch: '', pusher: '', sort: '', desc: false };
 // DASH_COLUMNS 工作台库列表列定义（客户端排序用 sortVal）
 // caseNumColor 不通过/库问题计数色（>0 红）；caseFullColor 已执行=总数绿、未满橙、全零灰
-function caseNumColor(n) { return (n || 0) > 0 ? 'var(--bad)' : 'var(--sub)'; }
+function caseNumColor(n, done, total) {
+  if ((n || 0) > 0) return 'var(--bad)';
+  return (total || 0) > 0 && done === total ? 'var(--ok)' : 'var(--sub)'; // 全通过也绿（0/0 无数据保持灰）
+}
 function caseFullColor(done, total) { return (total || 0) > 0 && done === total ? 'var(--ok)' : (done || 0) > 0 ? 'var(--warn)' : 'var(--sub)'; }
 const DASH_COLUMNS = [
   { key: 'name', label: '库', sortable: true, sortVal: (r) => r.l.name, thStyle: 'min-width:290px', render: (r) => `<div class="lib-flex"><b style="white-space:nowrap"><a href="${esc(r.href)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">${esc(r.l.name)}</a></b>${r.l.project_type ? libTypeTag(r.l.project_type) : ''}</div><a class="mono" href="${esc(r.href)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()" style="font-size:11px;display:block;max-width:300px;white-space:normal;word-break:break-all">${esc(r.path)}</a>` },
@@ -1224,10 +1227,10 @@ const DASH_COLUMNS = [
   { key: 'reviewer', label: '评审人', sortable: true, sortVal: (r) => r.l.reviewer || '', render: (r) => r.l.reviewer ? esc(r.l.reviewer) : '<span class="mono">—</span>' },
   { key: 'batches', label: '扫描批次', thStyle: 'min-width:180px', render: (r) => r.batchTags },
   { key: 'pusher', label: '推送人', defVisible: false, thStyle: 'white-space:nowrap', render: (r) => r.pushers || '<span class="mono">—</span>' },
-  { key: 'bb', label: '黑盒用例(测/开)', sortable: true, cls: 'cell-c', sortVal: (r) => r.p.bb_total || 0, render: (r) => `<span class="mono" title="测=不通过/已执行/总数；开=库问题/已确认/总数">测 <span style="color:${caseNumColor(r.p.bb_test_fail)}">${r.p.bb_test_fail || 0}</span>/<span style="color:${caseFullColor(r.p.bb_tested, r.p.bb_total)}">${r.p.bb_tested || 0}/${r.p.bb_total || 0}</span><br>开 <span style="color:${caseNumColor(r.p.bb_lib_issue)}">${r.p.bb_lib_issue || 0}</span>/<span style="color:${caseFullColor(r.p.bb_deved, r.p.bb_total)}">${r.p.bb_deved || 0}/${r.p.bb_total || 0}</span></span>` },
-  { key: 'gb', label: '灰盒用例(测/开)', sortable: true, cls: 'cell-c', sortVal: (r) => r.p.gb_total || 0, render: (r) => `<span class="mono" title="测=不通过/已执行/总数；开=库问题/已确认/总数">测 <span style="color:${caseNumColor(r.p.gb_test_fail)}">${r.p.gb_test_fail || 0}</span>/<span style="color:${caseFullColor(r.p.gb_tested, r.p.gb_total)}">${r.p.gb_tested || 0}/${r.p.gb_total || 0}</span><br>开 <span style="color:${caseNumColor(r.p.gb_lib_issue)}">${r.p.gb_lib_issue || 0}</span>/<span style="color:${caseFullColor(r.p.gb_deved, r.p.gb_total)}">${r.p.gb_deved || 0}/${r.p.gb_total || 0}</span></span>` },
-  { key: 'demo', label: '白盒用例(测/开)', sortable: true, cls: 'cell-c', sortVal: (r) => r.p.demo_total || 0, render: (r) => `<span class="mono" title="测=不通过/已执行/总数；开=库问题/已确认/总数">测 <span style="color:${caseNumColor(r.p.demo_test_fail)}">${r.p.demo_test_fail || 0}</span>/<span style="color:${caseFullColor(r.p.demo_tested, r.p.demo_total)}">${r.p.demo_tested || 0}/${r.p.demo_total || 0}</span><br>开 <span style="color:${caseNumColor(r.p.demo_lib_issue)}">${r.p.demo_lib_issue || 0}</span>/<span style="color:${caseFullColor(r.p.demo_deved, r.p.demo_total)}">${r.p.demo_deved || 0}/${r.p.demo_total || 0}</span></span>` },
-  { key: 'findings', label: '白盒问题确认', sortable: true, cls: 'cell-c', sortVal: (r) => r.pct, render: (r) => `<span class="mono" title="有效问题(开发判是问题)/已确认(含非问题)/总数"><span style="color:${caseNumColor(r.p.findings_valid)}">${r.p.findings_valid || 0}</span>/<span style="color:${caseFullColor(r.p.findings_confirmed, r.p.findings_total)}">${r.p.findings_confirmed || 0}/${r.p.findings_total || 0}</span></span>` },
+  { key: 'bb', label: '黑盒用例(测/开)', sortable: true, cls: 'cell-c', sortVal: (r) => r.p.bb_total || 0, render: (r) => `<span class="mono" title="测=不通过/已执行/总数；开=库问题/已确认/总数">测 <span style="color:${caseNumColor(r.p.bb_test_fail, r.p.bb_tested, r.p.bb_total)}">${r.p.bb_test_fail || 0}</span>/<span style="color:${caseFullColor(r.p.bb_tested, r.p.bb_total)}">${r.p.bb_tested || 0}/${r.p.bb_total || 0}</span><br>开 <span style="color:${caseNumColor(r.p.bb_lib_issue, r.p.bb_deved, r.p.bb_total)}">${r.p.bb_lib_issue || 0}</span>/<span style="color:${caseFullColor(r.p.bb_deved, r.p.bb_total)}">${r.p.bb_deved || 0}/${r.p.bb_total || 0}</span></span>` },
+  { key: 'gb', label: '灰盒用例(测/开)', sortable: true, cls: 'cell-c', sortVal: (r) => r.p.gb_total || 0, render: (r) => `<span class="mono" title="测=不通过/已执行/总数；开=库问题/已确认/总数">测 <span style="color:${caseNumColor(r.p.gb_test_fail, r.p.gb_tested, r.p.gb_total)}">${r.p.gb_test_fail || 0}</span>/<span style="color:${caseFullColor(r.p.gb_tested, r.p.gb_total)}">${r.p.gb_tested || 0}/${r.p.gb_total || 0}</span><br>开 <span style="color:${caseNumColor(r.p.gb_lib_issue, r.p.gb_deved, r.p.gb_total)}">${r.p.gb_lib_issue || 0}</span>/<span style="color:${caseFullColor(r.p.gb_deved, r.p.gb_total)}">${r.p.gb_deved || 0}/${r.p.gb_total || 0}</span></span>` },
+  { key: 'demo', label: '白盒用例(测/开)', sortable: true, cls: 'cell-c', sortVal: (r) => r.p.demo_total || 0, render: (r) => `<span class="mono" title="测=不通过/已执行/总数；开=库问题/已确认/总数">测 <span style="color:${caseNumColor(r.p.demo_test_fail, r.p.demo_tested, r.p.demo_total)}">${r.p.demo_test_fail || 0}</span>/<span style="color:${caseFullColor(r.p.demo_tested, r.p.demo_total)}">${r.p.demo_tested || 0}/${r.p.demo_total || 0}</span><br>开 <span style="color:${caseNumColor(r.p.demo_lib_issue, r.p.demo_deved, r.p.demo_total)}">${r.p.demo_lib_issue || 0}</span>/<span style="color:${caseFullColor(r.p.demo_deved, r.p.demo_total)}">${r.p.demo_deved || 0}/${r.p.demo_total || 0}</span></span>` },
+  { key: 'findings', label: '白盒问题确认', sortable: true, cls: 'cell-c', sortVal: (r) => r.pct, render: (r) => `<span class="mono" title="有效问题(开发判是问题)/已确认(含非问题)/总数"><span style="color:${caseNumColor(r.p.findings_valid, r.p.findings_confirmed, r.p.findings_total)}">${r.p.findings_valid || 0}</span>/<span style="color:${caseFullColor(r.p.findings_confirmed, r.p.findings_total)}">${r.p.findings_confirmed || 0}/${r.p.findings_total || 0}</span></span>` },
   { key: 'groups', label: '修复组', sortable: true, sortVal: (r) => r.p.pending_groups || 0, render: (r) => r.p.pending_groups ? tag('t-warn', `${r.p.pending_groups} 待确认`) : '<span class="mono" style="white-space:nowrap">无待确认</span>' },
   { key: 'pr', label: 'PR', render: (r) => {
     const c = [];

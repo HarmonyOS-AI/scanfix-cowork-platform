@@ -256,6 +256,7 @@ SCANFIX_BASE=http://localhost:8082 python3 test-report/e2e.py
 - 固定列表格需同时设置 `table-layout:fixed`、显式列宽和 `table{width:100%}`。按钮列不要挂 `.mono`。
 - 正文/等宽字体栈都要带 PingFang SC、Microsoft YaHei 等中文回退；等宽字体没有中文字形。
 - 四类条目展示顺序统一为黑盒→灰盒→白盒用例→白盒问题。编译状态不在 UI 展示，不要仅因历史字段存在就重新加回页面。
+- **展示口径变更必须同步检查所有消费方**：工作台列定义（`DASH_COLUMNS`）、`ExportLibraryRows`（库列表导出）、统计页/矩阵、其他导出。同一语义不得在两处独立拼格式而不加契约测试——2026-10-28 教训：工作台改三段数字后库导出滞留旧「通过数」格式，因两处格式化独立且无关联测试。已有 `test/frontend_pure.test.js` 的「工作台列 ⇄ 库列表导出 关联契约」测试钉住两边字段映射与行序，改任何一边必须同步另一边并通过该测试。
 
 ## 10. 数据库与 SQLite 铁律
 

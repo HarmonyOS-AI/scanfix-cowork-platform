@@ -71,6 +71,7 @@ const code = [
   extractFn(SRC, 'function todoGroupCollapsed('),
   extractFn(SRC, 'function prQueryFilter('),
   extractFn(SRC, 'function caseNumColor('),
+  extractFn(SRC, 'function ownerCell('),
   extractFn(SRC, 'function caseFullColor('),
 ].join('\n');
 
@@ -87,7 +88,7 @@ function makeSandbox(overrides = {}) {
     ...overrides,
   });
   vm.runInContext(
-    code + '\nglobalThis.__f = { esc, jsStr, ptypeOptions, ptypeLabel, ptypeSelectHTML, addPtypeQuick, aliasName, batchLabelsText, dashAgg, tabDataKey, batchTabCount, pageSlice, fgCandItemsHTML, fmtTime, sha8, safeUrl, issueGroupBodyHTML, prAuthorCell, mbrColsFor, MBR_COLSETS, linkTargetRoute, goBack, scrollRestore, fgLinkTip, fmtTodoCount, todoAge, todoRoleOf, todoGroupCollapsed, prQueryFilter, caseNumColor, caseFullColor };',
+    code + '\nglobalThis.__f = { esc, jsStr, ptypeOptions, ptypeLabel, ptypeSelectHTML, addPtypeQuick, aliasName, batchLabelsText, dashAgg, tabDataKey, batchTabCount, pageSlice, fgCandItemsHTML, fmtTime, sha8, safeUrl, issueGroupBodyHTML, prAuthorCell, mbrColsFor, MBR_COLSETS, linkTargetRoute, goBack, scrollRestore, fgLinkTip, fmtTodoCount, todoAge, todoRoleOf, todoGroupCollapsed, prQueryFilter, caseNumColor, caseFullColor, ownerCell };',
     ctx,
   );
   return ctx;
@@ -660,20 +661,22 @@ test('prQueryFilter：库+评审人=我+状态 应用；先清旧筛选（保留
 
 test('工作台用例列：紧凑三段数字 + 颜色（计数红/全绿/未满橙）', () => {
   for (const t of ['bb', 'gb', 'demo']) {
-    assert.ok(SRC.includes(`caseNumColor(r.p.${t}_test_fail)`), `${t} 测行不通过计数色`);
+    assert.ok(SRC.includes(`caseNumColor(r.p.${t}_test_fail, r.p.${t}_tested, r.p.${t}_total)`), `${t} 测行不通过计数色`);
     assert.ok(SRC.includes(`caseFullColor(r.p.${t}_tested, r.p.${t}_total)`), `${t} 测行完成度色`);
-    assert.ok(SRC.includes(`caseNumColor(r.p.${t}_lib_issue)`), `${t} 开行库问题计数色`);
+    assert.ok(SRC.includes(`caseNumColor(r.p.${t}_lib_issue, r.p.${t}_deved, r.p.${t}_total)`), `${t} 开行库问题计数色`);
     assert.ok(SRC.includes(`caseFullColor(r.p.${t}_deved, r.p.${t}_total)`), `${t} 开行完成度色`);
     assert.ok(!SRC.includes('不通过 ·'), '单元格不得带中文计数后缀（会撑宽列）');
     assert.ok(!SRC.includes(`测：\${r.p.${t}_test_pass || 0}`), `${t} 列不得再用通过数充当已测`);
   }
 });
 
-test('caseNumColor/caseFullColor：计数红色、全绿/未满橙/全零灰', () => {
+test('caseNumColor/caseFullColor：计数红/全通过绿/无数据灰，完成度绿/橙/灰', () => {
   const { caseNumColor, caseFullColor } = makeSandbox().__f;
-  assert.equal(caseNumColor(3), 'var(--bad)');
-  assert.equal(caseNumColor(0), 'var(--sub)');
-  assert.equal(caseNumColor(undefined), 'var(--sub)');
+  assert.equal(caseNumColor(3, 38, 111), 'var(--bad)');
+  assert.equal(caseNumColor(0, 111, 111), 'var(--ok)', '全部通过时 0 也是绿色');
+  assert.equal(caseNumColor(0, 38, 111), 'var(--sub)', '未执行完暂不绿');
+  assert.equal(caseNumColor(0, 0, 0), 'var(--sub)', '无数据保持灰');
+  assert.equal(caseNumColor(undefined, 0, 0), 'var(--sub)');
   assert.equal(caseFullColor(111, 111), 'var(--ok)', '已执行=总数绿色');
   assert.equal(caseFullColor(38, 111), 'var(--warn)', '未满橙色');
   assert.equal(caseFullColor(0, 111), 'var(--sub)', '未开始灰色');
@@ -681,10 +684,45 @@ test('caseNumColor/caseFullColor：计数红色、全绿/未满橙/全零灰', (
 });
 
 test('白盒问题列：有效/已确认/总数三段数字+颜色', () => {
-  assert.ok(SRC.includes('caseNumColor(r.p.findings_valid)'), '有效问题数红色');
+  assert.ok(SRC.includes('caseNumColor(r.p.findings_valid, r.p.findings_confirmed, r.p.findings_total)'), '有效问题数红色');
   assert.ok(SRC.includes('caseFullColor(r.p.findings_confirmed, r.p.findings_total)'), '确认完成度色');
 });
 
 test('白盒问题列名保持「白盒问题确认」（不得擅改列名）', () => {
   assert.ok(SRC.includes("key: 'findings', label: '白盒问题确认'"));
+});
+
+// ---------- 工作台列 ⇄ 库列表导出 关联契约（2026-10-28 防两边格式漂移） ----------
+// 同一份语义在 app.js 列渲染与 export.go ExportLibraryRows 各自拼格式，
+// 这里把字段映射钉死：改任何一边的字段/顺序/口径，本测试强制两边同步修改。
+const EXPORT_GO = fs.readFileSync(path.join(__dirname, '..', 'internal', 'store', 'export.go'), 'utf8');
+
+test('契约：用例三段字段在 JS 列渲染与 Go 导出中一一对应', () => {
+  const pairs = [
+    ['bb', 'Bb'], ['gb', 'Gb'], ['demo', 'Demo'],
+  ];
+  for (const [js, go] of pairs) {
+    // JS：测=不通过(test_fail)/已执行(tested)/总数(total)；开=库问题(lib_issue)/已确认(deved)/总数
+    assert.ok(SRC.includes(`caseNumColor(r.p.${js}_test_fail, r.p.${js}_tested, r.p.${js}_total)`), `JS ${js} 测行不通过字段`);
+    assert.ok(SRC.includes(`caseFullColor(r.p.${js}_tested, r.p.${js}_total)`), `JS ${js} 已执行字段`);
+    assert.ok(SRC.includes(`caseNumColor(r.p.${js}_lib_issue, r.p.${js}_deved, r.p.${js}_total)`), `JS ${js} 库问题字段`);
+    assert.ok(SRC.includes(`caseFullColor(r.p.${js}_deved, r.p.${js}_total)`), `JS ${js} 已确认字段`);
+    // Go 导出：caseTriple(fail, tested, total, libIssue, deved) 参数顺序必须同语义
+    assert.ok(EXPORT_GO.includes(`caseTriple(p.${go}TestFail, p.${go}Tested, p.${go}Total, p.${go}LibIssue, p.${go}Deved)`),
+      `Go 导出 ${go} caseTriple 参数顺序/字段与 JS 不一致`);
+  }
+  // 白盒问题：有效/已确认/总数 两边同序
+  assert.ok(SRC.includes('caseNumColor(r.p.findings_valid, r.p.findings_confirmed, r.p.findings_total)'));
+  assert.ok(SRC.includes('caseFullColor(r.p.findings_confirmed, r.p.findings_total)'));
+  assert.ok(EXPORT_GO.includes('num3(p.FindingsValid, p.FindingsConfirmed, p.FindingsTotal)'));
+  // caseTriple 文本形态：测行在前开行在后（与 JS <br> 顺序一致）
+  assert.ok(EXPORT_GO.includes('"测 %d/%d/%d\\n开 %d/%d/%d"'), 'Go caseTriple 格式与 JS 行序不一致');
+});
+
+test('ownerCell：先测试后开发（2026-10-28 用户定）', () => {
+  const { ownerCell } = makeSandbox().__f;
+  const html = ownerCell('张三', '李四');
+  assert.ok(html.indexOf('李四') < html.indexOf('张三'), '测试应排在开发前');
+  assert.ok(html.includes('未指派') === false);
+  assert.ok(ownerCell('', '').includes('未指派'));
 });

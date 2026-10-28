@@ -981,7 +981,11 @@ func (s *Store) ExportLibraryRows(ctx context.Context, filter LibExportFilter, s
 		}
 		return true
 	}
-	numPct := func(done, total int) string { return fmt.Sprintf("%d/%d", done, total) }
+	num3 := func(a, b, c int) string { return fmt.Sprintf("%d/%d/%d", a, b, c) }
+	// caseTriple 与工作台一致的两行三段：测=不通过/已测/总；开=库问题/已确认/总
+	caseTriple := func(fail, tested, total, libIssue, deved int) string {
+		return fmt.Sprintf("测 %d/%d/%d\n开 %d/%d/%d", fail, tested, total, libIssue, deved, total)
+	}
 	out := [][]string{}
 	for _, l := range libs {
 		if !filter.matchLib(l) || !branchOK(l.ID) || !pusherOK(l.ID) {
@@ -1005,10 +1009,10 @@ func (s *Store) ExportLibraryRows(ctx context.Context, filter LibExportFilter, s
 			vendorDisp(l.VendorName), l.Tags,
 			l.DevOwner, l.TestOwner, l.Reviewer,
 			strings.Join(branches, "\n"), strings.Join(pushers, "、"),
-			numPct(p.FindingsConfirmed, p.FindingsTotal),
-			numPct(p.DemoTest, p.DemoTotal) + " / " + numPct(p.DemoDev, p.DemoTotal),
-			numPct(p.BbTest, p.BbTotal) + " / " + numPct(p.BbDev, p.BbTotal),
-			numPct(p.GbTest, p.GbTotal) + " / " + numPct(p.GbDev, p.GbTotal),
+			num3(p.FindingsValid, p.FindingsConfirmed, p.FindingsTotal),
+			caseTriple(p.DemoTestFail, p.DemoTested, p.DemoTotal, p.DemoLibIssue, p.DemoDeved),
+			caseTriple(p.BbTestFail, p.BbTested, p.BbTotal, p.BbLibIssue, p.BbDeved),
+			caseTriple(p.GbTestFail, p.GbTested, p.GbTotal, p.GbLibIssue, p.GbDeved),
 			strconv.Itoa(p.PendingGroups),
 			strconv.Itoa(p.PROpen), strconv.Itoa(p.PRMerged), strconv.Itoa(p.PRClosed),
 		})
