@@ -80,6 +80,8 @@ const code = [
   extractFn(SRC, 'function caseNumColor('),
   extractFn(SRC, 'function ownerCell('),
   extractFn(SRC, 'function caseFullColor('),
+  extractFn(SRC, 'function statsQuery('),
+  extractFn(SRC, 'async function loadMemberStats('),
 ].join('\n');
 
 // 每个用例一个干净沙盒（PG/me 等全局态隔离）。
@@ -95,7 +97,7 @@ function makeSandbox(overrides = {}) {
     ...overrides,
   });
   vm.runInContext(
-    code + '\nglobalThis.__f = { api, apiTodo, invalidateTodoCache, esc, jsStr, ptypeOptions, ptypeLabel, ptypeSelectHTML, addPtypeQuick, aliasName, batchLabelsText, dashAgg, tabDataKey, batchTabCount, pageSlice, fgCandItemsHTML, fmtTime, sha8, safeUrl, issueGroupBodyHTML, prAuthorCell, mbrColsFor, MBR_COLSETS, linkTargetRoute, goBack, scrollRestore, fgLinkTip, fmtTodoCount, todoAge, todoRoleOf, todoGroupCollapsed, prQueryFilter, caseNumColor, caseFullColor, ownerCell };',
+    code + '\nglobalThis.__f = { api, apiTodo, invalidateTodoCache, esc, jsStr, ptypeOptions, ptypeLabel, ptypeSelectHTML, addPtypeQuick, aliasName, batchLabelsText, dashAgg, tabDataKey, batchTabCount, pageSlice, fgCandItemsHTML, fmtTime, sha8, safeUrl, issueGroupBodyHTML, prAuthorCell, mbrColsFor, MBR_COLSETS, linkTargetRoute, goBack, scrollRestore, fgLinkTip, fmtTodoCount, todoAge, todoRoleOf, todoGroupCollapsed, prQueryFilter, caseNumColor, caseFullColor, ownerCell, statsQuery, loadMemberStats };',
     ctx,
   );
   return ctx;
@@ -765,4 +767,40 @@ test('待办前端缓存：并发与连续读复用，业务写后立即失效',
   now += 5001;
   await apiTodo('/api/todos');
   assert.equal(reads, 5, '超过 5 秒应重新请求');
+});
+
+// ---------- 数据统计统一库筛选 ----------
+
+test('statsQuery：归属方/类型/标签/开发/测试统一序列化，空条件省略', () => {
+  const box = makeSandbox(), { statsQuery } = box.__f;
+  assert.equal(statsQuery(), '');
+  box.PG.statsVendor = '_ours';
+  box.PG.statsType = 'rn';
+  box.PG.statsTag = '第一批';
+  box.PG.statsDev = '张 三';
+  box.PG.statsTest = '李四';
+  const q = new URLSearchParams(statsQuery());
+  assert.equal(q.get('vendor'), '_ours');
+  assert.equal(q.get('type'), 'rn');
+  assert.equal(q.get('tag'), '第一批');
+  assert.equal(q.get('dev_owner'), '张 三');
+  assert.equal(q.get('test_owner'), '李四');
+  box.PG.statsType = box.PG.statsTag = box.PG.statsDev = box.PG.statsTest = '';
+  assert.equal(statsQuery(), '?vendor=_ours');
+});
+
+test('统计请求竞态：旧成员响应不得覆盖新筛选，漏斗/矩阵也必须有代次守卫', async () => {
+  let resolveFetch;
+  const el = { innerHTML: '' };
+  const box = makeSandbox({
+    fetch: () => new Promise((resolve) => { resolveFetch = resolve; }),
+    document: { getElementById: () => el },
+  });
+  box.PG.statsSeq = 2;
+  const pending = box.__f.loadMemberStats(1);
+  resolveFetch({ status: 200, ok: true, json: async () => ({ dev1: { username: 'dev1', findings_dev: 1 } }) });
+  await pending;
+  assert.equal(el.innerHTML, '', '旧成员统计响应必须被丢弃');
+  const guards = SRC.match(/seq !== PG\.statsSeq/g) || [];
+  assert.ok(guards.length >= 3, '漏斗、矩阵和错误路径都应检查 statsSeq');
 });

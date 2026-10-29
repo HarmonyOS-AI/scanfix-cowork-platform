@@ -1042,7 +1042,7 @@ async function pageTodos(force = false) {
       .map((it) => `<div class="todo-row"><span class="todo-dot ${todoRoleOf(it.type)}" style="opacity:.35"></span>
         <div class="t" style="color:var(--sub)">${esc(it.title)}<div class="m">已自动消除 · ${fmtTime(it.resolved_at)}</div></div></div>`).join('');
     renderIntoS(_s, `
-      <div class="hint blue" style="display:flex;align-items:center">待办是「状态驱动」的：处理完刷新即消；连续打开会短暂复用结果；「近 7 天已消除」保留处理留痕。
+      <div class="hint blue" style="display:flex;align-items:center">完成对应操作后，待办会自动消除；已消除的记录在此保留 7 天。
         <div class="spacer"></div>
         <button class="btn btn-sm" onclick="pageTodos(true);refreshTodoBadge(true)">刷新</button>
         ${isAdmin() ? `<button class="btn btn-sm" style="margin-left:8px" onclick="runTodoCompute()">全量补算</button>` : ''}</div>
@@ -4423,9 +4423,18 @@ const MBR_COLSETS = {
   test: [['bb_test', '黑盒用例'], ['gb_test', '灰盒用例'], ['demo_test', '白盒用例'], ['suite_test', '验证测试集']],
   all: [['bb_dev', '黑盒(开)'], ['bb_test', '黑盒(测)'], ['gb_dev', '灰盒(开)'], ['gb_test', '灰盒(测)'], ['demo_dev', '白盒用例(开)'], ['demo_test', '白盒用例(测)'], ['findings_dev', '白盒问题(开)'], ['suite_dev', '自验测试集'], ['suite_test', '验证测试集'], ['groups_confirmed', '确认修复组'], ['prs_submitted', '录入 PR'], ['prs_authored', 'PR 作者']],
 };
-async function loadMemberStats() {
+// statsQuery 统计页统一库筛选：归属方 + 类型/标签/开发/测试责任人；空条件省略。
+function statsQuery() {
+  const p = new URLSearchParams();
+  const vals = { vendor: PG.statsVendor || '', type: PG.statsType || '', tag: PG.statsTag || '', dev_owner: PG.statsDev || '', test_owner: PG.statsTest || '' };
+  Object.entries(vals).forEach(([k, v]) => { if (v) p.set(k, v); });
+  const q = p.toString();
+  return q ? '?' + q : '';
+}
+async function loadMemberStats(seq = PG.statsSeq) {
   try {
-    const d = await api('/api/stats/members?vendor=' + encodeURIComponent(PG.statsVendor || ''));
+    const d = await api('/api/stats/members' + statsQuery());
+    if (seq !== PG.statsSeq) return; // 只接受最后一次筛选对应的成员统计
     const el = document.getElementById('memberStats');
     if (!el) return;
     const cols = mbrColsFor(PG.statsMbrRole);
@@ -4448,35 +4457,35 @@ function funRow(lbl, n, total, color) {
 }
 async function pageStats() {
   const _s = PG._seq;
+  const seq = PG.statsSeq = (PG.statsSeq || 0) + 1; // 同页连续筛选也只有最后一次请求可写回
   setNav('stats'); setCrumb('数据统计');
   renderIntoS(_s, '<div class="empty">加载中…</div>');
   try {
     PG.statsVendor = PG.statsVendor ?? '';
+    const stType = PG.statsType ?? '', stTag = PG.statsTag ?? '';
+    const stDev = PG.statsDev ?? '', stTest = PG.statsTest ?? '';
     const [f, stLibs] = await Promise.all([
-      api('/api/stats/funnel?vendor=' + encodeURIComponent(PG.statsVendor)),
-      api('/api/libraries'), // 归属方筛选选项
+      api('/api/stats/funnel' + statsQuery()),
+      api('/api/libraries'), // 归属方/类型/标签/责任人筛选选项
     ]);
-    loadMemberStats();
-    // 漏斗合计口径文案：供应商=本方库；平台方按归属方筛选状态
-    const scopeText = isVendor() ? '本方库合计'
-      : PG.statsVendor === '_ours' ? '平台方直管库合计'
-      : PG.statsVendor ? `归属方=${esc((stLibs.find((l) => l.vendor_id === PG.statsVendor) || {}).vendor_name || '')} 合计` : '全部库合计';
+    if (seq !== PG.statsSeq) return;
+    loadMemberStats(seq);
+    // 任一筛选生效时明确为当前筛选合计，避免仅显示归属方造成口径误解。
+    const hasStatsFilter = PG.statsVendor || stType || stTag || stDev || stTest;
+    const scopeText = hasStatsFilter ? '当前筛选合计' : isVendor() ? '本方库合计' : '全部库合计';
     const stVendorItem = !isVendor() ? fItem('归属方', `<select id="st_vendor" style="width:auto"><option value="">全部</option><option value="_ours" ${PG.statsVendor === '_ours' ? 'selected' : ''}>平台方</option>${[...new Map(stLibs.filter((l) => l.vendor_id).map((l) => [l.vendor_id, l.vendor_name]))].map(([id, nm]) => `<option value="${id}" ${PG.statsVendor === id ? 'selected' : ''}>${esc(nm)}</option>`).join('')}</select>`) : '';
     const w = f.whitebox, bb = f.blackbox, gb = f.graybox;
     const green = 'linear-gradient(90deg,var(--ok),#4ade80)';
     const purple = 'linear-gradient(90deg,var(--purple),#a78bfa)';
     const red = 'linear-gradient(90deg,var(--bad),#f87171)';
-    const stType = PG.statsType ?? ''; PG.statsType = stType;
-    const stTag = PG.statsTag ?? ''; PG.statsTag = stTag;
-    // 矩阵行过滤：按库类型/标签（库的维度信息从 stLibs 按名取；漏斗卡为全局合计不受影响）
-    const stLibByName = {}; (stLibs || []).forEach((l) => { stLibByName[l.name] = l; });
-    const matrixFiltered = (f.matrix || []).filter((m) => {
-      const l = stLibByName[m.library] || {};
-      if (stType && l.project_type !== stType) return false;
-      if (stTag && !(l.tags || '').split(',').map((x) => x.trim()).includes(stTag)) return false;
-      return true;
-    });
-    const matrixRows = matrixFiltered.map((m) => `<tr>
+    const stTagOptions = libTagOptions(stLibs);
+    if (stTag && !stTagOptions.includes(stTag)) stTagOptions.push(stTag); // 当前值失效时仍可见，不做隐式残留筛选
+    const ownerOpts = (field, cur, label) => {
+      const values = [...new Set((stLibs || []).map((l) => (l[field] || '').trim()).filter(Boolean))];
+      if (cur && !values.includes(cur)) values.push(cur);
+      return `<option value="">全部${label}</option>${values.sort((a, b) => a.localeCompare(b, 'zh-CN')).map((v) => `<option value="${esc(v)}" ${cur === v ? 'selected' : ''}>${esc(v)}</option>`).join('')}`;
+    };
+    const matrixRows = (f.matrix || []).map((m) => `<tr>
       <td class="lib-col">${esc(m.library)}</td><td class="mono mono-cell">${esc(m.batch_label)}</td>
       <td class="mono">${m.bb_total}</td><td class="mono">${m.gb_total}</td><td class="mono">${m.demo_total}</td><td>${m.found}</td>
       <td>${m.valid}</td>
@@ -4487,11 +4496,18 @@ async function pageStats() {
     renderIntoS(_s, `
       <div class="hint blue" style="display:flex;align-items:center">过程漏斗：扫描 → 确认 → 修复 → 验证 → 合入，黑盒用例 / 灰盒用例 / 白盒用例 / 白盒问题 四线分列，纵览各阶段流转与流失。
         <div class="spacer"></div>
-        ${stVendorItem}
         <a class="btn btn-sm" href="/api/export/blackbox.xlsx?vendor=${encodeURIComponent(PG.statsVendor)}">导出黑盒${PG.statsVendor ? '' : '全量'}</a>
         <a class="btn btn-sm" href="/api/export/graybox.xlsx?vendor=${encodeURIComponent(PG.statsVendor)}" style="margin-left:8px">导出灰盒${PG.statsVendor ? '' : '全量'}</a>
         <a class="btn btn-sm" href="/api/export/demo.xlsx?vendor=${encodeURIComponent(PG.statsVendor)}" style="margin-left:8px">导出Demo${PG.statsVendor ? '' : '全量'}</a>
         <a class="btn btn-sm" href="/api/export/whitebox.xlsx?vendor=${encodeURIComponent(PG.statsVendor)}" style="margin-left:8px">导出白盒${PG.statsVendor ? '' : '全量'}</a></div>
+      <div class="card"><div class="card-b" style="display:flex;gap:12px;flex-wrap:wrap;align-items:center">
+        ${stVendorItem}
+        ${fItem('类型', `<select id="st_type" style="width:auto">${libTypeOpts(stType)}</select>`)}
+        ${fItem('标签', `<select id="st_tag" style="width:auto"><option value="">全部标签</option>${stTagOptions.map((t) => `<option value="${esc(t)}" ${stTag === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>`)}
+        ${fItem('开发责任人', `<select id="st_dev" style="width:auto;max-width:180px">${ownerOpts('dev_owner', stDev, '开发')}</select>`)}
+        ${fItem('测试责任人', `<select id="st_test" style="width:auto;max-width:180px">${ownerOpts('test_owner', stTest, '测试')}</select>`)}
+        <button class="btn btn-sm" id="st_clear">清空筛选</button>
+      </div></div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;align-items:start">
         <div class="card"><div class="card-h"><b>黑盒用例漏斗</b><span class="mono">${bb.total} 用例</span></div><div class="card-b">
           ${funRow('生成用例', bb.total, bb.total)}
@@ -4537,19 +4553,23 @@ async function pageStats() {
       <div class="card" style="grid-column:1/3"><div class="card-h"><b>成员产出</b><span class="mono">双角色确认/执行/验证/录入归因</span><div class="spacer"></div>
       ${['dev','test','all'].map((v) => `<button class="btn btn-sm ${ (PG.statsMbrRole||'all')===v ? 'btn-pri' : ''}" onclick="PG.statsMbrRole='${v}';loadMemberStats()">${{dev:'开发',test:'测试',all:'双角色'}[v]}</button>`).join('')}
     </div><div class="card-b" style="padding:0" id="memberStats"><div class="empty">加载中…</div></div></div>
-      <div class="card"><div class="card-h"><b>按库过程矩阵</b><span class="mono">发现 → 确认 → 用例执行 → 修复 → 验证 → 合入 → 原库通过；前四列为各类型条目数（0=上游该阶段无产物）</span><div class="spacer"></div>
-        <select id="st_type" style="width:auto" onchange="PG.statsType=this.value;pageStats()">${libTypeOpts(stType)}</select>
-        <select id="st_tag" style="width:auto" onchange="PG.statsTag=this.value;pageStats()"><option value="">全部标签</option>${libTagOptions(stLibs).map((t) => `<option value="${esc(t)}" ${stTag === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
-      </div><div class="card-b" style="padding:0">
+      <div class="card"><div class="card-h"><b>按库过程矩阵</b><span class="mono">发现 → 确认 → 用例执行 → 修复 → 验证 → 合入 → 原库通过；前四列为各类型条目数（0=上游该阶段无产物）</span></div><div class="card-b" style="padding:0">
       <div class="tbl-wrap"><table>
         <tr><th>库</th><th>批次</th><th>黑盒</th><th>灰盒</th><th>白盒Demo</th><th>白盒问题</th><th>确认有效</th><th>用例通过(测/开)</th><th>修复完成</th><th>验证通过</th><th>PR/合入</th><th>原库通过</th></tr>
         ${matrixRows || emptyRow(12)}
       </table></div>
       </div></div>`);
-    if (_s !== PG._seq) return;
+    if (_s !== PG._seq || seq !== PG.statsSeq) return;
     const stv = document.getElementById('st_vendor');
     if (stv) stv.onchange = () => { PG.statsVendor = stv.value; pageStats(); };
-  } catch (err) { pageError(err); }
+    [['st_type', 'statsType'], ['st_tag', 'statsTag'], ['st_dev', 'statsDev'], ['st_test', 'statsTest']].forEach(([id, key]) => {
+      document.getElementById(id).onchange = (ev) => { PG[key] = ev.target.value; pageStats(); };
+    });
+    document.getElementById('st_clear').onclick = () => {
+      PG.statsVendor = PG.statsType = PG.statsTag = PG.statsDev = PG.statsTest = '';
+      pageStats();
+    };
+  } catch (err) { if (seq === PG.statsSeq) pageError(err); }
 }
 
 // ==================== 11. admin #/admin（同步 + 登记批次 + 注册库） ====================

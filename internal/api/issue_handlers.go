@@ -22,14 +22,20 @@ func (s *Server) getIssue(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, d)
 }
 
-// statsFunnel GET /api/stats/funnel?vendor=（三线漏斗 + 按库过程矩阵；可见集过滤，vendor 归属方窄化）。
+// statsFunnel GET /api/stats/funnel?vendor=&type=&tag=&dev_owner=&test_owner=（四线漏斗 + 按库过程矩阵；可见集 ∩ 库筛选）。
 func (s *Server) statsFunnel(w http.ResponseWriter, r *http.Request) {
 	sc, err := s.visibleScope(r.Context(), auth.FromContext(r.Context()))
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	sc, err = s.narrowScopeByVendor(r.Context(), sc, r.URL.Query().Get("vendor"))
+	q := r.URL.Query()
+	sc, err = s.narrowScopeByVendor(r.Context(), sc, q.Get("vendor"))
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	sc, err = s.narrowScopeByLibraryFilter(r.Context(), sc, q.Get("type"), q.Get("tag"), q.Get("dev_owner"), q.Get("test_owner"))
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -67,7 +73,7 @@ func (s *Server) allLibraryProgress(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, out)
 }
 
-// statsMembers GET /api/stats/members?from=&to=&vendor=（按人产出统计；可见集过滤 + 归属方窄化；
+// statsMembers GET /api/stats/members?from=&to=&vendor=&type=&tag=&dev_owner=&test_owner=（按人产出统计；可见集 ∩ 库筛选；
 // 供应商视角不做别名归并——人名口径=原始 git id/登录名，权限设计 §10）。
 func (s *Server) statsMembers(w http.ResponseWriter, r *http.Request) {
 	id := auth.FromContext(r.Context())
@@ -76,7 +82,13 @@ func (s *Server) statsMembers(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	sc, err = s.narrowScopeByVendor(r.Context(), sc, r.URL.Query().Get("vendor"))
+	q := r.URL.Query()
+	sc, err = s.narrowScopeByVendor(r.Context(), sc, q.Get("vendor"))
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	sc, err = s.narrowScopeByLibraryFilter(r.Context(), sc, q.Get("type"), q.Get("tag"), q.Get("dev_owner"), q.Get("test_owner"))
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return

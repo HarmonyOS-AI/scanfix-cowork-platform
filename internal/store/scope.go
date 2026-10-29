@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"strings"
 )
 
 // LibScope 可见库集合（权限 G4 §8 契约，防 fail-open）：
@@ -264,6 +265,52 @@ func (s *Store) LibraryIDsByVendorFilter(ctx context.Context, vendor string) ([]
 		return out, rows.Err()
 	}
 	return s.LibraryIDsByVendor(ctx, vendor)
+}
+
+// LibraryIDsByStatsFilter 统计页库维度筛选：类型、单标签、开发/测试责任人组合。
+// 标签按逗号拆分后精确匹配（兼容分隔符两侧空格），空条件不参与过滤；空切片=无匹配。
+func (s *Store) LibraryIDsByStatsFilter(ctx context.Context, typ, tag, devOwner, testOwner string) ([]string, error) {
+	q := `SELECT id, COALESCE(tags,'') FROM libraries WHERE deleted_at IS NULL`
+	args := []any{}
+	if typ = strings.TrimSpace(typ); typ != "" {
+		q += ` AND project_type=?`
+		args = append(args, typ)
+	}
+	if devOwner = strings.TrimSpace(devOwner); devOwner != "" {
+		q += ` AND TRIM(COALESCE(dev_owner,''))=?`
+		args = append(args, devOwner)
+	}
+	if testOwner = strings.TrimSpace(testOwner); testOwner != "" {
+		q += ` AND TRIM(COALESCE(test_owner,''))=?`
+		args = append(args, testOwner)
+	}
+	rows, err := s.DB.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	tag = strings.TrimSpace(tag)
+	out := []string{}
+	for rows.Next() {
+		var id, tags string
+		if err := rows.Scan(&id, &tags); err != nil {
+			return nil, err
+		}
+		if tag != "" {
+			matched := false
+			for _, v := range strings.Split(tags, ",") {
+				if strings.TrimSpace(v) == tag {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
 }
 
 // AssignLibrariesVendor 批量分配/收回/改派库归属（vendorID 空=收回为我方直管）。返回实际变更行数。

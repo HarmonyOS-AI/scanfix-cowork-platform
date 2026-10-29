@@ -69,6 +69,9 @@ var stageOrder = map[string]int{
 // StatsFunnel 全量漏斗统计（遍历全部未删问题做链式派生；规模 < 万级可接受；sc 可见库集合过滤，权限 G4）。
 func (s *Store) StatsFunnel(ctx context.Context, sc LibScope) (*FunnelStats, error) {
 	fs := &FunnelStats{Matrix: []MatrixRow{}}
+	if sc.Scoped && len(sc.IDs) == 0 {
+		return fs, nil // 空交集直接零统计，避免 loadChainsBatch 把空切片当全量加载
+	}
 
 	// 可见集内全部未删问题（带批次/库归属）
 	fArgs := []any{}
@@ -563,9 +566,15 @@ func (s *Store) AllLibraryProgress(ctx context.Context, sc LibScope) (map[string
 		table string
 		set   func(p *LibraryProgress, tested, deved, testFail, libIssue int)
 	}{
-		{"whitebox_demos", func(p *LibraryProgress, a, b, c, d int) { p.DemoTested, p.DemoDeved, p.DemoTestFail, p.DemoLibIssue = a, b, c, d }},
-		{"blackbox_cases", func(p *LibraryProgress, a, b, c, d int) { p.BbTested, p.BbDeved, p.BbTestFail, p.BbLibIssue = a, b, c, d }},
-		{"graybox_cases", func(p *LibraryProgress, a, b, c, d int) { p.GbTested, p.GbDeved, p.GbTestFail, p.GbLibIssue = a, b, c, d }},
+		{"whitebox_demos", func(p *LibraryProgress, a, b, c, d int) {
+			p.DemoTested, p.DemoDeved, p.DemoTestFail, p.DemoLibIssue = a, b, c, d
+		}},
+		{"blackbox_cases", func(p *LibraryProgress, a, b, c, d int) {
+			p.BbTested, p.BbDeved, p.BbTestFail, p.BbLibIssue = a, b, c, d
+		}},
+		{"graybox_cases", func(p *LibraryProgress, a, b, c, d int) {
+			p.GbTested, p.GbDeved, p.GbTestFail, p.GbLibIssue = a, b, c, d
+		}},
 	} {
 		r2, err := s.DB.QueryContext(ctx, `SELECT b.library_id,
 			COALESCE(SUM(CASE WHEN COALESCE(x.test_result,'待测试')!='待测试' THEN 1 ELSE 0 END),0),

@@ -628,7 +628,7 @@ paths:
   /api/stats/funnel:
     get:
       tags: [统计]
-      summary: 三线漏斗 + 按库过程矩阵（口径见设计 6.2）
+      summary: 四线漏斗 + 按库过程矩阵（口径见设计 6.2；?vendor=&type=rn|flutter|sdk&tag=&dev_owner=&test_owner= 组合筛选，均与可见库范围求交集）
       responses:
         '200': { description: '{whitebox,demo,blackbox,graybox,matrix}；用例三线含 fix_done/verified/merged/upstream_passed 尾段分档' }
   /api/libraries/{id}/progress:
@@ -767,7 +767,7 @@ paths:
   /api/stats/members:
     get:
       tags: [统计]
-      summary: 按人产出统计（?from=&to= Unix 秒；聚合确认/执行/验证/组确认/PR 录入归因列）
+      summary: 按人产出统计（?from=&to= Unix 秒；?vendor=&type=rn|flutter|sdk&tag=&dev_owner=&test_owner= 与漏斗共用库筛选；聚合确认/执行/验证/组确认/PR 录入归因列）
       responses:
         '200': { description: '{username: {...}}' }
   /api/todos/count:

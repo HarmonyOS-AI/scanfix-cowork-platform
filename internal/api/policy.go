@@ -25,8 +25,26 @@ func (s *Server) visibleScope(ctx context.Context, id *auth.Identity) (store.Lib
 	return store.LibScope{IDs: ids, Scoped: true}, nil
 }
 
+// intersectScopeIDs 可见集 ∩ 筛选库集；空交集保持 Scoped=true，防 fail-open。
+func intersectScopeIDs(sc store.LibScope, ids []string) store.LibScope {
+	if !sc.Scoped {
+		return store.LibScope{IDs: ids, Scoped: true}
+	}
+	allow := make(map[string]bool, len(sc.IDs))
+	for _, id := range sc.IDs {
+		allow[id] = true
+	}
+	out := []string{}
+	for _, id := range ids {
+		if allow[id] {
+			out = append(out, id)
+		}
+	}
+	return store.LibScope{IDs: out, Scoped: true}
+}
+
 // narrowScopeByVendor 归属方筛选（统计页）：vendor 非空时把可见集 ∩ 归属库集。
-// ''=不窄化；'_ours'=平台方直管库；其余=供应商 ID。空交集 → 恒假空集（防 fail-open）。
+// ”=不窄化；'_ours'=平台方直管库；其余=供应商 ID。空交集 → 恒假空集（防 fail-open）。
 func (s *Server) narrowScopeByVendor(ctx context.Context, sc store.LibScope, vendor string) (store.LibScope, error) {
 	if vendor == "" {
 		return sc, nil
@@ -35,20 +53,19 @@ func (s *Server) narrowScopeByVendor(ctx context.Context, sc store.LibScope, ven
 	if err != nil {
 		return sc, err
 	}
-	if sc.Scoped { // 供应商：交集
-		allow := make(map[string]bool, len(sc.IDs))
-		for _, id := range sc.IDs {
-			allow[id] = true
-		}
-		out := []string{}
-		for _, id := range ids {
-			if allow[id] {
-				out = append(out, id)
-			}
-		}
-		return store.LibScope{IDs: out, Scoped: true}, nil
+	return intersectScopeIDs(sc, ids), nil
+}
+
+// narrowScopeByLibraryFilter 统计页库维度筛选：类型/标签/开发/测试责任人与原可见集求交集。
+func (s *Server) narrowScopeByLibraryFilter(ctx context.Context, sc store.LibScope, typ, tag, devOwner, testOwner string) (store.LibScope, error) {
+	if typ == "" && tag == "" && devOwner == "" && testOwner == "" {
+		return sc, nil
 	}
-	return store.LibScope{IDs: ids, Scoped: true}, nil
+	ids, err := s.st.LibraryIDsByStatsFilter(ctx, typ, tag, devOwner, testOwner)
+	if err != nil {
+		return sc, err
+	}
+	return intersectScopeIDs(sc, ids), nil
 }
 
 // scopeKind 路径参数对象的形态（resolveScope 按形态解析到库）。
@@ -231,7 +248,7 @@ func (s *Server) roleGate(ctx context.Context, r *http.Request, id *auth.Identit
 }
 
 // sameLibraryOrDeny 多对象同库规则（G3 §8）：路径中的主对象（pathKind）与第二对象
-//（otherKind+otherID，body/第二路径参数携带）必须解析到同一 library，任一不符 403 + authz_deny。
+// （otherKind+otherID，body/第二路径参数携带）必须解析到同一 library，任一不符 403 + authz_deny。
 // 返回 false 时已写响应。
 func (s *Server) sameLibraryOrDeny(w http.ResponseWriter, r *http.Request, id *auth.Identity, pathKind, otherKind scopeKind, otherID string) bool {
 	mainLib, found, err := s.resolveScopeLib(r.Context(), r, pathKind)
