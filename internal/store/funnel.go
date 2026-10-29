@@ -482,101 +482,57 @@ func (s *Store) AllLibraryProgress(ctx context.Context, sc LibScope) (map[string
 		}
 		return r.Err()
 	}
-	if err := q(`SELECT b.library_id, COUNT(*) FROM whitebox_findings f
-		JOIN scan_batches b ON b.id=f.batch_id AND b.deleted_at IS NULL
-		WHERE f.deleted_at IS NULL GROUP BY b.library_id`,
-		func(id string, n int) { out[id].FindingsTotal = n }); err != nil {
+	// 白盒问题一次条件聚合，替代总数/已确认/有效三轮扫描。
+	frows, err := s.DB.QueryContext(ctx, `SELECT b.library_id, COUNT(*),
+		COALESCE(SUM(CASE WHEN f.dev_confirmed_at IS NOT NULL THEN 1 ELSE 0 END),0),
+		COALESCE(SUM(CASE WHEN f.dev_verdict='是问题' THEN 1 ELSE 0 END),0)
+		FROM whitebox_findings f JOIN scan_batches b ON b.id=f.batch_id AND b.deleted_at IS NULL
+		WHERE f.deleted_at IS NULL GROUP BY b.library_id`)
+	if err != nil {
 		return nil, err
 	}
-	if err := q(`SELECT b.library_id, COUNT(*) FROM whitebox_findings f
-		JOIN scan_batches b ON b.id=f.batch_id AND b.deleted_at IS NULL
-		WHERE f.deleted_at IS NULL AND f.dev_confirmed_at IS NOT NULL
-		GROUP BY b.library_id`, func(id string, n int) { out[id].FindingsConfirmed = n }); err != nil {
-		return nil, err
-	}
-	if err := q(`SELECT b.library_id, COUNT(*) FROM whitebox_findings f
-		JOIN scan_batches b ON b.id=f.batch_id AND b.deleted_at IS NULL
-		WHERE f.deleted_at IS NULL AND f.dev_verdict='是问题'
-		GROUP BY b.library_id`, func(id string, n int) { out[id].FindingsValid = n }); err != nil {
-		return nil, err
-	}
-	// 用例三表：总数 / 开发通过 / 测试通过 / 待测试（按表分派到四类条目字段 + 合计；待测试供统计卡随筛选聚合）
-	for _, tt := range []struct {
-		table string
-		set   func(p *LibraryProgress, kind string, n int)
-	}{
-		{"whitebox_demos", func(p *LibraryProgress, k string, n int) {
-			if k == "total" {
-				p.DemoTotal = n
-			} else if k == "dev" {
-				p.DemoDev = n
-			} else if k == "test" {
-				p.DemoTest = n
-			} else {
-				p.DemoPending = n
-			}
-		}},
-		{"blackbox_cases", func(p *LibraryProgress, k string, n int) {
-			if k == "total" {
-				p.BbTotal = n
-			} else if k == "dev" {
-				p.BbDev = n
-			} else if k == "test" {
-				p.BbTest = n
-			} else {
-				p.BbPending = n
-			}
-		}},
-		{"graybox_cases", func(p *LibraryProgress, k string, n int) {
-			if k == "total" {
-				p.GbTotal = n
-			} else if k == "dev" {
-				p.GbDev = n
-			} else if k == "test" {
-				p.GbTest = n
-			} else {
-				p.GbPending = n
-			}
-		}},
-	} {
-		for _, qq := range []struct{ cond, kind string }{
-			{"", "total"}, {" AND x.dev_result='通过'", "dev"}, {" AND x.test_result='通过'", "test"},
-			{" AND COALESCE(x.test_result,'待测试')='待测试'", "pending"},
-		} {
-			if err := q(`SELECT b.library_id, COUNT(*) FROM `+tt.table+` x
-				JOIN scan_batches b ON b.id=x.batch_id AND b.deleted_at IS NULL
-				WHERE x.deleted_at IS NULL`+qq.cond+` GROUP BY b.library_id`,
-				func(id string, n int) {
-					tt.set(out[id], qq.kind, n)
-					switch qq.kind {
-					case "total":
-						out[id].CaseTotal += n
-					case "dev":
-						out[id].CaseDevPass += n
-					case "test":
-						out[id].CaseTestPass += n
-					}
-				}); err != nil {
-				return nil, err
-			}
+	for frows.Next() {
+		var id string
+		var total, confirmed, valid int
+		if err := frows.Scan(&id, &total, &confirmed, &valid); err != nil {
+			frows.Close()
+			return nil, err
+		}
+		if p, ok := out[id]; ok {
+			p.FindingsTotal, p.FindingsConfirmed, p.FindingsValid = total, confirmed, valid
 		}
 	}
-	// 用例两行三列口径补充：已测/已确认/不通过/库问题（与 LibraryProgress 同口径）
+	if err := frows.Err(); err != nil {
+		frows.Close()
+		return nil, err
+	}
+	frows.Close()
+	// 每类用例一次条件聚合，同时产出基础计数和两行三列口径，替代每表五轮扫描。
+	type caseAgg struct {
+		total, devPass, testPass, pending int
+		tested, deved, testFail, libIssue int
+	}
 	for _, tt := range []struct {
 		table string
-		set   func(p *LibraryProgress, tested, deved, testFail, libIssue int)
+		set   func(*LibraryProgress, caseAgg)
 	}{
-		{"whitebox_demos", func(p *LibraryProgress, a, b, c, d int) {
-			p.DemoTested, p.DemoDeved, p.DemoTestFail, p.DemoLibIssue = a, b, c, d
+		{"whitebox_demos", func(p *LibraryProgress, a caseAgg) {
+			p.DemoTotal, p.DemoDev, p.DemoTest, p.DemoPending = a.total, a.devPass, a.testPass, a.pending
+			p.DemoTested, p.DemoDeved, p.DemoTestFail, p.DemoLibIssue = a.tested, a.deved, a.testFail, a.libIssue
 		}},
-		{"blackbox_cases", func(p *LibraryProgress, a, b, c, d int) {
-			p.BbTested, p.BbDeved, p.BbTestFail, p.BbLibIssue = a, b, c, d
+		{"blackbox_cases", func(p *LibraryProgress, a caseAgg) {
+			p.BbTotal, p.BbDev, p.BbTest, p.BbPending = a.total, a.devPass, a.testPass, a.pending
+			p.BbTested, p.BbDeved, p.BbTestFail, p.BbLibIssue = a.tested, a.deved, a.testFail, a.libIssue
 		}},
-		{"graybox_cases", func(p *LibraryProgress, a, b, c, d int) {
-			p.GbTested, p.GbDeved, p.GbTestFail, p.GbLibIssue = a, b, c, d
+		{"graybox_cases", func(p *LibraryProgress, a caseAgg) {
+			p.GbTotal, p.GbDev, p.GbTest, p.GbPending = a.total, a.devPass, a.testPass, a.pending
+			p.GbTested, p.GbDeved, p.GbTestFail, p.GbLibIssue = a.tested, a.deved, a.testFail, a.libIssue
 		}},
 	} {
-		r2, err := s.DB.QueryContext(ctx, `SELECT b.library_id,
+		r2, err := s.DB.QueryContext(ctx, `SELECT b.library_id, COUNT(*),
+			COALESCE(SUM(CASE WHEN x.dev_result='通过' THEN 1 ELSE 0 END),0),
+			COALESCE(SUM(CASE WHEN x.test_result='通过' THEN 1 ELSE 0 END),0),
+			COALESCE(SUM(CASE WHEN COALESCE(x.test_result,'待测试')='待测试' THEN 1 ELSE 0 END),0),
 			COALESCE(SUM(CASE WHEN COALESCE(x.test_result,'待测试')!='待测试' THEN 1 ELSE 0 END),0),
 			COALESCE(SUM(CASE WHEN COALESCE(x.dev_result,'待测试')!='待测试' THEN 1 ELSE 0 END),0),
 			COALESCE(SUM(CASE WHEN x.test_result='不通过' THEN 1 ELSE 0 END),0),
@@ -588,14 +544,21 @@ func (s *Store) AllLibraryProgress(ctx context.Context, sc LibScope) (map[string
 		}
 		for r2.Next() {
 			var id string
-			var a, b, c, d int
-			if err := r2.Scan(&id, &a, &b, &c, &d); err != nil {
+			var a caseAgg
+			if err := r2.Scan(&id, &a.total, &a.devPass, &a.testPass, &a.pending, &a.tested, &a.deved, &a.testFail, &a.libIssue); err != nil {
 				r2.Close()
 				return nil, err
 			}
 			if p, ok := out[id]; ok {
-				tt.set(p, a, b, c, d)
+				tt.set(p, a)
+				p.CaseTotal += a.total
+				p.CaseDevPass += a.devPass
+				p.CaseTestPass += a.testPass
 			}
+		}
+		if err := r2.Err(); err != nil {
+			r2.Close()
+			return nil, err
 		}
 		r2.Close()
 	}

@@ -479,7 +479,7 @@ paths:
   /api/stats:
     get:
       tags: [统计]
-      summary: 概览统计
+      summary: 概览统计（5 秒短缓存，业务写后失效，后台直写最多延迟 5 秒）
       responses:
         '200': { description: 统计对象 }
   /api/batches/{id}/cases:
@@ -628,7 +628,7 @@ paths:
   /api/stats/funnel:
     get:
       tags: [统计]
-      summary: 四线漏斗 + 按库过程矩阵（口径见设计 6.2；?vendor=&type=rn|flutter|sdk&tag=&dev_owner=&test_owner= 组合筛选，均与可见库范围求交集）
+      summary: 四线漏斗 + 按库过程矩阵（口径见设计 6.2；?vendor=&type=rn|flutter|sdk&tag=&dev_owner=&test_owner= 组合筛选，均与可见库范围求交集；5 秒短缓存、写后失效）
       responses:
         '200': { description: '{whitebox,demo,blackbox,graybox,matrix}；用例三线含 fix_done/verified/merged/upstream_passed 尾段分档' }
   /api/libraries/{id}/progress:
@@ -767,7 +767,7 @@ paths:
   /api/stats/members:
     get:
       tags: [统计]
-      summary: 按人产出统计（?from=&to= Unix 秒；?vendor=&type=rn|flutter|sdk&tag=&dev_owner=&test_owner= 与漏斗共用库筛选；聚合确认/执行/验证/组确认/PR 录入归因列）
+      summary: 按人产出统计（?from=&to= Unix 秒；?vendor=&type=rn|flutter|sdk&tag=&dev_owner=&test_owner= 与漏斗共用库筛选；聚合确认/执行/验证/组确认/PR 录入归因列；5 秒短缓存、写后失效）
       responses:
         '200': { description: '{username: {...}}' }
   /api/todos/count:
@@ -804,7 +804,7 @@ paths:
   /api/libraries-progress:
     get:
       tags: [统计]
-      summary: 全库进度一次返回（工作台用，消灭 N+1）
+      summary: 全库进度一次返回（工作台用，条件聚合 + 5 秒短缓存，业务写后失效）
       responses:
         '200': { description: '{library_id: {...}}' }
   /api/batches:

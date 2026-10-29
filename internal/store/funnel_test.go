@@ -5,6 +5,7 @@ package store_test
 
 import (
 	"context"
+	"reflect"
 	"testing"
 
 	"scanfix/internal/store"
@@ -127,7 +128,7 @@ func TestLibraryProgressCaseTriple(t *testing.T) {
 		t.Fatal(err)
 	}
 	ap := all[libID]
-	if ap == nil || ap.DemoTested != 1 || ap.DemoDeved != 1 || ap.DemoTestFail != 1 || ap.DemoLibIssue != 1 {
-		t.Fatalf("AllLibraryProgress 口径异常: %+v", ap)
+	if !reflect.DeepEqual(p, ap) {
+		t.Fatalf("AllLibraryProgress 与单库全字段口径不一致:\nsingle=%+v\nall=%+v", p, ap)
 	}
 }

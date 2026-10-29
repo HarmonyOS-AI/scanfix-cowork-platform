@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"strings"
 
@@ -453,7 +454,9 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	out, err := s.st.Stats(r.Context(), sc)
+	out, err := s.cachedValue(r.Context(), "stats:"+scopeCacheKey(sc), statsCacheTTL, func(loadCtx context.Context) (any, error) {
+		return s.st.Stats(loadCtx, sc)
+	})
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return

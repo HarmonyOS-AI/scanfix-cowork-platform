@@ -33,6 +33,11 @@ type Server struct {
 	pc          *precheck.Prechecker
 	webFS       fs.FS
 	openapiSpec []byte
+
+	cacheMu            sync.Mutex
+	responseCache      map[string]responseCacheEntry
+	responseInflight   map[string]*responseCacheCall
+	responseCacheEpoch uint64
 }
 
 // NewServer 创建 API server。webRoot 是内嵌前端的子文件系统(根为 web/)；

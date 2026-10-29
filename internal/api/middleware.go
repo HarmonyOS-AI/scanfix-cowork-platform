@@ -73,13 +73,14 @@ func (s *Server) chain(h http.Handler) http.Handler {
 	return securityHeaders(s.withRequestID(s.accessLog(gzipMiddleware(s.recoverPanic(s.invalidateTodosOnWrite(h))))))
 }
 
-// invalidateTodosOnWrite 任意业务写请求后清空本 Store 的待办短缓存。
-// 不逐项维护失效规则，避免新增操作漏接导致已完成待办残留；失败请求也清空，代价仅是下一读重算。
+// invalidateTodosOnWrite 任意业务写请求后清空本 Store 的待办与统计短缓存。
+// 不逐项维护失效规则，避免新增操作漏接导致已完成待办/旧统计残留；失败请求也清空，代价仅是下一读重算。
 func (s *Server) invalidateTodosOnWrite(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		next.ServeHTTP(w, r)
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
 			s.st.InvalidateTodoCache()
+			s.invalidateResponseCache()
 		}
 	})
 }

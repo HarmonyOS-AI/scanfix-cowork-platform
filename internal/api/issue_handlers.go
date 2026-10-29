@@ -2,6 +2,8 @@
 package api
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 
 	"scanfix/internal/auth"
@@ -40,7 +42,9 @@ func (s *Server) statsFunnel(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	out, err := s.st.StatsFunnel(r.Context(), sc)
+	out, err := s.cachedValue(r.Context(), "funnel:"+scopeCacheKey(sc), statsCacheTTL, func(loadCtx context.Context) (any, error) {
+		return s.st.StatsFunnel(loadCtx, sc)
+	})
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -65,7 +69,9 @@ func (s *Server) allLibraryProgress(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	out, err := s.st.AllLibraryProgress(r.Context(), sc)
+	out, err := s.cachedValue(r.Context(), "progress:"+scopeCacheKey(sc), statsCacheTTL, func(loadCtx context.Context) (any, error) {
+		return s.st.AllLibraryProgress(loadCtx, sc)
+	})
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -95,7 +101,11 @@ func (s *Server) statsMembers(w http.ResponseWriter, r *http.Request) {
 	}
 	from := int64(intQuery(r, "from", 0))
 	to := int64(intQuery(r, "to", 0))
-	out, err := s.st.StatsMembers(r.Context(), from, to, sc, !id.IsVendor())
+	mergeAlias := !id.IsVendor()
+	key := fmt.Sprintf("members:%s:%d:%d:%t", scopeCacheKey(sc), from, to, mergeAlias)
+	out, err := s.cachedValue(r.Context(), key, statsCacheTTL, func(loadCtx context.Context) (any, error) {
+		return s.st.StatsMembers(loadCtx, from, to, sc, mergeAlias)
+	})
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return

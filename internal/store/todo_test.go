@@ -332,6 +332,57 @@ func TestRefreshUserTodosShortCache(t *testing.T) {
 	if seen <= 1 {
 		t.Fatal("失效后应立即重算并刷新 last_seen_at")
 	}
+	// 实际重算但 last_seen 很新时，不应重复写库；哨兵设为未来值，旧实现会把它改回当前时间。
+	if _, err := s.DB.Exec(`UPDATE todo_items SET last_seen_at=4000000000 WHERE username='devA' AND type='D2' AND status='open'`); err != nil {
+		t.Fatal(err)
+	}
+	s.InvalidateTodoCache()
+	if err := s.RefreshUserTodos(ctx, "devA"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DB.QueryRow(`SELECT last_seen_at FROM todo_items WHERE username='devA' AND type='D2' AND status='open'`).Scan(&seen); err != nil {
+		t.Fatal(err)
+	}
+	if seen != 4000000000 {
+		t.Fatalf("候选未变化且 last_seen 很新时不应重复写入，实际 %d", seen)
+	}
+}
+
+// TestRefreshUserTodosSharedCandidates 同一短窗口内，不同用户复用全库候选，不各自全量重算。
+func TestRefreshUserTodosSharedCandidates(t *testing.T) {
+	s := newTestStore(t)
+	libID, batchID := libAndBatch(t, s)
+	mustTodoUser(t, s, "devA", "ours", "dev", "")
+	mustTodoUser(t, s, "testA", "ours", "test", "")
+	if _, err := s.DB.Exec(`UPDATE libraries SET dev_owner='devA', test_owner='testA' WHERE id=?`, libID); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	fid := mustFinding(t, s, batchID, "C03-SHARED")
+	if _, err := s.DevConfirm(ctx, fid, "是问题", "崩溃", "L1", "", "", "", "", "", "", "", "devA"); err != nil {
+		t.Fatal(err)
+	}
+	mustDemoCase(t, s, batchID, "BUG-DEMO-SHARED-1")
+	if err := s.RefreshUserTodos(ctx, "devA"); err != nil {
+		t.Fatal(err)
+	}
+	// 候选缓存生成后新增一条用例：另一用户本窗口内仍复用首轮候选，失效后才看到新用例。
+	if _, err := s.DB.Exec(`INSERT INTO whitebox_demos(id,batch_id,case_key,title) VALUES('shared-2',?,'BUG-DEMO-SHARED-2','第二条')`, batchID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RefreshUserTodos(ctx, "testA"); err != nil {
+		t.Fatal(err)
+	}
+	if got := todoCountOf(t, s, "testA", "T1"); got != 1 {
+		t.Fatalf("不同用户应复用首轮候选，T1=1，实际 %d", got)
+	}
+	s.InvalidateTodoCache()
+	if err := s.RefreshUserTodos(ctx, "testA"); err != nil {
+		t.Fatal(err)
+	}
+	if got := todoCountOf(t, s, "testA", "T1"); got != 2 {
+		t.Fatalf("失效后应重新生成候选，T1=2，实际 %d", got)
+	}
 }
 
 // TestTodoRevokeReopen 撤销执行回归（二次评审 R1）：执行→D3 出现/T1 消除；撤销为「待测试」→ D3 消除、T1 重开。

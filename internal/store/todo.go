@@ -29,7 +29,16 @@ type todoCacheKey struct {
 
 var todoFresh = map[todoCacheKey]time.Time{}
 
-// InvalidateTodoCache 清空本 Store 的待办短缓存；正在执行的重算不受影响。
+// 全库候选也按 Store 共享 5 秒：不同用户不再各自扫描同一批业务表。
+type todoSharedCandidateCache struct {
+	st    *Store
+	at    time.Time
+	cands map[string][]todoCandidate
+}
+
+var todoShared *todoSharedCandidateCache
+
+// InvalidateTodoCache 清空本 Store 的个人结果与全库候选短缓存；正在执行的重算不受影响。
 func (s *Store) InvalidateTodoCache() {
 	todoMu.Lock()
 	defer todoMu.Unlock()
@@ -37,6 +46,9 @@ func (s *Store) InvalidateTodoCache() {
 		if k.st == s {
 			delete(todoFresh, k)
 		}
+	}
+	if todoShared != nil && todoShared.st == s {
+		todoShared = nil
 	}
 }
 
@@ -170,7 +182,28 @@ func (s *Store) ComputeTodos(ctx context.Context) (map[string][3]int, error) {
 	return stats, nil
 }
 
-// RefreshUserTodos 读时重算本人待办；5 秒内的连续读复用首轮结果，写后失效保证操作反馈及时。
+// sharedTodoCandidates 返回短窗口内的全库候选；调用方必须持有 todoMu。
+func (s *Store) sharedTodoCandidates(ctx context.Context) (map[string][]todoCandidate, error) {
+	if todoShared != nil && todoShared.st == s && time.Since(todoShared.at) < todoCacheTTL {
+		return todoShared.cands, nil
+	}
+	a, err := s.newTodoAssigner(ctx)
+	if err != nil {
+		return nil, err
+	}
+	libs, err := s.todoLibraries(ctx)
+	if err != nil {
+		return nil, err
+	}
+	cands, err := s.todoCandidates(ctx, a, libs)
+	if err != nil {
+		return nil, err
+	}
+	todoShared = &todoSharedCandidateCache{st: s, at: time.Now(), cands: cands}
+	return cands, nil
+}
+
+// RefreshUserTodos 读时重算本人待办；个人结果与全库候选均有 5 秒短缓存，写后失效。
 // 候选生成同全量口径，但只对当前用户的行做 diff，其他用户的待办不受影响。
 // 全程持 todoMu 与全量轮次互斥；同用户并发重算 single-flight 去重。
 func (s *Store) RefreshUserTodos(ctx context.Context, username string) error {
@@ -201,29 +234,19 @@ func (s *Store) RefreshUserTodos(ctx context.Context, username string) error {
 	}()
 	todoMu.Lock() // 与全量轮次互斥（防旧快照覆盖新状态）
 	defer todoMu.Unlock()
-	a, err := s.newTodoAssigner(ctx)
+	cands, err := s.sharedTodoCandidates(ctx)
 	if err != nil {
 		return err
 	}
-	libs, err := s.todoLibraries(ctx)
-	if err != nil {
-		return err
-	}
-	cands, err := s.todoCandidates(ctx, a, libs)
-	if err != nil {
-		return err
-	}
-	for typ, cs := range cands {
-		mine := cs[:0]
+	for _, typ := range []string{"D1", "D2", "D3", "D4", "D5", "D6", "T1", "T2", "T3", "R1", "R2", "R3", "A1"} {
+		cs := cands[typ]
+		mine := make([]todoCandidate, 0, len(cs)) // 不复写共享候选切片，其他用户仍需使用
 		for _, c := range cs {
 			if c.username == username {
 				mine = append(mine, c)
 			}
 		}
-		cands[typ] = mine
-	}
-	for _, typ := range []string{"D1", "D2", "D3", "D4", "D5", "D6", "T1", "T2", "T3", "R1", "R2", "R3", "A1"} {
-		if _, err := s.applyTodoType(ctx, typ, cands[typ], username); err != nil {
+		if _, err := s.applyTodoType(ctx, typ, mine, username); err != nil {
 			return fmt.Errorf("待办类型 %s 实时重算失败: %w", typ, err)
 		}
 	}
@@ -236,11 +259,6 @@ func (s *Store) RefreshUserTodos(ctx context.Context, username string) error {
 func (s *Store) applyTodoType(ctx context.Context, typ string, cs []todoCandidate, onlyUser string) ([3]int, error) {
 	var out [3]int
 	now := time.Now().Unix()
-	tx, err := s.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return out, err
-	}
-	defer tx.Rollback()
 	existing := map[string]string{} // dedup_key → id
 	q := `SELECT dedup_key, id FROM todo_items WHERE type=? AND status='open'`
 	args := []any{typ}
@@ -248,7 +266,7 @@ func (s *Store) applyTodoType(ctx context.Context, typ string, cs []todoCandidat
 		q += ` AND username=?`
 		args = append(args, onlyUser)
 	}
-	rows, err := tx.QueryContext(ctx, q, args...)
+	rows, err := s.DB.QueryContext(ctx, q, args...)
 	if err != nil {
 		return out, err
 	}
@@ -261,6 +279,14 @@ func (s *Store) applyTodoType(ctx context.Context, typ string, cs []todoCandidat
 		existing[k] = id
 	}
 	rows.Close()
+	if len(existing) == 0 && len(cs) == 0 {
+		return out, nil // 空类型不开 immediate 事务，避免无意义写锁
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return out, err
+	}
+	defer tx.Rollback()
 	seen := map[string]bool{}
 	for _, c := range cs {
 		k := c.dedup()
@@ -269,8 +295,9 @@ func (s *Store) applyTodoType(ctx context.Context, typ string, cs []todoCandidat
 		}
 		seen[k] = true
 		if _, ok := existing[k]; ok {
-			// 仍存：刷 last_seen + 同步标题/链接（规则文案或跳转目标调整后，旧行不残留旧链接）
-			if _, err := tx.ExecContext(ctx, `UPDATE todo_items SET last_seen_at=?, title=?, link=? WHERE id=?`, now, c.title, c.link, existing[k]); err != nil {
+			// 仍存：标题/链接变化立即同步；last_seen 最多每分钟写一次，避免读接口反复产生相同写入。
+			if _, err := tx.ExecContext(ctx, `UPDATE todo_items SET last_seen_at=?, title=?, link=?
+				WHERE id=? AND (last_seen_at<=? OR title<>? OR link<>?)`, now, c.title, c.link, existing[k], now-60, c.title, c.link); err != nil {
 				return out, err
 			}
 			out[1]++
