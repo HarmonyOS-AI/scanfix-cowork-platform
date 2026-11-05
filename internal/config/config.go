@@ -29,31 +29,31 @@ type Token struct {
 
 // Git 拉取私仓所需的 GitCode 凭证与 mirror 存放位置。
 type Git struct {
-	Username   string `json:"username"`    // GitCode 用户名（https 拉取用）
-	Token      string `json:"token"`       // GitCode Access Token
+	Username   string `json:"username"` // GitCode 用户名（https 拉取用）
+	Token      string `json:"token"`    // GitCode Access Token
 	ReposDir   string `json:"repos_dir"`
 	BlobFilter string `json:"blob_filter"` // partial clone blob 过滤器，默认 blob:limit=1m（HAP/LFS 实体等大 blob 不落地）；"off" 禁用
 }
 
 // Sync 定时同步参数。
 type Sync struct {
-	IntervalMinutes       int    `json:"interval_minutes"`        // 定时拉取周期（分钟），<=0 关闭；daily_time 非空时被定点调度取代
-	DailyTime             string `json:"daily_time"`              // 每天定点同步（本地时间 HH:MM，如 "02:30"；非空则忽略 interval_minutes 周期，手动同步不受影响）
-	RoundTimeoutMinutes   int    `json:"round_timeout_minutes"`   // 单轮全量同步预算（分钟），<=0 默认 120
-	Concurrency           int    `json:"concurrency"`             // 多库并行拉取上限
-	ExcludePrefixes       string `json:"exclude_prefixes"`        // 修复 commit 识别时排除的 message 前缀（逗号分隔）
-	ExcludeAuthors        string `json:"exclude_authors"`         // 排除的作者 email（逗号分隔，如 vodscan@local 工具提交）
-	PRAutoPull            bool   `json:"pr_auto_pull"`            // 同步末尾自动拉取原库 PR（二期白名单方案）
-	PRAuthorWhitelist     string `json:"pr_author_whitelist"`     // PR 作者白名单（GitCode login，逗号分隔；空=不过滤）。非白名单作者的自动 PR 不收且清理；人工录入不受限
-	PRSinceDays           int    `json:"pr_since_days"`           // >0 时只收「最近 N 天创建的」+ 全部 open 的 PR；0=按库登记时间过滤
-	AllBranches           *bool  `json:"all_branches"`            // 全分支增量收集（fix_* 等修复分支/版本基分支直推的修复也入池），默认 true
-	CommitAuthorWhitelist string `json:"commit_author_whitelist"` // 修复 commit 作者白名单（author name 或 email，逗号分隔；空=不过滤）。非白名单作者的 commit 不入池且同步时清理存量
-	CommitScan            *bool  `json:"commit_scan"`             // 老 B 仓 commit 扫描建组总开关，默认 false（PR 驱动后关闭，spec D4）
-	PRGrouping            *bool  `json:"pr_grouping"`             // PR 驱动建组（默认开；关=只收 PR 不建组，纯观察）
-	AutoDiscover          bool   `json:"auto_discover"`           // 组织仓+日期分支自动发现注册（待人工确认，编辑保存即确认），默认关
-	DiscoverOrg           string `json:"discover_org"`            // 自动发现的 GitCode 组织（默认 example-scan）
-	DiscoverExclude       string `json:"discover_exclude"`        // 自动发现排除的仓名（逗号分隔，如测试用例仓等非扫描对象）
-	PRPullTimes           []string `json:"pr_pull_times"`          // PR 独立定时拉取时点（本地时间 HH:MM 列表，如 08:05/09:05.../22:05；空=仅随全量同步，2026-10-28 用户定）
+	IntervalMinutes       int      `json:"interval_minutes"`        // 定时拉取周期（分钟），<=0 关闭；daily_time 非空时被定点调度取代
+	DailyTime             string   `json:"daily_time"`              // 每天定点同步（本地时间 HH:MM，如 "02:30"；非空则忽略 interval_minutes 周期，手动同步不受影响）
+	RoundTimeoutMinutes   int      `json:"round_timeout_minutes"`   // 单轮全量同步预算（分钟），<=0 默认 120
+	Concurrency           int      `json:"concurrency"`             // 多库并行拉取上限
+	ExcludePrefixes       string   `json:"exclude_prefixes"`        // 修复 commit 识别时排除的 message 前缀（逗号分隔）
+	ExcludeAuthors        string   `json:"exclude_authors"`         // 排除的作者 email（逗号分隔，如 vodscan@local 工具提交）
+	PRAutoPull            bool     `json:"pr_auto_pull"`            // 同步末尾自动拉取原库 PR（二期白名单方案）
+	PRAuthorWhitelist     string   `json:"pr_author_whitelist"`     // PR 作者白名单（GitCode login，逗号分隔；空=不过滤）。非白名单作者的自动 PR 不收且清理；人工录入不受限
+	PRSinceDays           int      `json:"pr_since_days"`           // >0 时只收「最近 N 天创建的」+ 全部 open 的 PR；0=按库登记时间过滤
+	AllBranches           *bool    `json:"all_branches"`            // 全分支增量收集（fix_* 等修复分支/版本基分支直推的修复也入池），默认 true
+	CommitAuthorWhitelist string   `json:"commit_author_whitelist"` // 修复 commit 作者白名单（author name 或 email，逗号分隔；空=不过滤）。非白名单作者的 commit 不入池且同步时清理存量
+	CommitScan            *bool    `json:"commit_scan"`             // 老 B 仓 commit 扫描建组总开关，默认 false（PR 驱动后关闭，spec D4）
+	PRGrouping            *bool    `json:"pr_grouping"`             // PR 驱动建组（默认开；关=只收 PR 不建组，纯观察）
+	AutoDiscover          bool     `json:"auto_discover"`           // 组织仓+日期分支自动发现注册（待人工确认，编辑保存即确认），默认关
+	DiscoverOrg           string   `json:"discover_org"`            // 自动发现的 GitCode 组织（默认 example-scan）
+	DiscoverExclude       string   `json:"discover_exclude"`        // 自动发现排除的仓名（逗号分隔，如测试用例仓等非扫描对象）
+	PRPullTimes           []string `json:"pr_pull_times"`           // PR 独立定时拉取时点（本地时间 HH:MM 列表，如 08:05/09:05.../22:05；空=仅随全量同步，2026-10-28 用户定）
 }
 
 // PrecheckBackend 一个预审后端（CLI 调用方式；按序降级或轮换分路由）。
@@ -92,7 +92,6 @@ func (c *Config) SyncAllBranches() bool {
 func (c *Config) SyncCommitScan() bool {
 	return c.Sync.CommitScan != nil && *c.Sync.CommitScan
 }
-
 
 // SyncPRGrouping PR 驱动建组（默认开；关=只收 PR 不建组）。
 func (c *Config) SyncPRGrouping() bool {

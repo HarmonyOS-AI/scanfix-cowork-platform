@@ -148,7 +148,8 @@ func (s *Server) exportBatch(w http.ResponseWriter, r *http.Request) {
 		{name: "灰盒用例", headers: batchGrayboxHeaders, rows: data.Graybox,
 			images: sheetImages(batchGrayboxHeaders, data.GrayboxImages)},
 		{name: "确认问题", headers: batchConfirmedHeaders, rows: data.Confirmed},
-	})}
+	})
+}
 
 // exportLibraries GET /api/export/libraries.xlsx（工作台库列表导出；筛选参数与筛选条同口径：type/owner/tags/branch/pusher/q）
 var libraryHeaders = []string{

@@ -353,7 +353,7 @@ func parseFindingFilter(r *http.Request) store.FindingFilter {
 		PType: csv("problem_type"), Source: q.Get("source"),
 		Owner: q.Get("owner"), Keyword: q.Get("q"), ConfirmedBy: q.Get("confirmed_by"),
 		Confirmed: q.Get("confirmed"),
-		From: int64(intQuery(r, "from", 0)), To: int64(intQuery(r, "to", 0)),
+		From:      int64(intQuery(r, "from", 0)), To: int64(intQuery(r, "to", 0)),
 		Sort: q.Get("sort"), Desc: q.Get("desc") != "0",
 		Page: intQuery(r, "page", 1), PageSize: intQuery(r, "page_size", 50),
 	}

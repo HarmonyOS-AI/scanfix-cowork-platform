@@ -67,7 +67,7 @@ func fileLine(file string, line int) string {
 
 // latestPRBatch 批量取多条问题各自经 fix_links→fix_groups→upstream_prs 的最新一条关联 PR。
 // 口径与 loadFindingChain/loadChainsBatch 一致：组级 + commit 级关联、只认 source='dev'
-//（AI 预审预选不推进状态机，不计入导出；设计 8.2）；最新 = 关联组内 created_at 最大的 PR。
+// （AI 预审预选不推进状态机，不计入导出；设计 8.2）；最新 = 关联组内 created_at 最大的 PR。
 // 返回 finding_id → [pr_url, status]；无关联的问题不出现在 map 里。
 // 导出去 N+1（2026-10-23）：先批量取 finding→组 id 集，再按组集一次拉 PR 按 created_at DESC 分组取首条。
 func (s *Store) latestPRBatch(ctx context.Context, findingIDs []string) (map[string][2]string, error) {
@@ -410,7 +410,7 @@ func (s *Store) ExportBlackboxRows(ctx context.Context, filter ExportFilter) ([]
 	defer rows.Close()
 	type bbRow struct {
 		id        string
-		linkedFID string // 关联/转出的问题 id（PR 列批量预取用；空=无关联）
+		linkedFID string   // 关联/转出的问题 id（PR 列批量预取用；空=无关联）
 		base      []string // 第 1~36 列（修复轮次列之前）
 	}
 	list := []bbRow{}
@@ -628,9 +628,9 @@ type ExportBatchData struct {
 	Graybox   [][]string // 灰盒用例（25 列）
 	Confirmed [][]string // 确认问题（dev_verdict='是问题'，15 列）
 	// 三类用例 sheet 的嵌图（行 0 基 → 测试图片文件路径，与行数据同序）
-	DemoImages    RowImages
+	DemoImages     RowImages
 	BlackboxImages RowImages
-	GrayboxImages RowImages
+	GrayboxImages  RowImages
 }
 
 // ExportBatch 批次全量导出（单工作簿 5 sheet 的行数据）。
@@ -815,7 +815,10 @@ func (s *Store) exportConfirmedRows(ctx context.Context, batchID string) ([][]st
 	if err != nil {
 		return nil, err
 	}
-	type row struct{ id, key, title, ptype, sev, rc, fp, by string; at int64 }
+	type row struct {
+		id, key, title, ptype, sev, rc, fp, by string
+		at                                     int64
+	}
 	list := []row{}
 	for rows.Next() {
 		var r row
@@ -919,17 +922,8 @@ func (f LibExportFilter) matchLib(l Library) bool {
 			return false
 		}
 	}
-	if f.Tags != "" {
-		hit := false
-		for _, t := range strings.Split(f.Tags, ",") {
-			if t = strings.TrimSpace(t); t != "" && strings.Contains(l.Tags, t) {
-				hit = true
-				break
-			}
-		}
-		if !hit {
-			return false
-		}
+	if f.Tags != "" && !libTagHit(l.Tags, f.Tags) {
+		return false
 	}
 	if f.Q != "" {
 		q := strings.ToLower(f.Q)

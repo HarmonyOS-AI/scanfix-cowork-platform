@@ -100,7 +100,7 @@ deploy/                     systemd 与 nginx 配置样例
 
 ## 4. 核心域模型与业务不变量
 
-当前 schema 有 **25 张表**（23 张业务表 + `audit_log` + `schema_migrations`），迁移注册表最新为 **0032_ai_merge_verdicts**。结构关系速查：
+当前 schema 有 **28 张表**（26 张业务表 + `audit_log` + `schema_migrations`），迁移注册表最新为 **0034_acceptance**。结构关系速查：
 
 ```text
 libraries（A/B 仓、类型、标签、dev/test owner、reviewer、pkg、vendor_id）
@@ -114,7 +114,8 @@ libraries（A/B 仓、类型、标签、dev/test owner、reviewer、pkg、vendor
      └─ fix_commits → fix_groups
                        └─ fix_links（group/commit ↔ 四类条目）
 upstream_prs → fix_groups
-users / vendors / account_requests / user_aliases / app_settings
+users / vendors / account_requests / user_aliases / app_settings / todo_items
+library_acceptances（1:1）/ acceptance_issues（N:1）—— 项目验收，均挂库
 ai_merge_verdicts / audit_log / schema_migrations
 ```
 
@@ -130,8 +131,9 @@ ai_merge_verdicts / audit_log / schema_migrations
 - 删除 PR 时，若组内无其他存活 PR：未确认组连组软删，已确认组回退修复中，并记录审计。
 - 白盒 L0/L1/L2 来自开发人工选择的 `dev_severity`，不是 Finding 原始字段；黑盒 level 才是扫描产物字段。
 - 删库/删批必须走 `store.cascadeDeleteBatches` 的单事务级联软删，覆盖轮次、附件、链接等子数据。
-- 统计归因存业务表 `*_by/*_at`，不能依赖可清理的审计表。自动拉取 PR 的“录入产出”归 PR 作者；成员统计支持开发/测试/双角色视图。用例漏斗尾段按关联问题最高状态分修复完成/验证通过/已合入/原库测试通过四档。统计页四个漏斗、成员产出、按库矩阵共用归属方/类型/标签/开发/测试责任人筛选，后端与原可见库求交集，空匹配返回零统计（Excel 导出仍只按原归属方口径）。工作台进度用条件聚合（问题一次、每类用例一次）；进度/概览/漏斗/成员统计有 API 5 秒短缓存（scope+筛选为 key、并发 single-flight、业务写后失效，后台直写最多延迟 5 秒；最多 128 个 key，过期/最旧项惰性清理，panic 必释放调用槽位，加载与客户端取消隔离且 10 秒超时）。
-- 待办中心（`internal/store/todo.go`，迁移 0033）：状态驱动待办，**读时重算 + 前后端 5 秒短缓存（无定时任务）**——count/list/summary 对本人做候选重算+diff，同用户并发 single-flight；全库候选跨用户共享 5 秒，空类型不开写事务，`last_seen_at` 最多每分钟写一次；任意业务写后主动失效，处理完刷新即消，后台直写最多延迟 5 秒；失败降级读物化表；first_seen/已消除留痕由物化行在实际重算时维护；admin 手动 `/api/admin/todos/run` 全量补算；**归属=库开发/测试责任人，未指派的库完全不产生待办（不兜底）**；生效类型 D2 修复未启动 / D3 用例开发确认 / D4 修复组待确认 / D5 复核失败 / D6 原库回退 / T1 用例待执行 / T2 轮次待复核 / R1 PR 待评审（reviewer 未指派归 admin）/ R2 账号申请（D1/T3/R3/A1 已裁剪，存量自动消除）；读端点强制本人；侧栏+顶栏铃铛红色数字气泡（99+），铃铛下拉前 5 条，待办页按类型/按库/按时间分组（可折叠）；复核/修复类链接直达 `/fix` tab，R1 链接带库+评审人+评审中筛选（兜底库不带 rev=me）。
+- 统计归因存业务表 `*_by/*_at`，不能依赖可清理的审计表；自动拉取 PR 的“录入产出”归 PR 作者；成员统计支持开发/测试/双角色视图。统计页四个漏斗、成员产出、按库矩阵共用归属方/类型/标签/开发/测试责任人筛选，后端与原可见库求交集，空匹配返回零统计；Excel 导出仍只按原归属方口径。工作台进度用条件聚合（问题一次、每类用例一次）。进度/概览/漏斗/成员统计有 API 5 秒短缓存（scope+筛选为 key），业务写后主动失效，后台直写最多延迟 5 秒；改统计逻辑时注意缓存语义。
+- 待办中心（`internal/store/todo.go`，迁移 0033）：状态驱动，**无定时任务、读时重算**，失败降级读物化 `todo_items` 表；任何业务写后主动失效（处理完刷新即消，后台直写最多延迟 5 秒）。**归属=库开发/测试责任人，未指派的库完全不产生待办（不兜底）**。生效类型 D2 修复未启动 / D3 用例开发确认 / D4 修复组待确认 / D5 复核失败 / D6 原库回退 / T1 用例待执行 / T2 轮次待复核 / R1 PR 待评审（reviewer 未指派归 admin）/ R2 账号申请；D1/T3/R3/A1 已裁剪、存量自动消除，勿重新引入。读端点强制本人；admin 可调 `/api/admin/todos/run` 手动全量补算。
+- 项目验收（`internal/store/acceptance.go`，迁移 0034，设计见 `todo/20261104-acceptance.md`）：库验收状态（`library_acceptances` 1:1，三态 未验收/通过/不通过）与验收问题（`acceptance_issues`）均挂**库**不挂批次。**编辑=admin/我方 test（`canManageAcceptance`，不走 CanWriteLibrary）；vendor_admin 本方库只读；vendor dev/test 整页 403、导航隐藏**。置「通过」自动记验收人/时间，改回其他态清空；已通过的库仍可记录问题或打回。问题闭环不单独记人/时间（闭环变化即刷 updated_at/updated_by）。默认验收批次 `libraries.default_batch_id` 属库元数据，在「库与批次」页库编辑里人工确认（批次删除自动置空引用）；验收页只显示，未设置时前端按 确认数>批次日期>四类完整 挑显示候选并提示未确认。导出行=库×问题，无问题库补空行。
 
 ## 5. 同步、修复组与 AI
 

@@ -1,0 +1,528 @@
+// 项目验收：库验收状态（1:1）+ 验收问题（N:1）+ 验收页聚合与导出。
+// 编辑角色为 admin/我方 test（api 层把关，本层不做角色判断）；数据口径见 todo/20261104-acceptance.md。
+package store
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// 验收状态三态（2026-11-04 拍板）。
+const (
+	AccStatusNone = "未验收"
+	AccStatusPass = "通过"
+	AccStatusFail = "不通过"
+)
+
+func validAccStatus(s string) bool {
+	return s == AccStatusNone || s == AccStatusPass || s == AccStatusFail
+}
+
+// LibraryAcceptance 库验收状态（与 libraries 1:1）。
+type LibraryAcceptance struct {
+	ID         string `json:"id"`
+	LibraryID  string `json:"library_id"`
+	Status     string `json:"status"`
+	AcceptedBy string `json:"accepted_by"`
+	AcceptedAt int64  `json:"accepted_at"`
+	CreatedBy  string `json:"created_by"`
+	UpdatedBy  string `json:"updated_by"`
+	CreatedAt  int64  `json:"created_at"`
+	UpdatedAt  int64  `json:"updated_at"`
+}
+
+// AcceptanceIssue 验收问题（闭环不单独记人/时间，闭环变化即刷 updated_at/updated_by）。
+type AcceptanceIssue struct {
+	ID          string `json:"id"`
+	LibraryID   string `json:"library_id"`
+	Description string `json:"description"`
+	Closed      bool   `json:"closed"`
+	CreatedBy   string `json:"created_by"`
+	UpdatedBy   string `json:"updated_by"`
+	CreatedAt   int64  `json:"created_at"`
+	UpdatedAt   int64  `json:"updated_at"`
+}
+
+const accCols = `a.id,a.library_id,a.status,a.accepted_by,COALESCE(a.accepted_at,0),a.created_by,a.updated_by,a.created_at,a.updated_at`
+
+func scanAcceptance(sc interface{ Scan(...any) error }) (*LibraryAcceptance, error) {
+	var a LibraryAcceptance
+	if err := sc.Scan(&a.ID, &a.LibraryID, &a.Status, &a.AcceptedBy, &a.AcceptedAt,
+		&a.CreatedBy, &a.UpdatedBy, &a.CreatedAt, &a.UpdatedAt); err != nil {
+		return nil, err
+	}
+	return &a, nil
+}
+
+// GetLibraryAcceptance 单库验收状态（无行返回 nil, nil——未验收即无记录）。
+func (s *Store) GetLibraryAcceptance(ctx context.Context, libraryID string) (*LibraryAcceptance, error) {
+	row := s.DB.QueryRowContext(ctx,
+		`SELECT `+accCols+` FROM library_acceptances a WHERE a.library_id=? AND a.deleted_at IS NULL`, libraryID)
+	a, err := scanAcceptance(row)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return a, nil
+}
+
+// SetAcceptance 设置库验收状态（upsert；「通过」记验收人/时间，改回其他态清空。拍板 #6：已通过的库允许再改）。
+// 库不存在返回 (nil, nil)（api 层 404）。
+func (s *Store) SetAcceptance(ctx context.Context, libraryID, status, by string) (*LibraryAcceptance, error) {
+	if !validAccStatus(status) {
+		return nil, fmt.Errorf("status 非法，应为 未验收|通过|不通过")
+	}
+	// 库存在性守卫（避免对已删库写状态）
+	if l, err := s.GetLibrary(ctx, libraryID); err != nil {
+		return nil, err
+	} else if l == nil {
+		return nil, nil
+	}
+	// 单语句 upsert：并发首写不撞 UNIQUE。软删死行仅在库删除后出现，库永不复活（UUID 新库不同 id），
+	// 不会被死行挡路；且前置守卫已挡已删库，DO UPDATE 不会触达死行。
+	accAt := any(nil)
+	accBy := ""
+	if status == AccStatusPass {
+		accAt = time.Now().Unix()
+		accBy = by
+	}
+	if _, err := s.DB.ExecContext(ctx, `
+		INSERT INTO library_acceptances(id,library_id,status,accepted_by,accepted_at,created_by,updated_by)
+		VALUES(?,?,?,?,?,?,?)
+		ON CONFLICT(library_id) DO UPDATE SET status=excluded.status, accepted_by=excluded.accepted_by,
+		  accepted_at=excluded.accepted_at, updated_by=excluded.updated_by`,
+		newID(), libraryID, status, accBy, accAt, by, by); err != nil {
+		return nil, err
+	}
+	return s.GetLibraryAcceptance(ctx, libraryID)
+}
+
+// IssueLibraryID 验收问题 → 库（"" = 不存在；policy 解析与写门审计用）。
+func (s *Store) IssueLibraryID(ctx context.Context, id string) (string, error) {
+	var libID string
+	err := s.DB.QueryRowContext(ctx,
+		`SELECT library_id FROM acceptance_issues WHERE id=? AND deleted_at IS NULL`, id).Scan(&libID)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return libID, err
+}
+
+// CreateAcceptanceIssue 新建验收问题。
+func (s *Store) CreateAcceptanceIssue(ctx context.Context, libraryID, description, by string) (*AcceptanceIssue, error) {
+	description = strings.TrimSpace(description)
+	if description == "" {
+		return nil, fmt.Errorf("问题描述不能为空")
+	}
+	if l, err := s.GetLibrary(ctx, libraryID); err != nil {
+		return nil, err
+	} else if l == nil {
+		return nil, nil // 库不存在（api 层 404，对齐仓库 404 约定）
+	}
+	id := newID()
+	if _, err := s.DB.ExecContext(ctx, `
+		INSERT INTO acceptance_issues(id,library_id,description,created_by,updated_by) VALUES(?,?,?,?,?)`,
+		id, libraryID, description, by, by); err != nil {
+		return nil, err
+	}
+	return s.GetAcceptanceIssue(ctx, id)
+}
+
+// GetAcceptanceIssue 单条验收问题（不存在返回 nil, nil）。
+func (s *Store) GetAcceptanceIssue(ctx context.Context, id string) (*AcceptanceIssue, error) {
+	row := s.DB.QueryRowContext(ctx, `
+		SELECT i.id,i.library_id,i.description,i.closed,i.created_by,i.updated_by,i.created_at,i.updated_at
+		FROM acceptance_issues i WHERE i.id=? AND i.deleted_at IS NULL`, id)
+	var a AcceptanceIssue
+	var closed int
+	if err := row.Scan(&a.ID, &a.LibraryID, &a.Description, &closed, &a.CreatedBy, &a.UpdatedBy, &a.CreatedAt, &a.UpdatedAt); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
+		return nil, err
+	}
+	a.Closed = closed != 0
+	return &a, nil
+}
+
+// UpdateAcceptanceIssue 更新验收问题（描述/闭环可选；触碰 updated_by；不存在的行返回 nil）。
+func (s *Store) UpdateAcceptanceIssue(ctx context.Context, id string, description *string, closed *bool, by string) (*AcceptanceIssue, error) {
+	cur, err := s.GetAcceptanceIssue(ctx, id)
+	if err != nil || cur == nil {
+		return cur, err
+	}
+	if description != nil {
+		if *description = strings.TrimSpace(*description); *description == "" {
+			return nil, fmt.Errorf("问题描述不能为空")
+		}
+		cur.Description = *description
+	}
+	if closed != nil {
+		cur.Closed = *closed
+	}
+	if _, err := s.DB.ExecContext(ctx,
+		`UPDATE acceptance_issues SET description=?,closed=?,updated_by=? WHERE id=? AND deleted_at IS NULL`,
+		cur.Description, b2i(cur.Closed), by, id); err != nil {
+		return nil, err
+	}
+	return s.GetAcceptanceIssue(ctx, id)
+}
+
+// DeleteAcceptanceIssue 软删验收问题（误录删除；返回是否实际删除）。
+func (s *Store) DeleteAcceptanceIssue(ctx context.Context, id string) (bool, error) {
+	res, err := s.DB.ExecContext(ctx,
+		`UPDATE acceptance_issues SET deleted_at=strftime('%s','now') WHERE id=? AND deleted_at IS NULL`, id)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+func b2i(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// ---------- 验收页聚合（列表一次取齐，前端分组渲染） ----------
+
+// AccBatchInfo 批次摘要（默认批次挑选与组头显示用）。
+type AccBatchInfo struct {
+	ID               string `json:"id"`
+	LibraryID        string `json:"library_id"`
+	BranchName       string `json:"branch_name"`
+	FrameworkVersion string `json:"framework_version"`
+	BatchDate        string `json:"batch_date"`
+	CreatedAt        int64  `json:"created_at"`
+	Items            int    `json:"items"`     // 四类条目总数
+	Confirmed        int    `json:"confirmed"` // 有开发/测试确认信息的条目数
+	Complete         bool   `json:"complete"`  // 四类扫描数据完整（各 >0）
+}
+
+// AccLibRow 验收页一个库的聚合：库基本信息 + 验收状态 + 批次摘要 + 问题列表。
+type AccLibRow struct {
+	Library
+	AccStatus    string            `json:"acc_status"`
+	AccUpdatedAt int64             `json:"acc_updated_at"` // 验收状态最后修改时间（页面统一「更新时间」列的来源之一）
+	AcceptedBy   string            `json:"accepted_by"`
+	AcceptedAt   int64             `json:"accepted_at"`
+	Batches      []AccBatchInfo    `json:"batches"`
+	Issues       []AcceptanceIssue `json:"issues"`
+}
+
+// ListAcceptance 验收页全量数据（可见集过滤；一次 3 查询取齐库/验收/问题/批次摘要）。
+func (s *Store) ListAcceptance(ctx context.Context, sc LibScope) ([]AccLibRow, error) {
+	libs, err := s.ListLibraries(ctx, sc)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]AccLibRow, 0, len(libs))
+	accByLib := map[string]*LibraryAcceptance{}
+	issuesByLib := map[string][]AcceptanceIssue{}
+	batchesByLib := map[string][]AccBatchInfo{}
+	if len(libs) > 0 {
+		// 验收状态
+		args := []any{}
+		cond := `a.deleted_at IS NULL` + sc.SQL("a.library_id", &args)
+		rows, err := s.DB.QueryContext(ctx,
+			`SELECT `+accCols+` FROM library_acceptances a WHERE `+cond, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			a, err := scanAcceptance(rows)
+			if err != nil {
+				rows.Close()
+				return nil, err
+			}
+			accByLib[a.LibraryID] = a
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		// 验收问题（闭环置顶的排序交给前端；这里按更新时间倒序）
+		args = []any{}
+		cond = `i.deleted_at IS NULL` + sc.SQL("i.library_id", &args)
+		rows, err = s.DB.QueryContext(ctx, `
+			SELECT i.id,i.library_id,i.description,i.closed,i.created_by,i.updated_by,i.created_at,i.updated_at
+			FROM acceptance_issues i WHERE `+cond+` ORDER BY i.updated_at DESC`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var a AcceptanceIssue
+			var closed int
+			if err := rows.Scan(&a.ID, &a.LibraryID, &a.Description, &closed, &a.CreatedBy, &a.UpdatedBy, &a.CreatedAt, &a.UpdatedAt); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			a.Closed = closed != 0
+			issuesByLib[a.LibraryID] = append(issuesByLib[a.LibraryID], a)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		// ponytail: 批次摘要用相关子查询（每批 10 次扫表）；批次量上千再改四表 GROUP BY batch_id 一次聚合。
+		args = []any{}
+		cond = `b.deleted_at IS NULL` + sc.SQL("b.library_id", &args)
+		rows, err = s.DB.QueryContext(ctx, `
+			SELECT b.id,b.library_id,b.branch_name,COALESCE(b.framework_version,''),COALESCE(b.batch_date,''),b.created_at,
+			  (SELECT COUNT(*) FROM whitebox_findings f WHERE f.batch_id=b.id AND f.deleted_at IS NULL)
+			  + (SELECT COUNT(*) FROM whitebox_demos d WHERE d.batch_id=b.id AND d.deleted_at IS NULL)
+			  + (SELECT COUNT(*) FROM blackbox_cases c WHERE c.batch_id=b.id AND c.deleted_at IS NULL)
+			  + (SELECT COUNT(*) FROM graybox_cases g WHERE g.batch_id=b.id AND g.deleted_at IS NULL),
+			  (SELECT COUNT(*) FROM whitebox_findings f WHERE f.batch_id=b.id AND f.deleted_at IS NULL AND (f.dev_confirmed_at IS NOT NULL OR f.test_confirmed_at IS NOT NULL))
+			  + (SELECT COUNT(*) FROM whitebox_demos d WHERE d.batch_id=b.id AND d.deleted_at IS NULL AND (d.dev_at IS NOT NULL OR d.test_at IS NOT NULL))
+			  + (SELECT COUNT(*) FROM blackbox_cases c WHERE c.batch_id=b.id AND c.deleted_at IS NULL AND (c.dev_at IS NOT NULL OR c.test_at IS NOT NULL))
+			  + (SELECT COUNT(*) FROM graybox_cases g WHERE g.batch_id=b.id AND g.deleted_at IS NULL AND (g.dev_at IS NOT NULL OR g.test_at IS NOT NULL)),
+			  (SELECT COUNT(*) FROM whitebox_findings f WHERE f.batch_id=b.id AND f.deleted_at IS NULL) > 0
+			  AND (SELECT COUNT(*) FROM whitebox_demos d WHERE d.batch_id=b.id AND d.deleted_at IS NULL) > 0
+			  AND (SELECT COUNT(*) FROM blackbox_cases c WHERE c.batch_id=b.id AND c.deleted_at IS NULL) > 0
+			  AND (SELECT COUNT(*) FROM graybox_cases g WHERE g.batch_id=b.id AND g.deleted_at IS NULL) > 0
+			FROM scan_batches b WHERE `+cond+` ORDER BY b.created_at DESC`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var b AccBatchInfo
+			var complete int
+			if err := rows.Scan(&b.ID, &b.LibraryID, &b.BranchName, &b.FrameworkVersion, &b.BatchDate, &b.CreatedAt,
+				&b.Items, &b.Confirmed, &complete); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			b.Complete = complete != 0
+			batchesByLib[b.LibraryID] = append(batchesByLib[b.LibraryID], b)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	for _, l := range libs {
+		row := AccLibRow{Library: l, Batches: batchesByLib[l.ID], Issues: issuesByLib[l.ID]}
+		if a := accByLib[l.ID]; a != nil {
+			row.AccStatus = a.Status
+			row.AccUpdatedAt = a.UpdatedAt
+			row.AcceptedBy = a.AcceptedBy
+			row.AcceptedAt = a.AcceptedAt
+		} else {
+			row.AccStatus = AccStatusNone
+		}
+		if row.Batches == nil {
+			row.Batches = []AccBatchInfo{}
+		}
+		if row.Issues == nil {
+			row.Issues = []AcceptanceIssue{}
+		}
+		out = append(out, row)
+	}
+	return out, nil
+}
+
+// ---------- 导出 ----------
+
+// AccExportFilter 验收导出筛选（与前端筛选条同口径：类型/标签/开发责任人/测试验收人/验收状态/闭环/关键字）。
+type AccExportFilter struct {
+	Type     string
+	Tags     string // 逗号分隔，任一命中
+	DevOwner string
+	AccBy    string // 测试验收人（accepted_by 精确匹配；空=不过滤）
+	Status   string // 验收状态；空=全部
+	Closed   string // ''=全部 / open=未闭环 / closed=已闭环；设置后只导出命中的问题行
+	Q        string // 库名/问题描述
+}
+
+// AccExportHeaders 验收导出表头（api 层与 store 层共用同一列集，防漂移）。
+var AccExportHeaders = []string{
+	"库名", "库类型", "库标签", "默认批次", "开发责任人", "测试责任人",
+	"验收状态", "验收人", "验收通过时间",
+	"问题描述", "是否闭环", "问题更新时间", "问题更新人",
+}
+
+// libTagHit 库标签筛选：切分+trim 后精确相等（同前端 libHasTag 口径；「vue2,vue3」不含「vue」）。
+func libTagHit(libTags, filterTags string) bool {
+	own := map[string]bool{}
+	for _, t := range strings.Split(libTags, ",") {
+		if t = strings.TrimSpace(t); t != "" {
+			own[t] = true
+		}
+	}
+	for _, t := range strings.Split(filterTags, ",") {
+		if t = strings.TrimSpace(t); t != "" && own[t] {
+			return true
+		}
+	}
+	return false
+}
+
+func (f AccExportFilter) matchLib(l Library) bool {
+	if f.Type != "" && l.ProjectType != f.Type {
+		return false
+	}
+	if f.Tags != "" && !libTagHit(l.Tags, f.Tags) {
+		return false
+	}
+	if f.DevOwner != "" && strings.TrimSpace(l.DevOwner) != strings.TrimSpace(f.DevOwner) {
+		return false
+	}
+	return true
+}
+
+// statusSet 解析验收状态多选（前端 msHTML 逗号拼接；空=不过滤；非法值报错防静默空导出）。
+func (f AccExportFilter) statusSet() (map[string]bool, error) {
+	out := map[string]bool{}
+	for _, s := range strings.Split(f.Status, ",") {
+		if s = strings.TrimSpace(s); s == "" {
+			continue
+		}
+		if !validAccStatus(s) {
+			return nil, fmt.Errorf("status 非法，应为 未验收|通过|不通过")
+		}
+		out[s] = true
+	}
+	return out, nil
+}
+
+func accClosedWant(f AccExportFilter) int {
+	switch f.Closed {
+	case "open":
+		return 0
+	case "closed":
+		return 1
+	}
+	return -1 // 不过滤
+}
+
+// accBatchDateNum 批次日期数值化（同前端 dateNum）：仅保留数字拼成整数，非数字回退 0。
+func accBatchDateNum(s string) int64 {
+	n := int64(0)
+	for _, r := range s {
+		if r >= '0' && r <= '9' {
+			n = n*10 + int64(r-'0')
+		}
+	}
+	return n
+}
+
+// accBatchLess 挑批次比较器（同前端排序口径）：确认多 > 批次日期新 > 四类完整 > 创建时间新；
+// 全并列时返回 false（保原序，即先出现者胜，对齐 JS 稳定排序取首）。
+func accBatchLess(a, b AccBatchInfo) bool {
+	if b.Confirmed != a.Confirmed {
+		return b.Confirmed > a.Confirmed
+	}
+	if da, db := accBatchDateNum(a.BatchDate), accBatchDateNum(b.BatchDate); db != da {
+		return db > da
+	}
+	if ca, cb := b2i(a.Complete), b2i(b.Complete); cb != ca {
+		return cb > ca
+	}
+	return b.CreatedAt > a.CreatedAt
+}
+
+// PickAccBatch 默认批次挑选（与前端 pickAccBatch 同一规则，导出「默认批次」列与页面组头共用）：
+// 库属性 default_batch_id 优先；未设置时按 确认信息多 > 批次日期新 > 四类完整 > 创建时间新 挑显示候选。
+// 返回 nil 表示该库无批次可挑（无批次/空切片）。
+func PickAccBatch(defaultBatchID string, bs []AccBatchInfo) *AccBatchInfo {
+	if len(bs) == 0 {
+		return nil
+	}
+	for i := range bs {
+		if bs[i].ID == defaultBatchID {
+			return &bs[i]
+		}
+	}
+	best := 0
+	for i := 1; i < len(bs); i++ {
+		if accBatchLess(bs[best], bs[i]) {
+			best = i
+		}
+	}
+	return &bs[best]
+}
+
+// ValidAccStatus 验收状态是否合法（api 层导出参数预校验用，400 优于 store 内 500）。
+func ValidAccStatus(s string) bool { return validAccStatus(s) }
+
+// ExportAcceptanceRows 验收导出行（行=库×问题，无问题库补一行问题列留空；筛选同前端口径，sc 可见集过滤）。
+func (s *Store) ExportAcceptanceRows(ctx context.Context, f AccExportFilter, sc LibScope) ([][]string, error) {
+	statusSet, err := f.statusSet()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.ListAcceptance(ctx, sc)
+	if err != nil {
+		return nil, err
+	}
+	closedWant := accClosedWant(f)
+	q := strings.ToLower(f.Q)
+	out := [][]string{}
+	for _, r := range rows {
+		if !f.matchLib(r.Library) {
+			continue
+		}
+		if f.Status != "" && !statusSet[r.AccStatus] {
+			continue
+		}
+		if f.AccBy != "" && strings.TrimSpace(r.AcceptedBy) != strings.TrimSpace(f.AccBy) {
+			continue
+		}
+		head := []string{
+			r.Name, r.ProjectType, r.Tags,
+			accBatchDisplay(r), r.DevOwner, r.TestOwner,
+			r.AccStatus, r.AcceptedBy, accTimeStr(r.AcceptedAt),
+		}
+		// q 口径（同前端的「库名/问题描述」）：库名命中→整库导出；否则按问题描述逐行匹配
+		qHitLib := q == "" || strings.Contains(strings.ToLower(r.Name), q)
+		if len(r.Issues) == 0 {
+			if closedWant >= 0 || !qHitLib {
+				continue // 闭环筛选或关键字不命中时无问题库不产出空行
+			}
+			out = append(out, head)
+			continue
+		}
+		for _, is := range r.Issues {
+			if closedWant >= 0 && b2i(is.Closed) != closedWant {
+				continue
+			}
+			if !qHitLib && q != "" && !strings.Contains(strings.ToLower(is.Description), q) {
+				continue
+			}
+			row := append(append([]string{}, head...),
+				is.Description, closedText(is.Closed), accTimeStr(is.UpdatedAt), is.UpdatedBy)
+			out = append(out, row)
+		}
+	}
+	return out, nil
+}
+
+// accBatchDisplay 导出「默认批次」列：与页面组头同规则（库属性优先，未设置按 PickAccBatch 挑显示候选）。
+func accBatchDisplay(r AccLibRow) string {
+	if b := PickAccBatch(r.DefaultBatchID, r.Batches); b != nil {
+		return b.BranchName
+	}
+	return ""
+}
+
+func closedText(closed bool) string {
+	if closed {
+		return "已闭环"
+	}
+	return "未闭环"
+}
+
+func accTimeStr(at int64) string {
+	if at <= 0 {
+		return ""
+	}
+	return time.Unix(at, 0).Format("2006-01-02 15:04")
+}

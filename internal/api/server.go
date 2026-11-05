@@ -68,10 +68,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/auth/apply/status", s.applyStatus)
 
 	// 账号体系（权限 G1）：admin 全量账号/供应商/我方申请审批
-	mux.HandleFunc("GET /api/admin/users", s.adminOrViewer(s.adminListUsers))       // viewer 只读（拍板：不改数据即可看）
+	mux.HandleFunc("GET /api/admin/users", s.adminOrViewer(s.adminListUsers)) // viewer 只读（拍板：不改数据即可看）
 	mux.HandleFunc("POST /api/admin/users", s.auth(s.adminCreateUser, true))
 	mux.HandleFunc("PUT /api/admin/users/{id}", s.auth(s.adminUpdateUser, true))
-	mux.HandleFunc("GET /api/admin/vendors", s.adminOrViewer(s.adminListVendors))   // viewer 只读
+	mux.HandleFunc("GET /api/admin/vendors", s.adminOrViewer(s.adminListVendors)) // viewer 只读
 	mux.HandleFunc("POST /api/admin/vendors", s.auth(s.adminCreateVendor, true))
 	mux.HandleFunc("PUT /api/admin/vendors/{id}", s.auth(s.adminUpdateVendor, true))
 	mux.HandleFunc("DELETE /api/admin/vendors/{id}", s.auth(s.adminDeleteVendor, true))
@@ -148,6 +148,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/upstream-prs", s.auth(s.createPR, false))
 	mux.HandleFunc("PUT /api/upstream-prs/{id}", s.auth(s.updatePR, false))
 	mux.HandleFunc("DELETE /api/upstream-prs/{id}", s.auth(s.deletePR, false))
+
+	// 项目验收（admin/我方 test 编辑；vendor dev/test 不可见，vendor_admin 本方库只读）
+	mux.HandleFunc("GET /api/acceptance", s.auth(s.listAcceptance, false))
+	mux.HandleFunc("GET /api/acceptance/export", s.auth(s.exportAcceptance, false))
+	mux.HandleFunc("POST /api/libraries/{id}/acceptance/issues", s.auth(s.createAcceptanceIssue, false))
+	mux.HandleFunc("PUT /api/libraries/{id}/acceptance", s.auth(s.setAcceptance, false))
+	mux.HandleFunc("PUT /api/acceptance/issues/{id}", s.auth(s.updateAcceptanceIssue, false))
+	mux.HandleFunc("DELETE /api/acceptance/issues/{id}", s.auth(s.deleteAcceptanceIssue, false))
 
 	// 统计
 	mux.HandleFunc("GET /api/stats", s.auth(s.stats, false))
@@ -344,7 +352,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 }
 
 // identityResponse 组装 login/me 统一身份响应：identityJSON + dual_libs 库级双责任人豁免集
-//（login 与 me 走同一组装，避免新登录会话缺 dual_libs 导致行级双列放开不生效）。
+// （login 与 me 走同一组装，避免新登录会话缺 dual_libs 导致行级双列放开不生效）。
 func (s *Server) identityResponse(ctx context.Context, username, role, org, vendorID string, mustChangePw, isToken bool, name string, suggestChangePw bool) (map[string]any, error) {
 	out := identityJSON(username, role, org, vendorID, mustChangePw, isToken, name, suggestChangePw)
 	// 库级双责任人豁免：该用户命中豁免的库 id 集（前端行级双列放开用；must_change_pw 会话同样可查，无额外前置）

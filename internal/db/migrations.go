@@ -726,6 +726,55 @@ var migrations = []migration{
 			return err
 		},
 	},
+	{
+		// 项目验收（2026-11-04，todo/20261104-acceptance.md）：library_acceptances（库验收状态 1:1）
+		// + acceptance_issues（验收问题）+ libraries.default_batch_id（默认验收批次，库与批次页人工确认）。
+		// 表结构同 schema.sql 末尾（IF NOT EXISTS 幂等）；ALTER 容错 duplicate column（新库 schema 已含）。
+		ID: "0034_acceptance",
+		Up: func(ctx context.Context, d *sql.DB) error {
+			if _, err := d.ExecContext(ctx, `ALTER TABLE libraries ADD COLUMN default_batch_id TEXT`); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+				return err
+			}
+			stmts := []string{
+				`CREATE TABLE IF NOT EXISTS library_acceptances (
+				  id          TEXT PRIMARY KEY,
+				  library_id  TEXT NOT NULL UNIQUE REFERENCES libraries(id),
+				  status      TEXT NOT NULL DEFAULT '未验收' CHECK (status IN ('未验收','通过','不通过')),
+				  accepted_by TEXT NOT NULL DEFAULT '',
+				  accepted_at INTEGER,
+				  created_by  TEXT NOT NULL DEFAULT '',
+				  updated_by  TEXT NOT NULL DEFAULT '',
+				  created_at  INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+				  updated_at  INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+				  deleted_at  INTEGER
+				)`,
+				`CREATE TRIGGER IF NOT EXISTS trg_library_acceptances_updated AFTER UPDATE ON library_acceptances
+				  FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
+				  BEGIN UPDATE library_acceptances SET updated_at = strftime('%s','now') WHERE id = NEW.id; END`,
+				`CREATE TABLE IF NOT EXISTS acceptance_issues (
+				  id          TEXT PRIMARY KEY,
+				  library_id  TEXT NOT NULL REFERENCES libraries(id),
+				  description TEXT NOT NULL,
+				  closed      INTEGER NOT NULL DEFAULT 0,
+				  created_by  TEXT NOT NULL DEFAULT '',
+				  updated_by  TEXT NOT NULL DEFAULT '',
+				  created_at  INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+				  updated_at  INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+				  deleted_at  INTEGER
+				)`,
+				`CREATE INDEX IF NOT EXISTS ix_acc_issues_lib ON acceptance_issues(library_id) WHERE deleted_at IS NULL`,
+				`CREATE TRIGGER IF NOT EXISTS trg_acceptance_issues_updated AFTER UPDATE ON acceptance_issues
+				  FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
+				  BEGIN UPDATE acceptance_issues SET updated_at = strftime('%s','now') WHERE id = NEW.id; END`,
+			}
+			for _, q := range stmts {
+				if _, err := d.ExecContext(ctx, q); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	},
 }
 
 // runMigrations 按 schema_migrations 台账幂等重放未应用的迁移；迁移前对当前库做 VACUUM INTO 快照。

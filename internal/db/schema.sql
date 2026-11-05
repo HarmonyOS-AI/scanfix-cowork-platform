@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS libraries (
   created_by        TEXT,
   created_at        INTEGER NOT NULL DEFAULT (strftime('%s','now')),
   auto_registered    INTEGER NOT NULL DEFAULT 0, -- 1=自动发现待人工确认（编辑保存即确认）
+  default_batch_id   TEXT,                   -- 默认验收批次（库与批次页人工确认；项目验收页展示用）
   updated_at        INTEGER NOT NULL DEFAULT (strftime('%s','now')),
   deleted_at        INTEGER
 );
@@ -594,3 +595,39 @@ CREATE INDEX IF NOT EXISTS ix_todo_lib ON todo_items(library_id,status);
 CREATE TRIGGER IF NOT EXISTS trg_todo_items_updated AFTER UPDATE ON todo_items
   FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
   BEGIN UPDATE todo_items SET updated_at = strftime('%s','now') WHERE id = NEW.id; END;
+
+-- ============ 项目验收（迁移 0034，todo/20261104-acceptance.md） ============
+-- 库验收状态（与 libraries 1:1）：admin/我方 test 编辑；置「通过」记验收人/时间，改回其他态清空。
+-- 有意不存 vendor_id 等归属信息——归属随库表联查；删库级联见 store.DeleteLibrary。
+CREATE TABLE IF NOT EXISTS library_acceptances (
+  id          TEXT PRIMARY KEY,
+  library_id  TEXT NOT NULL UNIQUE REFERENCES libraries(id),
+  status      TEXT NOT NULL DEFAULT '未验收' CHECK (status IN ('未验收','通过','不通过')),
+  accepted_by TEXT NOT NULL DEFAULT '',
+  accepted_at INTEGER,
+  created_by  TEXT NOT NULL DEFAULT '',
+  updated_by  TEXT NOT NULL DEFAULT '',
+  created_at  INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  updated_at  INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  deleted_at  INTEGER
+);
+CREATE TRIGGER IF NOT EXISTS trg_library_acceptances_updated AFTER UPDATE ON library_acceptances
+  FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
+  BEGIN UPDATE library_acceptances SET updated_at = strftime('%s','now') WHERE id = NEW.id; END;
+
+-- 验收问题（N:1 library）：闭环变化即刷 updated_at/updated_by（不单独记闭环人/时间，2026-11-04 拍板）。
+CREATE TABLE IF NOT EXISTS acceptance_issues (
+  id          TEXT PRIMARY KEY,
+  library_id  TEXT NOT NULL REFERENCES libraries(id),
+  description TEXT NOT NULL,
+  closed      INTEGER NOT NULL DEFAULT 0,   -- 0 未闭环 / 1 已闭环
+  created_by  TEXT NOT NULL DEFAULT '',
+  updated_by  TEXT NOT NULL DEFAULT '',
+  created_at  INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  updated_at  INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  deleted_at  INTEGER
+);
+CREATE INDEX IF NOT EXISTS ix_acc_issues_lib ON acceptance_issues(library_id) WHERE deleted_at IS NULL;
+CREATE TRIGGER IF NOT EXISTS trg_acceptance_issues_updated AFTER UPDATE ON acceptance_issues
+  FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
+  BEGIN UPDATE acceptance_issues SET updated_at = strftime('%s','now') WHERE id = NEW.id; END;

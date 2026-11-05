@@ -57,18 +57,19 @@ type Library struct {
 	PrivateRepoURL  string `json:"private_repo_url"`
 	UpstreamRepoURL string `json:"upstream_repo_url"`
 	ProjectType     string `json:"project_type"`
-	Tags            string `json:"tags"` // 库标签（逗号分隔）
-	Pkg             string `json:"pkg"`  // 多包仓子库包名（空=整仓单库）
+	Tags            string `json:"tags"`        // 库标签（逗号分隔）
+	Pkg             string `json:"pkg"`         // 多包仓子库包名（空=整仓单库）
 	VendorID        string `json:"vendor_id"`   // 归属供应商（权限 G2；空=未分配我方直管）
 	VendorName      string `json:"vendor_name"` // 归属供应商名（联表带出，展示用）
 	DevOwner        string `json:"dev_owner"`
 	TestOwner       string `json:"test_owner"`
-	Reviewer        string `json:"reviewer"` // 评审人（admin 指派）
+	Reviewer        string `json:"reviewer"`         // 评审人（admin 指派）
+	DefaultBatchID  string `json:"default_batch_id"` // 默认验收批次（库与批次页人工确认；项目验收页展示用）
 	CreatedBy       string `json:"created_by"`
 	CreatedAt       int64  `json:"created_at"`
 	UpdatedAt       int64  `json:"updated_at"`
-	BatchCount      int    `json:"batch_count"`      // 列表附带：未删批次数
-	AutoRegistered  bool   `json:"auto_registered"`  // 自动发现待人工确认（编辑保存即确认）
+	BatchCount      int    `json:"batch_count"`     // 列表附带：未删批次数
+	AutoRegistered  bool   `json:"auto_registered"` // 自动发现待人工确认（编辑保存即确认）
 }
 
 // CountLibrariesByRepo 同私仓 URL 的存活库数（删库时守卫共享 mirror）。
@@ -97,7 +98,8 @@ type LibraryInput struct {
 	Pkg             *string `json:"pkg"`  // 多包仓子库包名（空=整仓单库）
 	DevOwner        *string `json:"dev_owner"`
 	TestOwner       *string `json:"test_owner"`
-	Reviewer        *string `json:"reviewer"` // 评审人；空串=清空
+	Reviewer        *string `json:"reviewer"`         // 评审人；空串=清空
+	DefaultBatchID  *string `json:"default_batch_id"` // 默认验收批次；空串=清空（批次须属于该库）
 }
 
 // ListLibraries 库列表（含归属供应商；sc 为可见库集合过滤，权限 G4——内部引擎传 LibScope{} 不过滤）。
@@ -109,6 +111,7 @@ func (s *Store) ListLibraries(ctx context.Context, sc LibScope) ([]Library, erro
 		       COALESCE(l.tags,''),COALESCE(l.dev_owner,''),COALESCE(l.test_owner,''),COALESCE(l.reviewer,''),COALESCE(l.created_by,''),
 		       l.created_at,l.updated_at,COALESCE(l.auto_registered,0),COALESCE(l.pkg,''),
 		       COALESCE(l.vendor_id,''),COALESCE((SELECT v.name FROM vendors v WHERE v.id=l.vendor_id AND v.deleted_at IS NULL),''),
+		       COALESCE(l.default_batch_id,''),
 		       (SELECT COUNT(*) FROM scan_batches b WHERE b.library_id=l.id AND b.deleted_at IS NULL)
 		FROM libraries l WHERE `+cond+` ORDER BY l.created_at DESC`, args...)
 	if err != nil {
@@ -121,7 +124,7 @@ func (s *Store) ListLibraries(ctx context.Context, sc LibScope) ([]Library, erro
 		var autoReg int
 		if err := rows.Scan(&l.ID, &l.Name, &l.PrivateRepoURL, &l.UpstreamRepoURL, &l.ProjectType,
 			&l.Tags, &l.DevOwner, &l.TestOwner, &l.Reviewer, &l.CreatedBy, &l.CreatedAt, &l.UpdatedAt, &autoReg, &l.Pkg,
-			&l.VendorID, &l.VendorName, &l.BatchCount); err != nil {
+			&l.VendorID, &l.VendorName, &l.DefaultBatchID, &l.BatchCount); err != nil {
 			return nil, err
 		}
 		l.AutoRegistered = autoReg != 0
@@ -137,11 +140,12 @@ func (s *Store) GetLibrary(ctx context.Context, id string) (*Library, error) {
 		SELECT l.id,l.name,l.private_repo_url,l.upstream_repo_url,COALESCE(l.project_type,''),
 		       COALESCE(l.tags,''),COALESCE(l.dev_owner,''),COALESCE(l.test_owner,''),COALESCE(l.reviewer,''),COALESCE(l.created_by,''),
 		       l.created_at,l.updated_at,COALESCE(l.auto_registered,0),COALESCE(l.pkg,''),
-		       COALESCE(l.vendor_id,''),COALESCE((SELECT v.name FROM vendors v WHERE v.id=l.vendor_id AND v.deleted_at IS NULL),''),0
+		       COALESCE(l.vendor_id,''),COALESCE((SELECT v.name FROM vendors v WHERE v.id=l.vendor_id AND v.deleted_at IS NULL),''),
+		       COALESCE(l.default_batch_id,''),0
 		FROM libraries l WHERE l.id=? AND l.deleted_at IS NULL`, id).
 		Scan(&l.ID, &l.Name, &l.PrivateRepoURL, &l.UpstreamRepoURL, &l.ProjectType,
 			&l.Tags, &l.DevOwner, &l.TestOwner, &l.Reviewer, &l.CreatedBy, &l.CreatedAt, &l.UpdatedAt, &autoReg, &l.Pkg,
-			&l.VendorID, &l.VendorName, &l.BatchCount)
+			&l.VendorID, &l.VendorName, &l.DefaultBatchID, &l.BatchCount)
 	l.AutoRegistered = autoReg != 0
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -215,9 +219,25 @@ func (s *Store) UpdateLibrary(ctx context.Context, id string, in LibraryInput) (
 	if in.Pkg != nil {
 		cur.Pkg = *in.Pkg
 	}
+	if in.DefaultBatchID != nil {
+		if bid := *in.DefaultBatchID; bid != "" {
+			// 默认批次校验：批次须存在且属于该库（权限 G3 多对象同库规则）
+			var blib string
+			if err := s.DB.QueryRowContext(ctx,
+				`SELECT library_id FROM scan_batches WHERE id=? AND deleted_at IS NULL`, bid).Scan(&blib); err != nil {
+				return nil, fmt.Errorf("默认批次不存在")
+			}
+			if blib != id {
+				return nil, fmt.Errorf("默认批次不属于该库")
+			}
+			cur.DefaultBatchID = bid
+		} else {
+			cur.DefaultBatchID = ""
+		}
+	}
 	if _, err := s.DB.ExecContext(ctx, `
-		UPDATE libraries SET name=?,private_repo_url=?,upstream_repo_url=?,project_type=?,tags=?,pkg=?,dev_owner=?,test_owner=?,reviewer=?,auto_registered=0 WHERE id=?`,
-		cur.Name, cur.PrivateRepoURL, cur.UpstreamRepoURL, nz(cur.ProjectType), nz(cur.Tags), nz(cur.Pkg), nz(cur.DevOwner), nz(cur.TestOwner), nz(cur.Reviewer), id); err != nil {
+		UPDATE libraries SET name=?,private_repo_url=?,upstream_repo_url=?,project_type=?,tags=?,pkg=?,dev_owner=?,test_owner=?,reviewer=?,default_batch_id=?,auto_registered=0 WHERE id=?`,
+		cur.Name, cur.PrivateRepoURL, cur.UpstreamRepoURL, nz(cur.ProjectType), nz(cur.Tags), nz(cur.Pkg), nz(cur.DevOwner), nz(cur.TestOwner), nz(cur.Reviewer), nz(cur.DefaultBatchID), id); err != nil {
 		return nil, err
 	}
 	return s.GetLibrary(ctx, id)
@@ -226,7 +246,7 @@ func (s *Store) UpdateLibrary(ctx context.Context, id string, in LibraryInput) (
 // DeleteLibrary 软删库（单事务内级联软删：批次→四类条目/测试集/修复commit；库级：修复组/PR）。
 func (s *Store) DeleteLibrary(ctx context.Context, id string) (bool, error) {
 	return s.cascadeDelete(ctx, func(tx *sql.Tx) (int64, error) {
-		for _, t := range []string{"upstream_prs", "fix_groups"} {
+		for _, t := range []string{"upstream_prs", "fix_groups", "library_acceptances", "acceptance_issues"} {
 			if _, err := tx.ExecContext(ctx, `UPDATE `+t+` SET deleted_at=strftime('%s','now') WHERE library_id=? AND deleted_at IS NULL`, id); err != nil {
 				return 0, err
 			}
@@ -442,6 +462,10 @@ func (s *Store) DeleteBatch(ctx context.Context, id string) (bool, error) {
 		if err := cascadeDeleteBatches(ctx, tx, `id=?`, id); err != nil {
 			return 0, err
 		}
+		// 该批次若被某库设为默认验收批次，删除后引用置空
+		if _, err := tx.ExecContext(ctx, `UPDATE libraries SET default_batch_id=NULL WHERE default_batch_id=?`, id); err != nil {
+			return 0, err
+		}
 		res, err := tx.ExecContext(ctx, `UPDATE scan_batches SET deleted_at=strftime('%s','now') WHERE id=? AND deleted_at IS NULL`, id)
 		if err != nil {
 			return 0, err
@@ -555,7 +579,7 @@ type Finding struct {
 	DevOwner          string `json:"dev_owner"`         // 库开发负责人（ListAllFindings 填）
 	TestOwner         string `json:"test_owner"`        // 库测试负责人（ListAllFindings 填）
 	UpdatedAt         int64  `json:"updated_at"`        // 最近更新时间（ListAllFindings 填）
-	DerivedStatus     string `json:"derived_status"` // 综合状态（设计 6.2，查询期派生）
+	DerivedStatus     string `json:"derived_status"`    // 综合状态（设计 6.2，查询期派生）
 	DevVerdict        string `json:"dev_verdict"`
 	DevProblemType    string `json:"dev_problem_type"`
 	DevSeverity       string `json:"dev_severity"`
@@ -661,31 +685,31 @@ type StatItem struct {
 
 // Stats 概览。
 type Stats struct {
-	Libraries        int        `json:"libraries"`
-	Batches          int        `json:"batches"`
-	Findings         int        `json:"findings"`
-	FindingsValid    int        `json:"findings_valid"`    // 确认问题总数（dev_verdict='是问题'，问题总表默认口径）
-	FindingsDevDone  int        `json:"findings_dev_done"` // 开发已确认（终版单一口径：白盒仅开发判）
-	PRsTotal         int        `json:"prs_total"`         // 目标库 PR 总数
-	FixGroupsPending int        `json:"fix_groups_pending"`
-	PRsReviewing     int        `json:"prs_reviewing"` // 目标库 PR 评审中总数（导航气泡）
+	Libraries        int `json:"libraries"`
+	Batches          int `json:"batches"`
+	Findings         int `json:"findings"`
+	FindingsValid    int `json:"findings_valid"`    // 确认问题总数（dev_verdict='是问题'，问题总表默认口径）
+	FindingsDevDone  int `json:"findings_dev_done"` // 开发已确认（终版单一口径：白盒仅开发判）
+	PRsTotal         int `json:"prs_total"`         // 目标库 PR 总数
+	FixGroupsPending int `json:"fix_groups_pending"`
+	PRsReviewing     int `json:"prs_reviewing"` // 目标库 PR 评审中总数（导航气泡）
 	// 三类用例：总数 + 待测试（test_result 未填 NULL 或撤销确认后的字面量 '待测试'；工作台顶部统计卡）
-	DemosTotal       int        `json:"demos_total"`
-	DemosPending     int        `json:"demos_pending"`
-	BlackboxTotal    int        `json:"blackbox_total"`
-	BlackboxPending  int        `json:"blackbox_pending"`
-	GrayboxTotal     int        `json:"graybox_total"`
-	GrayboxPending   int        `json:"graybox_pending"`
-	ByFramework      []StatItem `json:"by_framework"`
+	DemosTotal      int        `json:"demos_total"`
+	DemosPending    int        `json:"demos_pending"`
+	BlackboxTotal   int        `json:"blackbox_total"`
+	BlackboxPending int        `json:"blackbox_pending"`
+	GrayboxTotal    int        `json:"graybox_total"`
+	GrayboxPending  int        `json:"graybox_pending"`
+	ByFramework     []StatItem `json:"by_framework"`
 }
 
 // Stats 概览（sc 可见库集合过滤：供应商只统计本方库）。
 func (s *Store) Stats(ctx context.Context, sc LibScope) (*Stats, error) {
 	st := &Stats{ByFramework: []StatItem{}}
 	libArgs := []any{}
-	libCond := sc.SQL("id", &libArgs)           // libraries 主键列
+	libCond := sc.SQL("id", &libArgs) // libraries 主键列
 	bArgs := []any{}
-	bCond := sc.SQL("library_id", &bArgs)       // scan_batches/fix_groups 的库列
+	bCond := sc.SQL("library_id", &bArgs) // scan_batches/fix_groups 的库列
 	// 条目表经批次挂库：批次子查询 + 可见集
 	fArgs := []any{}
 	fCond := ` AND batch_id IN (SELECT id FROM scan_batches WHERE deleted_at IS NULL` + sc.SQL("library_id", &fArgs) + `)`
@@ -843,7 +867,7 @@ func (s *Store) PurgeAuditBefore(ctx context.Context, before int64) (int64, erro
 
 // AutoRegisterLibrary 自动发现注册库（upstream 可空待人工补标；已存在同私仓 URL 则跳过）。
 // 墓碑守卫：同仓同包的库曾被管理员删除（软删）时不再自动复活（与 AutoRegisterBatch 同口径，
-// 墓碑匹配键对齐唯一索引 uq_libraries_repo_pkg：(private_repo_url, COALESCE(pkg,''))）。
+// 墓碑匹配键对齐唯一索引 uq_libraries_repo_pkg：私仓 URL + 包名（包名经 COALESCE 归一后参与唯一性）。
 // 返回 created=true 表示新登记。
 func (s *Store) AutoRegisterLibrary(ctx context.Context, name, privateURL, upstreamURL, projectType, tags, pkg string) (string, bool, error) {
 	var existID string

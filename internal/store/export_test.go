@@ -370,6 +370,23 @@ func TestExportLibraryRows(t *testing.T) {
 	}
 }
 
+// TestExportLibraryTagExactMatch 库列表导出标签筛选精确匹配（同前端 libHasTag 口径；「vue2,vue3」不含「vue」）。
+func TestExportLibraryTagExactMatch(t *testing.T) {
+	s, fx := newExportFixture(t)
+	ctx := context.Background()
+	if _, err := s.UpdateLibrary(ctx, fx.libID, store.LibraryInput{Tags: strPtr("vue2,vue3")}); err != nil {
+		t.Fatal(err)
+	}
+	// 子串「vue」不应命中（页面口径不命中，导出必须一致——存量子串匹配回归）
+	if rows, _ := s.ExportLibraryRows(ctx, store.LibExportFilter{Tags: "vue"}, store.LibScope{}); len(rows) != 0 {
+		t.Fatalf("子串标签不应命中: %d", len(rows))
+	}
+	// 精确命中 + 空白容忍
+	if rows, _ := s.ExportLibraryRows(ctx, store.LibExportFilter{Tags: " vue3 ,rn "}, store.LibScope{}); len(rows) != 1 {
+		t.Fatalf("精确标签应命中: %d", len(rows))
+	}
+}
+
 // TestExportVendorColumn 归属方列：库分配给供应商后导出显示公司名。
 func TestExportVendorColumn(t *testing.T) {
 	s, fx := newExportFixture(t)

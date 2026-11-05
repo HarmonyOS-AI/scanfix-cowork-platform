@@ -82,6 +82,12 @@ const code = [
   extractFn(SRC, 'function caseFullColor('),
   extractFn(SRC, 'function statsQuery('),
   extractFn(SRC, 'async function loadMemberStats('),
+  extractFn(SRC, 'function pickAccBatch('),
+  extractFn(SRC, 'function accLibIssueStat('),
+  extractFn(SRC, 'function accLibLatestAt('),
+  extractFn(SRC, 'function accOwnerOptions('),
+  extractLine(SRC, 'const canAccEdit ='),
+  extractFn(SRC, 'function accStatusTag('),
 ].join('\n');
 
 // 每个用例一个干净沙盒（PG/me 等全局态隔离）。
@@ -94,10 +100,11 @@ function makeSandbox(overrides = {}) {
     document: { getElementById: () => null },
     URLSearchParams, // node 内置全局，沙盒需显式注入
     apiPost: async () => ({ types: [] }),
+    tag: (cls, text) => `<span class="tag ${cls}">${text}</span>`,
     ...overrides,
   });
   vm.runInContext(
-    code + '\nglobalThis.__f = { api, apiTodo, invalidateTodoCache, esc, jsStr, ptypeOptions, ptypeLabel, ptypeSelectHTML, addPtypeQuick, aliasName, batchLabelsText, dashAgg, tabDataKey, batchTabCount, pageSlice, fgCandItemsHTML, fmtTime, sha8, safeUrl, issueGroupBodyHTML, prAuthorCell, mbrColsFor, MBR_COLSETS, linkTargetRoute, goBack, scrollRestore, fgLinkTip, fmtTodoCount, todoAge, todoRoleOf, todoGroupCollapsed, prQueryFilter, caseNumColor, caseFullColor, ownerCell, statsQuery, loadMemberStats };',
+    code + '\nglobalThis.__f = { api, apiTodo, invalidateTodoCache, esc, jsStr, ptypeOptions, ptypeLabel, ptypeSelectHTML, addPtypeQuick, aliasName, batchLabelsText, dashAgg, tabDataKey, batchTabCount, pageSlice, fgCandItemsHTML, fmtTime, sha8, safeUrl, issueGroupBodyHTML, prAuthorCell, mbrColsFor, MBR_COLSETS, linkTargetRoute, goBack, scrollRestore, fgLinkTip, fmtTodoCount, todoAge, todoRoleOf, todoGroupCollapsed, prQueryFilter, caseNumColor, caseFullColor, ownerCell, statsQuery, loadMemberStats, pickAccBatch, accLibIssueStat, accLibLatestAt, accOwnerOptions, canAccEdit, accStatusTag, tag };',
     ctx,
   );
   return ctx;
@@ -803,4 +810,97 @@ test('统计请求竞态：旧成员响应不得覆盖新筛选，漏斗/矩阵�
   assert.equal(el.innerHTML, '', '旧成员统计响应必须被丢弃');
   const guards = SRC.match(/seq !== PG\.statsSeq/g) || [];
   assert.ok(guards.length >= 3, '漏斗、矩阵和错误路径都应检查 statsSeq');
+});
+
+// ---------- 项目验收（#/acceptance）----------
+
+test('pickAccBatch：库属性 default_batch_id 优先；未设置按 确认多>日期新>四类完整>创建新 挑显示候选', () => {
+  const { pickAccBatch } = makeSandbox().__f;
+  const bs = [
+    { id: 'b1', batch_date: '0824', confirmed: 3, complete: true, created_at: 100 },
+    { id: 'b2', batch_date: '0909', confirmed: 3, complete: false, created_at: 200 },
+    { id: 'b3', batch_date: '0915', confirmed: 0, complete: false, created_at: 300 },
+  ];
+  // 库属性优先（哪怕不是最优批次）
+  assert.equal(pickAccBatch({ default_batch_id: 'b3', batches: bs }).id, 'b3');
+  // 无属性：确认信息多者优先（b1 与 b2 并列 3，日期新者 b2 胜出——规则序 确认>日期>完整）
+  assert.equal(pickAccBatch({ batches: bs }).id, 'b2');
+  // 确认数压倒日期：confirmed=0 的 b3 日期最新也不选
+  assert.equal(pickAccBatch({ batches: [bs[1], bs[2]] }).id, 'b2');
+  // 确认并列、日期新者胜
+  assert.equal(pickAccBatch({ batches: [bs[0], { id: 'b4', batch_date: '0920', confirmed: 3, complete: false, created_at: 50 }] }).id, 'b4');
+  // 全空批次/无批次 → null
+  assert.equal(pickAccBatch({ batches: [] }), null);
+  assert.equal(pickAccBatch({}), null);
+  // batch_date 非纯数字（如 9.28/0.72 混写）不炸，回退 created_at
+  const odd = [
+    { id: 'x1', batch_date: 'a.b', confirmed: 0, complete: false, created_at: 10 },
+    { id: 'x2', batch_date: '', confirmed: 0, complete: false, created_at: 20 },
+  ];
+  assert.equal(pickAccBatch({ batches: odd }).id, 'x2');
+});
+
+test('accLibIssueStat：库问题聚合（总数/未闭环），无问题库返回零值', () => {
+  const { accLibIssueStat } = makeSandbox().__f;
+  const zero = accLibIssueStat({ issues: [] });
+  assert.equal(zero.total, 0);
+  assert.equal(zero.open, 0);
+  const none = accLibIssueStat({});
+  assert.equal(none.total, 0);
+  assert.equal(none.open, 0);
+  const stat = accLibIssueStat({ issues: [
+    { closed: false, updated_at: 100 },
+    { closed: true, updated_at: 300 },
+    { closed: false, updated_at: 200 },
+  ] });
+  assert.equal(stat.total, 3);
+  assert.equal(stat.open, 2);
+});
+
+test('accLibLatestAt：统一更新时间 = 库修改 ∨ 验收状态修改 ∨ 问题修改 取最新；无变化返回 0', () => {
+  const { accLibLatestAt } = makeSandbox().__f;
+  assert.equal(accLibLatestAt({}), 0);
+  assert.equal(accLibLatestAt({ issues: [] }), 0);
+  // 三来源取最新
+  assert.equal(accLibLatestAt({ updated_at: 10, acc_updated_at: 50, issues: [{ updated_at: 30 }] }), 50);
+  assert.equal(accLibLatestAt({ updated_at: 10, acc_updated_at: 20, issues: [{ updated_at: 30 }, { updated_at: 25 }] }), 30);
+  // 只有库字段修改
+  assert.equal(accLibLatestAt({ updated_at: 99 }), 99);
+  // updated_at 缺失按 0 处理，不炸
+  assert.equal(accLibLatestAt({ issues: [{ closed: true }] }), 0);
+});
+
+test('accOwnerOptions：人员下拉选项聚合去重排序（dev_owner/accepted_by 共用）', () => {
+  const { accOwnerOptions } = makeSandbox().__f;
+  const libs = [
+    { dev_owner: ' dev1 ', accepted_by: 'tester' },
+    { dev_owner: 'dev1', accepted_by: '' },
+    { dev_owner: '', accepted_by: ' alice ' },
+    { dev_owner: 'dev2', accepted_by: 'tester' },
+  ];
+  // 数组断言用 join 规避 vm 跨 realm 原型不等（同 accLibIssueStat 用例做法）
+  assert.equal(accOwnerOptions(libs, 'dev_owner').join(','), 'dev1,dev2');
+  assert.equal(accOwnerOptions(libs, 'accepted_by').join(','), 'alice,tester');
+  assert.equal(accOwnerOptions([], 'dev_owner').join(','), '');
+});
+
+test('canAccEdit：admin 与我方 test 可编辑；vendor_admin/供应商 test/dev/viewer 不可', () => {
+  const mk = (overrides) => makeSandbox({ ...overrides }).__f;
+  const asMe = (box, me) => { box.me = me; return box.__f.canAccEdit(); };
+  let box = makeSandbox();
+  assert.equal(asMe(box, { role: 'admin', org: 'ours' }), true);
+  assert.equal(asMe(box, { role: 'test', org: 'ours' }), true);
+  assert.equal(asMe(box, { role: 'dev', org: 'ours' }), false);
+  assert.equal(asMe(box, { role: 'viewer', org: 'ours' }), false);
+  assert.equal(asMe(box, { role: 'vendor_admin', org: 'vendor' }), false);
+  assert.equal(asMe(box, { role: 'test', org: 'vendor' }), false);
+  assert.equal(box.__f.canAccEdit(), false, '未登录为假');
+});
+
+test('accStatusTag：通过=绿 t-ok / 不通过=红 t-bad / 其余（含空）=灰 t-gray', () => {
+  const { accStatusTag } = makeSandbox().__f;
+  assert.ok(accStatusTag('通过').includes('t-ok'));
+  assert.ok(accStatusTag('不通过').includes('t-bad'));
+  assert.ok(accStatusTag('未验收').includes('t-gray'));
+  assert.ok(accStatusTag('').includes('t-gray'));
 });
