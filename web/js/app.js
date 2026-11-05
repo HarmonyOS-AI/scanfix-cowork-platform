@@ -4427,10 +4427,15 @@ async function submitPRUpdate(id) {
 // 主列表=库为行（问题聚合为 计数/未闭环 列，渐进披露），库名 .link 钻取库验收详情管理问题；
 // 详情页=左侧问题表 + 右侧吸顶库信息/操作面板（同问题详情页两栏模式）。
 // 编辑门 canAccEdit()（admin/我方 test）；vendor dev/test 导航隐藏+后端 403。
-// accLibActive 库是否已进入验收视野（纯函数）：有验收状态记录（≠未验收）或已有验收问题。
-// 默认只显示这类库——未动过的大盘子（常见数百个）收进「显示全部库」开关或勾选状态筛选「未验收」。
+// accLibActive 库是否有验收活动（纯函数）：有验收状态记录（≠未验收）或已有验收问题；
+// 用于「默认批次未确认」提示只对动过的库显示（不再作主列表显示门，拍板 #16 废弃）。
 function accLibActive(l) {
   return (l.acc_status && l.acc_status !== '未验收') || (l.issues || []).length > 0;
+}
+// accDefaultFilter 验收页默认筛选（纯函数，node:test 覆盖，拍板 #16）：首次进入默认勾选标签「第一批」，
+// 相当于带着该筛选进来；用户改筛选/清空即看全量。主列表直接按筛选展示库清单，无额外显示门。
+function accDefaultFilter() {
+  return { lib_type: '', tags: ['第一批'], dev: '', accby: '', status: [], closed: '', q: '', sort: '', desc: false, page: 1 };
 }
 const ACC_STATUSES = ['未验收', '通过', '不通过'];
 // accStatusTag 验收状态角标（通过=绿/不通过=红/未验收=灰）。
@@ -4512,7 +4517,7 @@ async function pageAcceptance() {
   setNav('acceptance'); setCrumb('项目验收');
   renderIntoS(_s, '<div class="empty">加载中…</div>');
   try {
-    PG.accFilter = PG.accFilter || { lib_type: '', tags: [], dev: '', accby: '', status: [], closed: '', q: '', sort: '', desc: false };
+    PG.accFilter = PG.accFilter || accDefaultFilter();
     const libs = await api('/api/acceptance');
     if (_s !== PG._seq) return; // 请求在飞时用户已跳页/进详情，旧响应不得覆盖 PG.accLibs（详情页同守卫）
     PG.accLibs = libs;
@@ -4535,13 +4540,9 @@ function renderAcceptance(_s) {
     const accByOwners = accOwnerOptions(libs, 'accepted_by');
     const q = (pf.q || '').toLowerCase();
     const closedWant = pf.closed === 'open' ? 0 : pf.closed === 'closed' ? 1 : -1;
-    // hasAcc 已进入验收视野：有验收状态记录（≠未验收）或已有验收问题——默认只显示这类库，
-    // 未动过的大盘子（常见数百个）收进「显示全部库」开关或勾选状态筛选「未验收」。
-    const hasAcc = accLibActive;
-    const showAll = !!pf.show_all || pf.status.includes('未验收');
-    const untouched = libs.filter((l) => !hasAcc(l)).length;
     // 库行筛选（与导出后端同口径）：闭环筛选时只显示有命中闭环态问题的库；
     // 关键字命中库名或任一问题描述即显示该库（详情页内再看具体问题）。
+    // 无额外显示门（拍板 #16）：默认筛选标签「第一批」自然收窄首屏，清空筛选即看全量。
     const filtered = libs.filter((l) => {
       if (pf.lib_type && (l.project_type || '') !== pf.lib_type) return false;
       if (pf.tags.length) {
@@ -4553,7 +4554,7 @@ function renderAcceptance(_s) {
       if (pf.status.length && !pf.status.includes(l.acc_status || '未验收')) return false;
       if (closedWant >= 0 && !(l.issues || []).some((i) => (i.closed ? 1 : 0) === closedWant)) return false;
       if (q && !(l.name || '').toLowerCase().includes(q) && !(l.issues || []).some((i) => (i.description || '').toLowerCase().includes(q))) return false;
-      return showAll || hasAcc(l) || (l.issues || []).length;
+      return true;
     });
     const sorted = applyClientSort(filtered, ACC_LIB_COLUMNS, pf);
     const pageRows = pageSlice(sorted, pf);
@@ -4574,10 +4575,10 @@ function renderAcceptance(_s) {
       </div>
       <div class="card">
         <div class="card-h"><b>项目验收<span class="mono" style="font-weight:400"> ${filtered.length} 库</span></b>
-          <label class="mono" style="font-weight:400;font-size:12px;color:var(--sub);cursor:pointer"><input type="checkbox" id="accShowAll" style="vertical-align:-2px" ${showAll ? 'checked' : ''}> 显示未开始验收的库（${untouched}）</label></div>
+          <span class="mono" style="font-weight:400;font-size:12px;color:var(--sub)">默认筛选标签「第一批」，改筛选或清空可看全量</span></div>
         <div class="card-b" style="padding:0" id="accTableBox">
         ${tableHTML('accLib', ACC_LIB_COLUMNS, pageRows, pf)}
-        <div style="padding:8px 12px;font-size:12px;color:var(--sub)">验收由平台方测试/管理员维护：点击库名进入库验收详情，可新建/编辑/闭环验收问题；组内「更新验收情况」维护库验收状态。默认批次在「库与批次 · 同步」页的库编辑里确认。</div>
+        <div style="padding:8px 12px;font-size:12px;color:var(--sub)">验收由平台方测试/管理员维护：点击库名进入库验收详情，可新建/编辑/闭环验收问题；详情页「更新验收情况」维护库验收状态。默认批次在「库与批次 · 同步」页的库编辑里确认。</div>
         </div>
         <div style="padding:2px 12px 10px" id="accPager">${pagerHTML(pf, sorted.length)}</div>
       </div>`);
@@ -4597,7 +4598,6 @@ function renderAcceptance(_s) {
       pageAcceptance();
     };
     document.getElementById('accApply').onclick = apply;
-    document.getElementById('accShowAll').onchange = (e) => { pf.show_all = e.target.checked; pf.page = 1; pageAcceptance(); };
     document.getElementById('accClear').onclick = () => {
       PG.accFilter = { lib_type: '', tags: [], dev: '', accby: '', status: [], closed: '', q: '', sort: pf.sort, desc: pf.desc, page: 1 };
       pageAcceptance();

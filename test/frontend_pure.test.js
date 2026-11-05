@@ -86,6 +86,7 @@ const code = [
   extractFn(SRC, 'function accLibIssueStat('),
   extractFn(SRC, 'function accLibLatestAt('),
   extractFn(SRC, 'function accOwnerOptions('),
+  extractFn(SRC, 'function accDefaultFilter('),
   extractLine(SRC, 'const canAccEdit ='),
   extractFn(SRC, 'function accStatusTag('),
 ].join('\n');
@@ -104,7 +105,7 @@ function makeSandbox(overrides = {}) {
     ...overrides,
   });
   vm.runInContext(
-    code + '\nglobalThis.__f = { api, apiTodo, invalidateTodoCache, esc, jsStr, ptypeOptions, ptypeLabel, ptypeSelectHTML, addPtypeQuick, aliasName, batchLabelsText, dashAgg, tabDataKey, batchTabCount, pageSlice, fgCandItemsHTML, fmtTime, sha8, safeUrl, issueGroupBodyHTML, prAuthorCell, mbrColsFor, MBR_COLSETS, linkTargetRoute, goBack, scrollRestore, fgLinkTip, fmtTodoCount, todoAge, todoRoleOf, todoGroupCollapsed, prQueryFilter, caseNumColor, caseFullColor, ownerCell, statsQuery, loadMemberStats, pickAccBatch, accLibIssueStat, accLibLatestAt, accOwnerOptions, canAccEdit, accStatusTag, tag };',
+    code + '\nglobalThis.__f = { api, apiTodo, invalidateTodoCache, esc, jsStr, ptypeOptions, ptypeLabel, ptypeSelectHTML, addPtypeQuick, aliasName, batchLabelsText, dashAgg, tabDataKey, batchTabCount, pageSlice, fgCandItemsHTML, fmtTime, sha8, safeUrl, issueGroupBodyHTML, prAuthorCell, mbrColsFor, MBR_COLSETS, linkTargetRoute, goBack, scrollRestore, fgLinkTip, fmtTodoCount, todoAge, todoRoleOf, todoGroupCollapsed, prQueryFilter, caseNumColor, caseFullColor, ownerCell, statsQuery, loadMemberStats, pickAccBatch, accLibIssueStat, accLibLatestAt, accOwnerOptions, accDefaultFilter, canAccEdit, accStatusTag, tag };',
     ctx,
   );
   return ctx;
@@ -882,6 +883,21 @@ test('accOwnerOptions：人员下拉选项聚合去重排序（dev_owner/accepte
   assert.equal(accOwnerOptions(libs, 'dev_owner').join(','), 'dev1,dev2');
   assert.equal(accOwnerOptions(libs, 'accepted_by').join(','), 'alice,tester');
   assert.equal(accOwnerOptions([], 'dev_owner').join(','), '');
+});
+
+test('accDefaultFilter：验收页默认筛选默认勾选标签「第一批」（拍板 #16），其余条件为空', () => {
+  const { accDefaultFilter } = makeSandbox().__f;
+  const f = accDefaultFilter();
+  assert.ok(Array.isArray(f.tags), 'tags 应为数组');
+  assert.equal(f.tags.join(','), '第一批');
+  assert.equal(f.lib_type, '');
+  assert.equal(f.dev, '');
+  assert.equal(f.accby, '');
+  assert.ok(Array.isArray(f.status) && f.status.length === 0, 'status 应为空数组');
+  assert.equal(f.closed, '');
+  assert.equal(f.q, '');
+  assert.equal(f.sort, '');
+  assert.equal(f.desc, false);
 });
 
 test('canAccEdit：admin 与我方 test 可编辑；vendor_admin/供应商 test/dev/viewer 不可', () => {
