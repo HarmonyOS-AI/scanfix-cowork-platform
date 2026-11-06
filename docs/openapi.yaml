@@ -659,6 +659,12 @@ paths:
       responses:
         '201': { description: 创建成功 }
   /api/acceptance/issues/{id}:
+    get:
+      tags: [项目验收]
+      summary: 验收问题详情 + 所属库 + 当前权限（can_edit/can_feedback/can_review；供应商经库可见性隔离）
+      responses:
+        '200': { description: '{issue,library,can_edit,can_feedback,can_review}' }
+        '404': { description: 问题不存在或不可见 }
     put:
       tags: [项目验收]
       summary: 更新验收问题（admin/我方 test；body {description?, issue_type?, branch?, demo?, case_no?, closed?}，nil=保留；branch/demo/case_no 自由文本，最终类型非用例问题时自动清空三者）
@@ -667,9 +673,47 @@ paths:
         '404': { description: 问题不存在 }
     delete:
       tags: [项目验收]
-      summary: 删除验收问题（admin/我方 test；软删）
+      summary: 删除验收问题（admin/我方 test；软删；关联反馈保留并清空问题引用）
       responses:
         '200': { description: ok }
+  /api/libraries/{id}/feedback:
+    get:
+      tags: [项目验收]
+      summary: 库反馈主题与多轮消息（默认仅未关联问题的库级综合反馈；?issue_id= 改为该验收问题关联反馈；按最新更新时间降序，返回行含 feedback_no/can_reply/can_review）
+      responses:
+        '200': { description: 反馈主题数组 }
+    post:
+      tags: [项目验收]
+      summary: 新建反馈（供应商库责任人/vendor_admin 或 admin/我方 test；body {body,acceptance_issue_id?}；问题必须属于该库）
+      responses:
+        '201': { description: 创建成功，初始待复核 }
+        '403': { description: 无反馈权限 }
+  /api/acceptance/issues/{id}/feedback:
+    get:
+      tags: [项目验收]
+      summary: 验收问题关联的反馈主题与多轮消息
+      responses:
+        '200': { description: 反馈主题数组 }
+  /api/feedback/{id}:
+    get:
+      tags: [项目验收]
+      summary: 反馈主题详情与完整消息（库可见性隔离）
+      responses:
+        '200': { description: 反馈主题 + can_reply/can_review }
+  /api/feedback/{id}/replies:
+    post:
+      tags: [项目验收]
+      summary: 追加反馈回复 {body,need_more?}；供应商回复回到待复核；need_more 仅 admin/我方 test，状态转待供应商反馈
+      responses:
+        '200': { description: 更新后主题 }
+        '403': { description: 无回复权限 }
+  /api/feedback/{id}/review:
+    post:
+      tags: [项目验收]
+      summary: 完成复核 {body}（仅 admin/我方 test，意见必填；追加消息并记复核人/时间）
+      responses:
+        '200': { description: 已复核主题 }
+        '403': { description: 无复核权限 }
   /api/stats/funnel:
     get:
       tags: [统计]

@@ -2,6 +2,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"testing"
@@ -76,6 +77,23 @@ func TestAcceptanceRoleMatrix(t *testing.T) {
 	})
 	if code != 201 || ci["issue_type"] != "用例问题" || ci["demo"] != "灰盒" || ci["case_no"] != "C01-003" {
 		t.Fatalf("用例问题建失败: %d %v", code, ci)
+	}
+	// 新建审计必须保存实际入库字段，便于追溯创建时的问题类型与用例上下文。
+	var auditDetail string
+	if err := env.st.DB.QueryRow(
+		`SELECT detail FROM audit_log WHERE action='create' AND entity_type='acceptance_issue' AND entity_id=?`, ci["id"]).Scan(&auditDetail); err != nil {
+		t.Fatalf("查新建审计失败: %v", err)
+	}
+	var auditFields map[string]any
+	if err := json.Unmarshal([]byte(auditDetail), &auditFields); err != nil {
+		t.Fatalf("新建审计详情应为 JSON: %q, %v", auditDetail, err)
+	}
+	for k, want := range map[string]any{
+		"description": "滑动卡顿", "issue_type": "用例问题", "branch": "br_0.72_0824", "demo": "灰盒", "case_no": "C01-003",
+	} {
+		if auditFields[k] != want {
+			t.Fatalf("新建审计字段 %s = %v，期望 %v；detail=%s", k, auditFields[k], want, auditDetail)
+		}
 	}
 	if code, _ := env.do(t, "POST", "/api/libraries/"+env.libOwn+"/acceptance/issues", ckTest, map[string]string{"description": "x", "issue_type": "其他"}); code != 400 {
 		t.Fatalf("非法 issue_type 应 400, got %d", code)

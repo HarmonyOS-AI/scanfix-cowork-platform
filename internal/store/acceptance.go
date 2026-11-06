@@ -262,15 +262,27 @@ func (s *Store) UpdateAcceptanceIssue(ctx context.Context, id string, in AccIssu
 	return s.GetAcceptanceIssue(ctx, id)
 }
 
-// DeleteAcceptanceIssue 软删验收问题（误录删除；返回是否实际删除）。
+// DeleteAcceptanceIssue 软删验收问题（误录删除；返回是否实际删除）；关联反馈保留并清空问题引用。
 func (s *Store) DeleteAcceptanceIssue(ctx context.Context, id string) (bool, error) {
-	res, err := s.DB.ExecContext(ctx,
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx,
 		`UPDATE acceptance_issues SET deleted_at=strftime('%s','now') WHERE id=? AND deleted_at IS NULL`, id)
 	if err != nil {
 		return false, err
 	}
 	n, _ := res.RowsAffected()
-	return n > 0, nil
+	if n == 0 {
+		return false, nil
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE feedback_threads SET acceptance_issue_id='',updated_at=strftime('%s','now') WHERE acceptance_issue_id=? AND deleted_at IS NULL`, id); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
 }
 
 func b2i(b bool) int {

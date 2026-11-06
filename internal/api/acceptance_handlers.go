@@ -162,7 +162,10 @@ func (s *Server) createAcceptanceIssue(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "库不存在")
 		return
 	}
-	s.st.AuditLib(r.Context(), id.Username, "create", "acceptance_issue", issue.ID, issue.LibraryID, nil)
+	s.st.AuditLib(r.Context(), id.Username, "create", "acceptance_issue", issue.ID, issue.LibraryID, map[string]string{
+		"description": issue.Description, "issue_type": issue.IssueType,
+		"branch": issue.Branch, "demo": issue.Demo, "case_no": issue.CaseNo,
+	})
 	writeJSON(w, 201, issue)
 }
 

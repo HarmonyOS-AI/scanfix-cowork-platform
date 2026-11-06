@@ -49,6 +49,7 @@ const code = [
   extractLine(SRC, 'const jsStr ='),
   extractLine(SRC, 'const canDev ='),
   extractLine(SRC, 'const isVendor ='),
+  extractLine(SRC, 'const isVendorAdmin ='),
   extractLine(SRC, 'const PRESET_PTYPES ='),
   extractFn(SRC, 'function ptypeOptions('),
   extractFn(SRC, 'function ptypeLabel('),
@@ -646,11 +647,13 @@ test('todoAge：刚刚/N 小时/N 天', () => {
   assert.equal(todoAge(now - 3 * 86400), '3 天');
 });
 
-test('todoRoleOf：D=dev T=test R=review，异常值回退 review', () => {
+test('todoRoleOf：D=dev T=test R=review，F1=验收测试/F2=供应商反馈，异常回退 review', () => {
   const { todoRoleOf } = makeSandbox().__f;
   assert.equal(todoRoleOf('D2'), 'dev');
   assert.equal(todoRoleOf('T2'), 'test');
   assert.equal(todoRoleOf('R1'), 'review');
+  assert.equal(todoRoleOf('F1'), 'test');
+  assert.equal(todoRoleOf('F2'), 'dev');
   assert.equal(todoRoleOf(''), 'review');
   assert.equal(todoRoleOf(undefined), 'review');
 });
@@ -925,6 +928,93 @@ test('accLibFilterMatch：测试验收人筛选使用 acc_by 指派优先口径�
   assert.equal(accLibFilterMatch(lib, pf), true, '应能按指派人筛中尚未实际验收的库');
   pf.accby = 'actual';
   assert.equal(accLibFilterMatch(lib, pf), false, '存在指派时不得回退按实际验收人筛选');
+});
+
+test('accBatchCell：验收列表默认批次列只展示批次名，不堆叠版本和提示', () => {
+  const box = makeSandbox();
+  vm.runInContext(extractFn(SRC, 'function accBatchCell('), box);
+  box.lib = {
+    default_batch_id: 'b1', acc_status: '通过',
+    batches: [{ id: 'b1', branch_name: 'br_0.72_0824', framework_version: '0.72' }],
+  };
+  const html = vm.runInContext('accBatchCell(lib)', box);
+  assert.ok(html.includes('br_0.72_0824'));
+  assert.ok(!html.includes('0.72</div>'), '不得再展示框架版本行');
+  assert.ok(!html.includes('默认批次未确认'), '不得再堆叠提示标签');
+});
+
+test('accBatchPanelCell：详情右栏默认批次不堆叠版本和提示，保留跳转与切换', () => {
+  const box = makeSandbox({ pickHTML: () => '<button>切换批次</button>' });
+  vm.runInContext(extractFn(SRC, 'function accBatchPanelCell('), box);
+  box.lib = {
+    default_batch_id: 'b1', acc_status: '通过',
+    batches: [{ id: 'b1', branch_name: 'br_0.72_0824', framework_version: '0.72' }],
+  };
+  const html = vm.runInContext('accBatchPanelCell(lib)', box);
+  assert.ok(html.includes("go('#/batch/b1')") && html.includes('br_0.72_0824'));
+  assert.ok(html.includes('切换批次'));
+  assert.ok(!html.includes('0.72</div>'), '右栏不得再展示框架版本行');
+  assert.ok(!html.includes('默认批次未确认'), '右栏不得再堆叠提示标签');
+});
+
+test('canAccFeedback：平台 test/admin、供应商责任人与 vendor_admin 可反馈，其余不可', () => {
+  const box = makeSandbox();
+  vm.runInContext(extractFn(SRC, 'function canAccFeedback('), box);
+  box.lib = { dev_owner: 'vadev', test_owner: 'vatest' };
+  const check = (role, org, username) => {
+    box.me = { role, org, username, name: '' };
+    return vm.runInContext('canAccFeedback(lib)', box);
+  };
+  assert.equal(check('admin', 'ours', 'admin'), true);
+  assert.equal(check('test', 'ours', 'test1'), true);
+  assert.equal(check('dev', 'ours', 'dev1'), false);
+  assert.equal(check('dev', 'vendor', 'vadev'), true);
+  assert.equal(check('test', 'vendor', 'vatest'), true);
+  assert.equal(check('dev', 'vendor', 'other'), false);
+  assert.equal(check('vendor_admin', 'vendor', 'vadmin'), true);
+});
+
+test('feedbackReplyLabel：平台始终回复；仅供应商在已复核后显示再次反馈', () => {
+  const box = makeSandbox();
+  vm.runInContext(extractFn(SRC, 'function feedbackReplyLabel('), box);
+  const check = (canReview, status) => {
+    box.t = { can_review: canReview, status };
+    return vm.runInContext('feedbackReplyLabel(t)', box);
+  };
+  assert.equal(check(true, '已复核'), '回复');
+  assert.equal(check(true, '待复核'), '回复');
+  assert.equal(check(false, '已复核'), '再次反馈');
+  assert.equal(check(false, '待供应商反馈'), '回复');
+});
+
+test('反馈主题：显示库内序号，回复输入框全宽且可纵向调整', () => {
+  const render = extractFn(SRC, 'function feedbackThreadHTML(');
+  assert.ok(render.includes('反馈 #${t.feedback_no}'));
+  const reply = render.indexOf('id="fb_reply_${t.id}"');
+  assert.ok(reply > 0 && render.slice(reply, reply + 220).includes('width:100%;box-sizing:border-box;resize:vertical'));
+});
+
+test('accToggleClosed：闭环需二次确认，取消不写库，重开不弹确认', async () => {
+  const run = async (closed, accepted) => {
+    let puts = 0, confirms = 0;
+    const box = makeSandbox({
+      accIssueById: () => ({ id: 'i1', closed }),
+      confirm: () => { confirms++; return accepted; },
+      apiPut: async () => { puts++; },
+      accRefresh: () => {},
+    });
+    vm.runInContext(extractFn(SRC, 'async function accToggleClosed('), box);
+    await vm.runInContext('accToggleClosed("i1")', box);
+    return { puts, confirms };
+  };
+  assert.deepEqual(await run(false, false), { puts: 0, confirms: 1 });
+  assert.deepEqual(await run(false, true), { puts: 1, confirms: 1 });
+  assert.deepEqual(await run(true, true), { puts: 1, confirms: 0 });
+});
+
+test('验收问题详情路由：#/acceptance/{lib}/issues/{issue} 进入新详情页', () => {
+  const route = extractFn(SRC, 'function route(');
+  assert.ok(route.includes("parts[3] ? pageAccIssueDetail(parts[1], parts[3])"));
 });
 
 test('验收页批量指派：与筛选按钮同一行且位于其前，不新增独立操作栏', () => {

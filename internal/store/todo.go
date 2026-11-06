@@ -172,7 +172,7 @@ func (s *Store) ComputeTodos(ctx context.Context) (map[string][3]int, error) {
 	// （否则确认/处理完成后旧待办永远消不掉——TestTodoLifecycle 抓到的真 bug）。
 	// 已下线类型（D1 逐条待确认 / T3 验证测试集 / R3 新库确认 / A1 待指派，2026-10-27 裁剪）
 	// 也保留在列表里：不再产生候选，存量行随下一轮自动消除。
-	for _, typ := range []string{"D1", "D2", "D3", "D4", "D5", "D6", "T1", "T2", "T3", "R1", "R2", "R3", "A1"} {
+	for _, typ := range []string{"D1", "D2", "D3", "D4", "D5", "D6", "T1", "T2", "T3", "R1", "R2", "R3", "A1", "F1", "F2"} {
 		n, err := s.applyTodoType(ctx, typ, cands[typ], "")
 		if err != nil {
 			return stats, fmt.Errorf("待办类型 %s 计算失败: %w", typ, err)
@@ -238,7 +238,7 @@ func (s *Store) RefreshUserTodos(ctx context.Context, username string) error {
 	if err != nil {
 		return err
 	}
-	for _, typ := range []string{"D1", "D2", "D3", "D4", "D5", "D6", "T1", "T2", "T3", "R1", "R2", "R3", "A1"} {
+	for _, typ := range []string{"D1", "D2", "D3", "D4", "D5", "D6", "T1", "T2", "T3", "R1", "R2", "R3", "A1", "F1", "F2"} {
 		cs := cands[typ]
 		mine := make([]todoCandidate, 0, len(cs)) // 不复写共享候选切片，其他用户仍需使用
 		for _, c := range cs {
@@ -507,7 +507,43 @@ func (s *Store) todoCandidates(ctx context.Context, a *todoAssigner, libs map[st
 	if err := arRows.Err(); err != nil {
 		return nil, err
 	}
-	return out, nil
+
+	// F1/F2 验收反馈：待复核归当前验收人（无匹配归 admin）；待补充归最近发言的供应商作者，失联时归本方管理员。
+	fbRows, err := s.DB.QueryContext(ctx, `SELECT t.id,t.library_id,t.status,t.acceptance_issue_id,t.assignee,
+		COALESCE((SELECT m.author FROM feedback_messages m JOIN users u ON u.username=m.author AND u.org='vendor'
+			AND u.deleted_at IS NULL AND u.disabled_at IS NULL
+			WHERE m.thread_id=t.id AND m.deleted_at IS NULL ORDER BY m.created_at DESC,m.id DESC LIMIT 1),'')
+		FROM feedback_threads t WHERE t.deleted_at IS NULL AND t.status IN ('待复核','待供应商反馈')`)
+	if err != nil {
+		return nil, err
+	}
+	defer fbRows.Close()
+	for fbRows.Next() {
+		var id, libID, status, issueID, assignee, supplier string
+		if err := fbRows.Scan(&id, &libID, &status, &issueID, &assignee, &supplier); err != nil {
+			return nil, err
+		}
+		link := "#/acceptance/" + libID
+		if issueID != "" {
+			link += "/issues/" + issueID
+		}
+		if status == "待复核" {
+			users := a.admins
+			if u := a.resolve(assignee); u != "" {
+				users = []string{u}
+			}
+			add("F1", users, libID, "", "feedback_thread", id, "验收反馈待复核", link)
+		} else {
+			var users []string
+			if u := a.resolve(supplier); u != "" {
+				users = []string{u}
+			} else if l := libs[libID]; l != nil {
+				users = a.vendorAdmins[l.vendorID]
+			}
+			add("F2", users, libID, "", "feedback_thread", id, "验收反馈待补充", link)
+		}
+	}
+	return out, fbRows.Err()
 }
 
 // CountOpenTodos 当前账号 open 待办数（侧栏/铃铛气泡）。
@@ -639,4 +675,5 @@ var TodoTypeNames = map[string]string{
 	"T1": "用例待执行", "T2": "修复轮次待复核", "T3": "验证测试集待验证",
 	"R1": "PR 待评审", "R2": "账号申请待审批", "R3": "新库待确认",
 	"A1": "待指派责任人",
+	"F1": "验收反馈待复核", "F2": "验收反馈待补充",
 }

@@ -9,6 +9,47 @@ import (
 
 // TestRunMigrationsIdempotent 同一 *sql.DB 上清台账后直接重放 runMigrations：
 // 每条迁移必须幂等（ALTER 忽略 duplicate column / CREATE IF NOT EXISTS / 守卫 UPDATE），重放不报错。
+func TestFeedbackMigrationExpandsAttachmentOwnerType(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "feedback-attachment.db")
+	d, err := Open(path, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	// 回退到 0037 前的 attachments CHECK，并放入一条必须保留的历史附件。
+	if _, err := d.Exec(`ALTER TABLE attachments RENAME TO attachments_latest`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`CREATE TABLE attachments (
+		id TEXT PRIMARY KEY, owner_type TEXT NOT NULL CHECK (owner_type IN ('whitebox_finding','whitebox_demo','blackbox_case','graybox_case','fix_round')),
+		owner_id TEXT NOT NULL, filename TEXT NOT NULL, original_name TEXT NOT NULL, content_type TEXT,
+		size INTEGER NOT NULL DEFAULT 0, created_by TEXT, created_at INTEGER NOT NULL DEFAULT 0, deleted_at INTEGER)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO attachments SELECT * FROM attachments_latest`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`DROP TABLE attachments_latest`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO attachments(id,owner_type,owner_id,filename,original_name) VALUES('a1','fix_round','r1','a.png','a.png')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`DELETE FROM schema_migrations WHERE id='0037_feedback_review'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := runMigrations(context.Background(), d, ""); err != nil {
+		t.Fatalf("0037 重放失败: %v", err)
+	}
+	var n int
+	if err := d.QueryRow(`SELECT COUNT(*) FROM attachments WHERE id='a1'`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("历史附件未保留: %d %v", n, err)
+	}
+	if _, err := d.Exec(`INSERT INTO attachments(id,owner_type,owner_id,filename,original_name) VALUES('a2','feedback_message','m1','b.png','b.png')`); err != nil {
+		t.Fatalf("反馈附件仍被 CHECK 拒绝: %v", err)
+	}
+}
+
 func TestRunMigrationsIdempotent(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "replay.db")
 	d, err := Open(path, "")

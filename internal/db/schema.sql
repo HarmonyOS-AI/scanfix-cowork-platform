@@ -543,7 +543,7 @@ CREATE TRIGGER IF NOT EXISTS trg_fix_rounds_updated AFTER UPDATE ON fix_rounds
 -- 文件本体存 data/uploads/（UUID+扩展名），本表存元数据；仅图片（jpeg/png/gif/webp），单文件 ≤10MB。
 CREATE TABLE IF NOT EXISTS attachments (
   id            TEXT PRIMARY KEY,
-  owner_type    TEXT NOT NULL CHECK (owner_type IN ('whitebox_finding','whitebox_demo','blackbox_case','graybox_case','fix_round')),
+  owner_type    TEXT NOT NULL CHECK (owner_type IN ('whitebox_finding','whitebox_demo','blackbox_case','graybox_case','fix_round','feedback_message')),
   owner_id      TEXT NOT NULL,
   filename      TEXT NOT NULL,                   -- 存储文件名（UUID + 扩展名）
   original_name TEXT NOT NULL,                   -- 原始文件名
@@ -636,3 +636,34 @@ CREATE INDEX IF NOT EXISTS ix_acc_issues_lib ON acceptance_issues(library_id) WH
 CREATE TRIGGER IF NOT EXISTS trg_acceptance_issues_updated AFTER UPDATE ON acceptance_issues
   FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
   BEGIN UPDATE acceptance_issues SET updated_at = strftime('%s','now') WHERE id = NEW.id; END;
+
+-- ============ 验收反馈与复核（迁移 0037，<removed-design-note>） ============
+CREATE TABLE IF NOT EXISTS feedback_threads (
+  id                   TEXT PRIMARY KEY,
+  library_id           TEXT NOT NULL REFERENCES libraries(id),
+  acceptance_issue_id  TEXT NOT NULL DEFAULT '', -- 可空语义用空串；删验收问题后清空引用、保留反馈
+  status               TEXT NOT NULL DEFAULT '待复核' CHECK (status IN ('待复核','待供应商反馈','已复核')),
+  assignee             TEXT NOT NULL DEFAULT '', -- 当前验收人：指派→实际验收人→库测试责任人
+  created_by           TEXT NOT NULL DEFAULT '',
+  reviewed_by          TEXT NOT NULL DEFAULT '',
+  reviewed_at          INTEGER,
+  created_at           INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  updated_at           INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  deleted_at           INTEGER
+);
+CREATE INDEX IF NOT EXISTS ix_feedback_threads_lib ON feedback_threads(library_id,updated_at) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS ix_feedback_threads_issue ON feedback_threads(acceptance_issue_id) WHERE deleted_at IS NULL;
+CREATE TRIGGER IF NOT EXISTS trg_feedback_threads_updated AFTER UPDATE ON feedback_threads
+  FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
+  BEGIN UPDATE feedback_threads SET updated_at = strftime('%s','now') WHERE id = NEW.id; END;
+
+CREATE TABLE IF NOT EXISTS feedback_messages (
+  id          TEXT PRIMARY KEY,
+  thread_id   TEXT NOT NULL REFERENCES feedback_threads(id),
+  body        TEXT NOT NULL,
+  author      TEXT NOT NULL DEFAULT '',
+  author_role TEXT NOT NULL DEFAULT '',
+  created_at  INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  deleted_at  INTEGER -- 不提供单条编辑/删除；仅供删库级联软删
+);
+CREATE INDEX IF NOT EXISTS ix_feedback_messages_thread ON feedback_messages(thread_id,created_at) WHERE deleted_at IS NULL;

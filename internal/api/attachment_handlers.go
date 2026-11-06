@@ -1,7 +1,7 @@
 // 图片附件 API（模仿姊妹工程 attachments）：
 // GET /api/attachments?owner_type=&owner_id= 列表（登录+可见）
-// POST /api/attachments?owner_type=&owner_id= 上传（dev/test + 库写门；multipart file 字段，≤10MB 图片）
-// GET /api/attachments/{id}/file 读取（登录+可见）；DELETE /api/attachments/{id}（dev/test + 库写门，软删）
+// POST /api/attachments?owner_type=&owner_id= 上传（dev/test + 库写门；feedback_message 走反馈责任人/平台验收门）
+// GET /api/attachments/{id}/file 读取（登录+可见）；DELETE /api/attachments/{id}（同上传门禁，软删）
 package api
 
 import (
@@ -31,6 +31,9 @@ func (s *Server) attachOwnerLib(r *http.Request, ownerType, ownerID string) (str
 			return "", err
 		}
 		ownerType, ownerID = ot, oid
+	}
+	if ownerType == "feedback_message" {
+		return s.st.FeedbackMessageLibraryID(r.Context(), ownerID)
 	}
 	return s.st.TargetLibraryID(r.Context(), ownerType, ownerID)
 }
@@ -65,6 +68,22 @@ func (s *Server) attachGate(w http.ResponseWriter, r *http.Request, ownerType, o
 		s.denyAudit(r, id, "read", libID, "attachment", ownerID)
 		writeErr(w, 404, "资源不存在")
 		return false
+	}
+	if write && ownerType == "feedback_message" {
+		// 反馈图片不走通用库写门：供应商还必须是对应责任人，平台仅 test/admin。
+		lib, err := s.st.GetLibrary(r.Context(), libID)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return false
+		}
+		if !canFeedbackWrite(id, lib) {
+			if id.IsVendor() {
+				s.denyAudit(r, id, "write", libID, "attachment", ownerID)
+			}
+			writeErr(w, 403, "无权为该反馈上传图片")
+			return false
+		}
+		return true
 	}
 	if write && !id.CanWriteLibrary(vendorID) {
 		if id.IsVendor() {

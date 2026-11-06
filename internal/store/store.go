@@ -246,7 +246,11 @@ func (s *Store) UpdateLibrary(ctx context.Context, id string, in LibraryInput) (
 // DeleteLibrary 软删库（单事务内级联软删：批次→四类条目/测试集/修复commit；库级：修复组/PR）。
 func (s *Store) DeleteLibrary(ctx context.Context, id string) (bool, error) {
 	return s.cascadeDelete(ctx, func(tx *sql.Tx) (int64, error) {
-		for _, t := range []string{"upstream_prs", "fix_groups", "library_acceptances", "acceptance_issues"} {
+		if _, err := tx.ExecContext(ctx, `UPDATE feedback_messages SET deleted_at=strftime('%s','now')
+			WHERE deleted_at IS NULL AND thread_id IN (SELECT id FROM feedback_threads WHERE library_id=?)`, id); err != nil {
+			return 0, err
+		}
+		for _, t := range []string{"upstream_prs", "fix_groups", "library_acceptances", "acceptance_issues", "feedback_threads"} {
 			if _, err := tx.ExecContext(ctx, `UPDATE `+t+` SET deleted_at=strftime('%s','now') WHERE library_id=? AND deleted_at IS NULL`, id); err != nil {
 				return 0, err
 			}

@@ -1,4 +1,4 @@
-// 图片附件（模仿姊妹工程 issue_attachments）：多态挂载 4+1 详情页问题附图 + fix_round 复核附图。
+// 图片附件（模仿姊妹工程 issue_attachments）：多态挂载 4+1 详情页问题附图 + fix_round 复核附图 + 反馈消息图片。
 // 文件本体存 UploadDir（data/uploads/，main 启动时按 DB 路径推导赋值），本表存元数据。
 package store
 
@@ -15,7 +15,7 @@ var UploadDir = filepath.Join("data", "uploads")
 // AttachmentOwnerTypes 合法挂载对象（4+1 详情条目 + 修复轮次复核附图）。
 var AttachmentOwnerTypes = map[string]bool{
 	"whitebox_finding": true, "whitebox_demo": true, "blackbox_case": true,
-	"graybox_case": true, "fix_round": true,
+	"graybox_case": true, "fix_round": true, "feedback_message": true,
 }
 
 // Attachment 图片附件元数据。

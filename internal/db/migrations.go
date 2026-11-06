@@ -806,6 +806,84 @@ var migrations = []migration{
 			return nil
 		},
 	},
+	{
+		// 验收反馈与复核（2026-11-06）：库/验收问题主题 + 只追加消息；结构同 schema.sql 末尾。
+		ID: "0037_feedback_review",
+		Up: func(ctx context.Context, d *sql.DB) error {
+			stmts := []string{
+				`CREATE TABLE IF NOT EXISTS feedback_threads (
+				  id TEXT PRIMARY KEY,
+				  library_id TEXT NOT NULL REFERENCES libraries(id),
+				  acceptance_issue_id TEXT NOT NULL DEFAULT '',
+				  status TEXT NOT NULL DEFAULT '待复核' CHECK (status IN ('待复核','待供应商反馈','已复核')),
+				  assignee TEXT NOT NULL DEFAULT '',
+				  created_by TEXT NOT NULL DEFAULT '',
+				  reviewed_by TEXT NOT NULL DEFAULT '',
+				  reviewed_at INTEGER,
+				  created_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+				  updated_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+				  deleted_at INTEGER
+				)`,
+				`CREATE INDEX IF NOT EXISTS ix_feedback_threads_lib ON feedback_threads(library_id,updated_at) WHERE deleted_at IS NULL`,
+				`CREATE INDEX IF NOT EXISTS ix_feedback_threads_issue ON feedback_threads(acceptance_issue_id) WHERE deleted_at IS NULL`,
+				`CREATE TRIGGER IF NOT EXISTS trg_feedback_threads_updated AFTER UPDATE ON feedback_threads
+				  FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
+				  BEGIN UPDATE feedback_threads SET updated_at = strftime('%s','now') WHERE id = NEW.id; END`,
+				`CREATE TABLE IF NOT EXISTS feedback_messages (
+				  id TEXT PRIMARY KEY,
+				  thread_id TEXT NOT NULL REFERENCES feedback_threads(id),
+				  body TEXT NOT NULL,
+				  author TEXT NOT NULL DEFAULT '',
+				  author_role TEXT NOT NULL DEFAULT '',
+				  created_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+				  deleted_at INTEGER
+				)`,
+				`CREATE INDEX IF NOT EXISTS ix_feedback_messages_thread ON feedback_messages(thread_id,created_at) WHERE deleted_at IS NULL`,
+			}
+			for _, q := range stmts {
+				if _, err := d.ExecContext(ctx, q); err != nil {
+					return err
+				}
+			}
+			// attachments 既有 CHECK 不含 feedback_message：老库保留数据重建；新库 schema 已含则跳过。
+			var createSQL string
+			if err := d.QueryRowContext(ctx, `SELECT COALESCE(sql,'') FROM sqlite_master WHERE type='table' AND name='attachments'`).Scan(&createSQL); err != nil {
+				return err
+			}
+			if strings.Contains(createSQL, "feedback_message") {
+				return nil
+			}
+			tx, err := d.BeginTx(ctx, nil)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			rebuild := []string{
+				`ALTER TABLE attachments RENAME TO attachments_legacy_0037`,
+				`CREATE TABLE attachments (
+				  id TEXT PRIMARY KEY,
+				  owner_type TEXT NOT NULL CHECK (owner_type IN ('whitebox_finding','whitebox_demo','blackbox_case','graybox_case','fix_round','feedback_message')),
+				  owner_id TEXT NOT NULL,
+				  filename TEXT NOT NULL,
+				  original_name TEXT NOT NULL,
+				  content_type TEXT,
+				  size INTEGER NOT NULL DEFAULT 0,
+				  created_by TEXT,
+				  created_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+				  deleted_at INTEGER
+				)`,
+				`INSERT INTO attachments SELECT * FROM attachments_legacy_0037`,
+				`DROP TABLE attachments_legacy_0037`,
+				`CREATE INDEX IF NOT EXISTS ix_attachments_owner ON attachments(owner_type, owner_id) WHERE deleted_at IS NULL`,
+			}
+			for _, q := range rebuild {
+				if _, err := tx.ExecContext(ctx, q); err != nil {
+					return err
+				}
+			}
+			return tx.Commit()
+		},
+	},
 }
 
 // runMigrations 按 schema_migrations 台账幂等重放未应用的迁移；迁移前对当前库做 VACUUM INTO 快照。

@@ -155,8 +155,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/acceptance/assign", s.auth(s.assignAcceptance, false))
 	mux.HandleFunc("POST /api/libraries/{id}/acceptance/issues", s.auth(s.createAcceptanceIssue, false))
 	mux.HandleFunc("PUT /api/libraries/{id}/acceptance", s.auth(s.setAcceptance, false))
+	mux.HandleFunc("GET /api/acceptance/issues/{id}", s.auth(s.getAcceptanceIssueDetail, false))
 	mux.HandleFunc("PUT /api/acceptance/issues/{id}", s.auth(s.updateAcceptanceIssue, false))
 	mux.HandleFunc("DELETE /api/acceptance/issues/{id}", s.auth(s.deleteAcceptanceIssue, false))
+	mux.HandleFunc("GET /api/acceptance/issues/{id}/feedback", s.auth(s.listAcceptanceIssueFeedback, false))
+	mux.HandleFunc("GET /api/libraries/{id}/feedback", s.auth(s.listLibraryFeedback, false))
+	mux.HandleFunc("POST /api/libraries/{id}/feedback", s.auth(s.createFeedback, false))
+	mux.HandleFunc("GET /api/feedback/{id}", s.auth(s.getFeedbackThread, false))
+	mux.HandleFunc("POST /api/feedback/{id}/replies", s.auth(s.replyFeedback, false))
+	mux.HandleFunc("POST /api/feedback/{id}/review", s.auth(s.reviewFeedback, false))
 
 	// 统计
 	mux.HandleFunc("GET /api/stats", s.auth(s.stats, false))
