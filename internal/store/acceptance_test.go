@@ -46,24 +46,27 @@ func TestAcceptanceIssueCRUD(t *testing.T) {
 	ctx := context.Background()
 	libID := mustLib(t, s, "acc-issue-lib")
 
-	if _, err := s.CreateAcceptanceIssue(ctx, libID, "  ", "t1"); err == nil {
+	if _, err := s.CreateAcceptanceIssue(ctx, libID, store.AccIssueInput{Description: "  "}, "t1"); err == nil {
 		t.Fatal("空描述应报错")
 	}
-	issue, err := s.CreateAcceptanceIssue(ctx, libID, "  启动页偶现白屏  ", "t1")
+	issue, err := s.CreateAcceptanceIssue(ctx, libID, store.AccIssueInput{Description: "  启动页偶现白屏  "}, "t1")
 	if err != nil || issue.Description != "启动页偶现白屏" || issue.Closed {
 		t.Fatalf("创建失败: %+v %v", issue, err)
 	}
+	if issue.IssueType != "交付件问题" || issue.Branch != "" || issue.Demo != "" || issue.CaseNo != "" {
+		t.Fatalf("默认应为交付件问题且用例字段为空: %+v", issue)
+	}
 	// 更新描述 + 闭环
-	up, err := s.UpdateAcceptanceIssue(ctx, issue.ID, strPtr("复测通过"), boolPtr(true), "t2")
+	up, err := s.UpdateAcceptanceIssue(ctx, issue.ID, store.AccIssueUpdate{Description: strPtr("复测通过"), Closed: boolPtr(true)}, "t2")
 	if err != nil || up.Description != "复测通过" || !up.Closed || up.UpdatedBy != "t2" {
 		t.Fatalf("更新失败: %+v %v", up, err)
 	}
 	// 空描述更新拒绝
-	if _, err := s.UpdateAcceptanceIssue(ctx, issue.ID, strPtr("  "), nil, "t1"); err == nil {
+	if _, err := s.UpdateAcceptanceIssue(ctx, issue.ID, store.AccIssueUpdate{Description: strPtr("  ")}, "t1"); err == nil {
 		t.Fatal("更新为空描述应报错")
 	}
 	// 不存在的行返回 nil, nil
-	if got, err := s.UpdateAcceptanceIssue(ctx, "no-such-id", nil, boolPtr(false), "t1"); got != nil || err != nil {
+	if got, err := s.UpdateAcceptanceIssue(ctx, "no-such-id", store.AccIssueUpdate{Closed: boolPtr(false)}, "t1"); got != nil || err != nil {
 		t.Fatalf("不存在行应 nil: %v %v", got, err)
 	}
 	// 归属解析
@@ -81,11 +84,159 @@ func TestAcceptanceIssueCRUD(t *testing.T) {
 		t.Fatal("重复删除应返回 false")
 	}
 	// 库不存在返回 nil, nil（api 层 404）
-	if got, err := s.CreateAcceptanceIssue(ctx, "no-such-lib", "x", "t1"); got != nil || err != nil {
+	if got, err := s.CreateAcceptanceIssue(ctx, "no-such-lib", store.AccIssueInput{Description: "x"}, "t1"); got != nil || err != nil {
 		t.Fatalf("不存在的库应 nil,nil: %v %v", got, err)
 	}
 	if got, err := s.SetAcceptance(ctx, "no-such-lib", store.AccStatusPass, "t1"); got != nil || err != nil {
 		t.Fatalf("不存在的库置状态应 nil,nil: %v %v", got, err)
+	}
+}
+
+func TestAcceptanceIssueTypeFields(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	libID := mustLib(t, s, "acc-type-lib")
+
+	// 用例问题：带分支/demo/用例编号
+	is, err := s.CreateAcceptanceIssue(ctx, libID, store.AccIssueInput{
+		Description: "首屏滑动卡顿", IssueType: "用例问题", Branch: "br_0.72_0824", Demo: "白盒", CaseNo: "BUG-DEMO-性能-01",
+	}, "t1")
+	if err != nil || is.IssueType != "用例问题" || is.Branch != "br_0.72_0824" || is.Demo != "白盒" || is.CaseNo != "BUG-DEMO-性能-01" {
+		t.Fatalf("用例问题创建失败: %+v %v", is, err)
+	}
+	// 显式交付件问题
+	dl, err := s.CreateAcceptanceIssue(ctx, libID, store.AccIssueInput{Description: "HAP 签名缺失", IssueType: "交付件问题"}, "t1")
+	if err != nil || dl.IssueType != "交付件问题" {
+		t.Fatalf("交付件问题创建失败: %+v %v", dl, err)
+	}
+	// 非法类型拒绝（issue_type 严格枚举）；demo 自定义值放行并原样保存（枚举仅为前端候选）
+	if _, err := s.CreateAcceptanceIssue(ctx, libID, store.AccIssueInput{Description: "x", IssueType: "其他"}, "t1"); err == nil {
+		t.Fatal("非法 issue_type 应报错")
+	}
+	custom, err := s.CreateAcceptanceIssue(ctx, libID, store.AccIssueInput{Description: "自定义 demo", IssueType: "用例问题", Branch: "feature/custom", Demo: "单元测试", CaseNo: "UT-01"}, "t1")
+	if err != nil || custom.Demo != "单元测试" || custom.Branch != "feature/custom" || custom.CaseNo != "UT-01" {
+		t.Fatalf("自定义 demo 应放行: %+v %v", custom, err)
+	}
+	// 更新为用例问题（字段可选更新）
+	if _, err := s.UpdateAcceptanceIssue(ctx, dl.ID, store.AccIssueUpdate{
+		IssueType: strPtr("用例问题"), Branch: strPtr("br_0.73_0901"), Demo: strPtr("黑盒"), CaseNo: strPtr("F-01-001"),
+	}, "t2"); err != nil {
+		t.Fatalf("更新类型字段失败: %v", err)
+	}
+	if got, _ := s.GetAcceptanceIssue(ctx, dl.ID); got.IssueType != "用例问题" || got.Demo != "黑盒" || got.CaseNo != "F-01-001" {
+		t.Fatalf("类型字段更新未生效: %+v", got)
+	}
+	// 聚合带出（ListAcceptance 新列扫描；此时库下 3 条问题）
+	rows, err := s.ListAcceptance(ctx, store.LibScope{})
+	if err != nil || len(rows) != 1 || len(rows[0].Issues) != 3 {
+		t.Fatalf("聚合应 1 库 3 问题: %v", err)
+	}
+	// 导出：列数=表头；用例问题行含分支/demo/用例编号
+	out, err := s.ExportAcceptanceRows(ctx, store.AccExportFilter{}, store.LibScope{})
+	if err != nil || len(out) != 3 {
+		t.Fatalf("导出应 3 行: %d %v", len(out), err)
+	}
+	if len(out[0]) != len(store.AccExportHeaders) {
+		t.Fatalf("导出列数应=表头: %d vs %d", len(out[0]), len(store.AccExportHeaders))
+	}
+	// 表头新列位置：问题类型/分支/demo/用例编号 在「问题描述」前后
+	idx := func(name string) int {
+		for i, h := range store.AccExportHeaders {
+			if h == name {
+				return i
+			}
+		}
+		return -1
+	}
+	if idx("问题类型") != 9 || idx("问题描述") != 10 || idx("用例编号") != 13 {
+		t.Fatalf("导出表头列序不符: %v", store.AccExportHeaders)
+	}
+}
+
+func TestAcceptanceDeliveryIssueClearsCaseFields(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	libID := mustLib(t, s, "acc-type-clear-lib")
+
+	// 直接调 API/ store 也不能给交付件问题夹带用例字段。
+	dl, err := s.CreateAcceptanceIssue(ctx, libID, store.AccIssueInput{
+		Description: "交付件签名问题", IssueType: "交付件问题", Branch: "br_old", Demo: "黑盒", CaseNo: "F-01-001",
+	}, "t1")
+	if err != nil || dl.Branch != "" || dl.Demo != "" || dl.CaseNo != "" {
+		t.Fatalf("交付件问题不应保存用例字段: %+v %v", dl, err)
+	}
+	// 用例问题切回交付件问题：nil=保留仅适用于普通编辑，不应保留已失效的用例字段。
+	ci, err := s.CreateAcceptanceIssue(ctx, libID, store.AccIssueInput{
+		Description: "用例执行异常", IssueType: "用例问题", Branch: "br_0.72", Demo: "白盒", CaseNo: "BUG-DEMO-1",
+	}, "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.UpdateAcceptanceIssue(ctx, ci.ID, store.AccIssueUpdate{IssueType: strPtr("交付件问题")}, "t2")
+	if err != nil || got.IssueType != "交付件问题" || got.Branch != "" || got.Demo != "" || got.CaseNo != "" {
+		t.Fatalf("切为交付件问题应清空用例字段: %+v %v", got, err)
+	}
+}
+
+func TestAcceptanceAssign(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	libID := mustLib(t, s, "acc-assign-lib")
+	lib2 := mustLib(t, s, "acc-assign-lib2")
+
+	// 未验收库预指派：建 status=未验收 的行带 assignee；不存在的库不计入
+	n, err := s.BulkAssignAcceptance(ctx, []string{libID, lib2, "no-such-lib"}, "tester1", "admin")
+	if err != nil || n != 2 {
+		t.Fatalf("应指派 2 个（不存在库不计）: %d %v", n, err)
+	}
+	a, _ := s.GetLibraryAcceptance(ctx, libID)
+	if a == nil || a.Status != store.AccStatusNone || a.Assignee != "tester1" {
+		t.Fatalf("预指派应建未验收行: %+v", a)
+	}
+	// 置通过记实际验收人、不动指派
+	if _, err := s.SetAcceptance(ctx, libID, store.AccStatusPass, "tester2"); err != nil {
+		t.Fatal(err)
+	}
+	if a, _ = s.GetLibraryAcceptance(ctx, libID); a.AcceptedBy != "tester2" || a.Assignee != "tester1" {
+		t.Fatalf("置通过不应动指派: %+v", a)
+	}
+	// 聚合口径 acc_by：指派优先
+	rowOf := func(lib string) store.AccLibRow {
+		rows, err := s.ListAcceptance(ctx, store.LibScope{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range rows {
+			if r.ID == lib {
+				return r
+			}
+		}
+		t.Fatalf("聚合缺库 %s", lib)
+		return store.AccLibRow{}
+	}
+	if r := rowOf(libID); r.AccBy != "tester1" || r.AccAssignee != "tester1" || r.AcceptedBy != "tester2" {
+		t.Fatalf("acc_by 应指派优先: %+v", r)
+	}
+	// 改派覆盖；清除指派回退实际验收人
+	if n, _ := s.BulkAssignAcceptance(ctx, []string{libID}, "tester3", "admin"); n != 1 {
+		t.Fatalf("改派应 1: %d", n)
+	}
+	if r := rowOf(libID); r.AccBy != "tester3" {
+		t.Fatalf("改派未生效: %+v", r)
+	}
+	if n, _ := s.BulkAssignAcceptance(ctx, []string{libID}, "", "admin"); n != 1 {
+		t.Fatalf("清除指派应 1: %d", n)
+	}
+	if r := rowOf(libID); r.AccBy != "tester2" || r.AccAssignee != "" {
+		t.Fatalf("清除后应回退实际验收人: %+v", r)
+	}
+	// 导出 accby 筛选按统一口径（未指派回退 accepted_by）
+	out, err := s.ExportAcceptanceRows(ctx, store.AccExportFilter{AccBy: "tester2"}, store.LibScope{})
+	if err != nil || len(out) != 1 {
+		t.Fatalf("accby=tester2 应 1 行: %d %v", len(out), err)
+	}
+	if out[0][7] != "tester2" {
+		t.Fatalf("导出验收人列应为统一口径 acc_by: %q", out[0][7])
 	}
 }
 
@@ -99,7 +250,7 @@ func TestAcceptanceListScopeAndCascade(t *testing.T) {
 	if _, err := s.SetAcceptance(ctx, lib1, store.AccStatusPass, "t1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.CreateAcceptanceIssue(ctx, lib1, "问题A", "t1"); err != nil {
+	if _, err := s.CreateAcceptanceIssue(ctx, lib1, store.AccIssueInput{Description: "问题A"}, "t1"); err != nil {
 		t.Fatal(err)
 	}
 	// 全量（我方不过滤）
@@ -157,7 +308,7 @@ func TestAcceptanceListScopeAndCascade(t *testing.T) {
 	if _, err := s.SetAcceptance(ctx, lib2, store.AccStatusPass, "t1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.CreateAcceptanceIssue(ctx, lib2, "问题B", "t1"); err != nil {
+	if _, err := s.CreateAcceptanceIssue(ctx, lib2, store.AccIssueInput{Description: "问题B"}, "t1"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.DeleteLibrary(ctx, lib2); err != nil {
@@ -225,12 +376,12 @@ func TestAcceptanceExportRows(t *testing.T) {
 	if _, err := s.SetAcceptance(ctx, libA, store.AccStatusPass, "tester"); err != nil {
 		t.Fatal(err)
 	}
-	iA, _ := s.CreateAcceptanceIssue(ctx, libA, "白屏", "tester")
-	_, _ = s.UpdateAcceptanceIssue(ctx, iA.ID, nil, boolPtr(true), "tester")
-	if _, err := s.CreateAcceptanceIssue(ctx, libA, "卡顿", "tester"); err != nil {
+	iA, _ := s.CreateAcceptanceIssue(ctx, libA, store.AccIssueInput{Description: "白屏"}, "tester")
+	_, _ = s.UpdateAcceptanceIssue(ctx, iA.ID, store.AccIssueUpdate{Closed: boolPtr(true)}, "tester")
+	if _, err := s.CreateAcceptanceIssue(ctx, libA, store.AccIssueInput{Description: "卡顿"}, "tester"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.CreateAcceptanceIssue(ctx, libB, "崩溃", "tester"); err != nil {
+	if _, err := s.CreateAcceptanceIssue(ctx, libB, store.AccIssueInput{Description: "崩溃"}, "tester"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -354,10 +505,10 @@ func TestAcceptanceExportTagExactMatch(t *testing.T) {
 	if _, err := s.UpdateLibrary(ctx, libA, store.LibraryInput{Tags: strPtr("vue2,vue3")}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.CreateAcceptanceIssue(ctx, libA, "问题A", "t1"); err != nil {
+	if _, err := s.CreateAcceptanceIssue(ctx, libA, store.AccIssueInput{Description: "问题A"}, "t1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.CreateAcceptanceIssue(ctx, libB, "问题B", "t1"); err != nil {
+	if _, err := s.CreateAcceptanceIssue(ctx, libB, store.AccIssueInput{Description: "问题B"}, "t1"); err != nil {
 		t.Fatal(err)
 	}
 	// 子串「vue」不应命中（页面口径 0 行，导出必须一致）
@@ -378,7 +529,7 @@ func TestAcceptanceExportDefaultBatchColumn(t *testing.T) {
 	bOld := mustBatchDate(t, s, libA, "br_0.70_0701", "0701")
 	mustBatchDate(t, s, libA, "br_0.72_0909", "0909")
 	// 两批次都无确认信息：候选规则「批次日期新」胜出（确定性，不依赖 created_at）
-	if _, err := s.CreateAcceptanceIssue(ctx, libA, "问题A", "t1"); err != nil {
+	if _, err := s.CreateAcceptanceIssue(ctx, libA, store.AccIssueInput{Description: "问题A"}, "t1"); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := s.ExportAcceptanceRows(ctx, store.AccExportFilter{}, store.LibScope{})

@@ -775,6 +775,37 @@ var migrations = []migration{
 			return nil
 		},
 	},
+	{
+		// 验收问题分类（2026-11-05）：issue_type（交付件问题/用例问题，严格枚举）+ 用例问题专用字段
+		// branch/demo/case_no（自由文本，枚举仅为前端下拉候选）。存量问题回填默认「交付件问题」。
+		// ALTER 容错 duplicate column（新库 schema 已含）。
+		ID: "0035_acc_issue_type",
+		Up: func(ctx context.Context, d *sql.DB) error {
+			for _, q := range []string{
+				`ALTER TABLE acceptance_issues ADD COLUMN issue_type TEXT NOT NULL DEFAULT '交付件问题'`,
+				`ALTER TABLE acceptance_issues ADD COLUMN branch TEXT NOT NULL DEFAULT ''`,
+				`ALTER TABLE acceptance_issues ADD COLUMN demo TEXT NOT NULL DEFAULT ''`,
+				`ALTER TABLE acceptance_issues ADD COLUMN case_no TEXT NOT NULL DEFAULT ''`,
+			} {
+				if _, err := d.ExecContext(ctx, q); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+					return err
+				}
+			}
+			return nil
+		},
+	},
+	{
+		// 测试验收人指派（2026-11-05，参考工作台批量指派责任人）：library_acceptances.assignee。
+		// 指派独立于验收动作：未验收库可预指派，置通过记 accepted_by 不动 assignee，打回后指派仍在。
+		// ALTER 容错 duplicate column（新库 schema 已含）。
+		ID: "0036_acc_assignee",
+		Up: func(ctx context.Context, d *sql.DB) error {
+			if _, err := d.ExecContext(ctx, `ALTER TABLE library_acceptances ADD COLUMN assignee TEXT NOT NULL DEFAULT ''`); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+				return err
+			}
+			return nil
+		},
+	},
 }
 
 // runMigrations 按 schema_migrations 台账幂等重放未应用的迁移；迁移前对当前库做 VACUUM INTO 快照。

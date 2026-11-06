@@ -149,9 +149,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/upstream-prs/{id}", s.auth(s.updatePR, false))
 	mux.HandleFunc("DELETE /api/upstream-prs/{id}", s.auth(s.deletePR, false))
 
-	// 项目验收（admin/我方 test 编辑；vendor dev/test 不可见，vendor_admin 本方库只读）
+	// 项目验收（admin/我方 test 编辑；全员可读，vendor 阵营经 LibScope 仅本方库）
 	mux.HandleFunc("GET /api/acceptance", s.auth(s.listAcceptance, false))
 	mux.HandleFunc("GET /api/acceptance/export", s.auth(s.exportAcceptance, false))
+	mux.HandleFunc("POST /api/acceptance/assign", s.auth(s.assignAcceptance, false))
 	mux.HandleFunc("POST /api/libraries/{id}/acceptance/issues", s.auth(s.createAcceptanceIssue, false))
 	mux.HandleFunc("PUT /api/libraries/{id}/acceptance", s.auth(s.setAcceptance, false))
 	mux.HandleFunc("PUT /api/acceptance/issues/{id}", s.auth(s.updateAcceptanceIssue, false))

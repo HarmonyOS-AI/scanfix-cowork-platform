@@ -26,6 +26,7 @@ type LibraryAcceptance struct {
 	ID         string `json:"id"`
 	LibraryID  string `json:"library_id"`
 	Status     string `json:"status"`
+	Assignee   string `json:"assignee"` // 指派的测试验收人（admin 批量指派；空=未指派）
 	AcceptedBy string `json:"accepted_by"`
 	AcceptedAt int64  `json:"accepted_at"`
 	CreatedBy  string `json:"created_by"`
@@ -39,6 +40,10 @@ type AcceptanceIssue struct {
 	ID          string `json:"id"`
 	LibraryID   string `json:"library_id"`
 	Description string `json:"description"`
+	IssueType   string `json:"issue_type"` // 交付件问题 / 用例问题
+	Branch      string `json:"branch"`     // 用例问题：分支（自由文本）
+	Demo        string `json:"demo"`       // 用例问题：demo（自由文本，黑盒/白盒/灰盒 仅为候选）
+	CaseNo      string `json:"case_no"`    // 用例问题：用例编号（自由文本）
 	Closed      bool   `json:"closed"`
 	CreatedBy   string `json:"created_by"`
 	UpdatedBy   string `json:"updated_by"`
@@ -46,11 +51,46 @@ type AcceptanceIssue struct {
 	UpdatedAt   int64  `json:"updated_at"`
 }
 
-const accCols = `a.id,a.library_id,a.status,a.accepted_by,COALESCE(a.accepted_at,0),a.created_by,a.updated_by,a.created_at,a.updated_at`
+// AccIssueTypes 问题类型合法取值（issue_type 控制 UI 行为，保持严格枚举；
+// branch/demo/case_no 均为自由文本，黑盒/白盒/灰盒等枚举仅作前端下拉候选）。
+var accIssueTypes = map[string]bool{"交付件问题": true, "用例问题": true}
+
+// AccIssueInput 验收问题新建/编辑字段（issue_type 空=默认交付件问题；branch/demo/case_no 仅用例问题使用，均为自由文本）。
+type AccIssueInput struct {
+	Description string
+	IssueType   string
+	Branch      string
+	Demo        string
+	CaseNo      string
+}
+
+// accIssueTypeOf 归一问题类型（空=交付件问题；非法值报错）。
+func accIssueTypeOf(s string) (string, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "交付件问题", nil
+	}
+	if !accIssueTypes[s] {
+		return "", fmt.Errorf("issue_type 非法，应为 交付件问题|用例问题")
+	}
+	return s, nil
+}
+
+// AccIssueUpdate 验收问题更新（指针 nil=保留原值；闭环快捷操作只传 Closed）。
+type AccIssueUpdate struct {
+	Description *string
+	IssueType   *string
+	Branch      *string
+	Demo        *string
+	CaseNo      *string
+	Closed      *bool
+}
+
+const accCols = `a.id,a.library_id,a.status,a.assignee,a.accepted_by,COALESCE(a.accepted_at,0),a.created_by,a.updated_by,a.created_at,a.updated_at`
 
 func scanAcceptance(sc interface{ Scan(...any) error }) (*LibraryAcceptance, error) {
 	var a LibraryAcceptance
-	if err := sc.Scan(&a.ID, &a.LibraryID, &a.Status, &a.AcceptedBy, &a.AcceptedAt,
+	if err := sc.Scan(&a.ID, &a.LibraryID, &a.Status, &a.Assignee, &a.AcceptedBy, &a.AcceptedAt,
 		&a.CreatedBy, &a.UpdatedBy, &a.CreatedAt, &a.UpdatedAt); err != nil {
 		return nil, err
 	}
@@ -102,6 +142,27 @@ func (s *Store) SetAcceptance(ctx context.Context, libraryID, status, by string)
 	return s.GetLibraryAcceptance(ctx, libraryID)
 }
 
+// BulkAssignAcceptance 批量指派测试验收人（参考工作台 BulkAssignOwners 的逐库计数模式）。
+// 未验收库预指派（建 status=未验收 的行）；已有行只改 assignee（status/accepted_by/accepted_at 不动，
+// 指派独立于验收动作，打回后指派仍在）；assignee 空串=清除指派；库不存在/已删不计入返回数。
+func (s *Store) BulkAssignAcceptance(ctx context.Context, libraryIDs []string, assignee string, by string) (int, error) {
+	n := 0
+	for _, id := range libraryIDs {
+		res, err := s.DB.ExecContext(ctx, `
+			INSERT INTO library_acceptances(id,library_id,assignee,created_by,updated_by)
+			SELECT ?, l.id, ?, ?, ? FROM libraries l WHERE l.id=? AND l.deleted_at IS NULL
+			ON CONFLICT(library_id) DO UPDATE SET assignee=excluded.assignee, updated_by=excluded.updated_by`,
+			newID(), assignee, by, by, id)
+		if err != nil {
+			return n, err
+		}
+		if c, _ := res.RowsAffected(); c > 0 {
+			n++
+		}
+	}
+	return n, nil
+}
+
 // IssueLibraryID 验收问题 → 库（"" = 不存在；policy 解析与写门审计用）。
 func (s *Store) IssueLibraryID(ctx context.Context, id string) (string, error) {
 	var libID string
@@ -113,12 +174,20 @@ func (s *Store) IssueLibraryID(ctx context.Context, id string) (string, error) {
 	return libID, err
 }
 
-// CreateAcceptanceIssue 新建验收问题。
-func (s *Store) CreateAcceptanceIssue(ctx context.Context, libraryID, description, by string) (*AcceptanceIssue, error) {
-	description = strings.TrimSpace(description)
-	if description == "" {
+// CreateAcceptanceIssue 新建验收问题（issue_type 空=交付件问题；用例问题可带 branch/demo/case_no）。
+func (s *Store) CreateAcceptanceIssue(ctx context.Context, libraryID string, in AccIssueInput, by string) (*AcceptanceIssue, error) {
+	in.Description = strings.TrimSpace(in.Description)
+	if in.Description == "" {
 		return nil, fmt.Errorf("问题描述不能为空")
 	}
+	issueType, err := accIssueTypeOf(in.IssueType)
+	if err != nil {
+		return nil, err
+	}
+	if issueType != "用例问题" {
+		in.Branch, in.Demo, in.CaseNo = "", "", ""
+	}
+	in.Demo = strings.TrimSpace(in.Demo) // 自由文本：枚举仅为前端下拉候选，后端不校验
 	if l, err := s.GetLibrary(ctx, libraryID); err != nil {
 		return nil, err
 	} else if l == nil {
@@ -126,8 +195,9 @@ func (s *Store) CreateAcceptanceIssue(ctx context.Context, libraryID, descriptio
 	}
 	id := newID()
 	if _, err := s.DB.ExecContext(ctx, `
-		INSERT INTO acceptance_issues(id,library_id,description,created_by,updated_by) VALUES(?,?,?,?,?)`,
-		id, libraryID, description, by, by); err != nil {
+		INSERT INTO acceptance_issues(id,library_id,description,issue_type,branch,demo,case_no,created_by,updated_by)
+		VALUES(?,?,?,?,?,?,?,?,?)`,
+		id, libraryID, in.Description, issueType, strings.TrimSpace(in.Branch), in.Demo, strings.TrimSpace(in.CaseNo), by, by); err != nil {
 		return nil, err
 	}
 	return s.GetAcceptanceIssue(ctx, id)
@@ -136,11 +206,11 @@ func (s *Store) CreateAcceptanceIssue(ctx context.Context, libraryID, descriptio
 // GetAcceptanceIssue 单条验收问题（不存在返回 nil, nil）。
 func (s *Store) GetAcceptanceIssue(ctx context.Context, id string) (*AcceptanceIssue, error) {
 	row := s.DB.QueryRowContext(ctx, `
-		SELECT i.id,i.library_id,i.description,i.closed,i.created_by,i.updated_by,i.created_at,i.updated_at
+		SELECT i.id,i.library_id,i.description,i.issue_type,i.branch,i.demo,i.case_no,i.closed,i.created_by,i.updated_by,i.created_at,i.updated_at
 		FROM acceptance_issues i WHERE i.id=? AND i.deleted_at IS NULL`, id)
 	var a AcceptanceIssue
 	var closed int
-	if err := row.Scan(&a.ID, &a.LibraryID, &a.Description, &closed, &a.CreatedBy, &a.UpdatedBy, &a.CreatedAt, &a.UpdatedAt); err != nil {
+	if err := row.Scan(&a.ID, &a.LibraryID, &a.Description, &a.IssueType, &a.Branch, &a.Demo, &a.CaseNo, &closed, &a.CreatedBy, &a.UpdatedBy, &a.CreatedAt, &a.UpdatedAt); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, nil
 		}
@@ -150,24 +220,43 @@ func (s *Store) GetAcceptanceIssue(ctx context.Context, id string) (*AcceptanceI
 	return &a, nil
 }
 
-// UpdateAcceptanceIssue 更新验收问题（描述/闭环可选；触碰 updated_by；不存在的行返回 nil）。
-func (s *Store) UpdateAcceptanceIssue(ctx context.Context, id string, description *string, closed *bool, by string) (*AcceptanceIssue, error) {
+// UpdateAcceptanceIssue 更新验收问题（各字段可选，nil=保留原值；触碰 updated_by；不存在的行返回 nil）。
+func (s *Store) UpdateAcceptanceIssue(ctx context.Context, id string, in AccIssueUpdate, by string) (*AcceptanceIssue, error) {
 	cur, err := s.GetAcceptanceIssue(ctx, id)
 	if err != nil || cur == nil {
 		return cur, err
 	}
-	if description != nil {
-		if *description = strings.TrimSpace(*description); *description == "" {
+	if in.Description != nil {
+		if *in.Description = strings.TrimSpace(*in.Description); *in.Description == "" {
 			return nil, fmt.Errorf("问题描述不能为空")
 		}
-		cur.Description = *description
+		cur.Description = *in.Description
 	}
-	if closed != nil {
-		cur.Closed = *closed
+	if in.Closed != nil {
+		cur.Closed = *in.Closed
+	}
+	if in.IssueType != nil {
+		t, err := accIssueTypeOf(*in.IssueType)
+		if err != nil {
+			return nil, err
+		}
+		cur.IssueType = t
+	}
+	if in.Branch != nil {
+		cur.Branch = strings.TrimSpace(*in.Branch)
+	}
+	if in.Demo != nil {
+		cur.Demo = strings.TrimSpace(*in.Demo) // 自由文本：枚举仅为前端下拉候选，后端不校验
+	}
+	if in.CaseNo != nil {
+		cur.CaseNo = strings.TrimSpace(*in.CaseNo)
+	}
+	if cur.IssueType != "用例问题" {
+		cur.Branch, cur.Demo, cur.CaseNo = "", "", ""
 	}
 	if _, err := s.DB.ExecContext(ctx,
-		`UPDATE acceptance_issues SET description=?,closed=?,updated_by=? WHERE id=? AND deleted_at IS NULL`,
-		cur.Description, b2i(cur.Closed), by, id); err != nil {
+		`UPDATE acceptance_issues SET description=?,issue_type=?,branch=?,demo=?,case_no=?,closed=?,updated_by=? WHERE id=? AND deleted_at IS NULL`,
+		cur.Description, cur.IssueType, cur.Branch, cur.Demo, cur.CaseNo, b2i(cur.Closed), by, id); err != nil {
 		return nil, err
 	}
 	return s.GetAcceptanceIssue(ctx, id)
@@ -210,6 +299,8 @@ type AccBatchInfo struct {
 type AccLibRow struct {
 	Library
 	AccStatus    string            `json:"acc_status"`
+	AccAssignee  string            `json:"acc_assignee"`   // 指派的测试验收人（空=未指派）
+	AccBy        string            `json:"acc_by"`         // 页面/导出「测试验收人」口径：指派优先，回退实际验收人
 	AccUpdatedAt int64             `json:"acc_updated_at"` // 验收状态最后修改时间（页面统一「更新时间」列的来源之一）
 	AcceptedBy   string            `json:"accepted_by"`
 	AcceptedAt   int64             `json:"accepted_at"`
@@ -252,7 +343,7 @@ func (s *Store) ListAcceptance(ctx context.Context, sc LibScope) ([]AccLibRow, e
 		args = []any{}
 		cond = `i.deleted_at IS NULL` + sc.SQL("i.library_id", &args)
 		rows, err = s.DB.QueryContext(ctx, `
-			SELECT i.id,i.library_id,i.description,i.closed,i.created_by,i.updated_by,i.created_at,i.updated_at
+			SELECT i.id,i.library_id,i.description,i.issue_type,i.branch,i.demo,i.case_no,i.closed,i.created_by,i.updated_by,i.created_at,i.updated_at
 			FROM acceptance_issues i WHERE `+cond+` ORDER BY i.updated_at DESC`, args...)
 		if err != nil {
 			return nil, err
@@ -260,7 +351,7 @@ func (s *Store) ListAcceptance(ctx context.Context, sc LibScope) ([]AccLibRow, e
 		for rows.Next() {
 			var a AcceptanceIssue
 			var closed int
-			if err := rows.Scan(&a.ID, &a.LibraryID, &a.Description, &closed, &a.CreatedBy, &a.UpdatedBy, &a.CreatedAt, &a.UpdatedAt); err != nil {
+			if err := rows.Scan(&a.ID, &a.LibraryID, &a.Description, &a.IssueType, &a.Branch, &a.Demo, &a.CaseNo, &closed, &a.CreatedBy, &a.UpdatedBy, &a.CreatedAt, &a.UpdatedAt); err != nil {
 				rows.Close()
 				return nil, err
 			}
@@ -312,6 +403,12 @@ func (s *Store) ListAcceptance(ctx context.Context, sc LibScope) ([]AccLibRow, e
 		row := AccLibRow{Library: l, Batches: batchesByLib[l.ID], Issues: issuesByLib[l.ID]}
 		if a := accByLib[l.ID]; a != nil {
 			row.AccStatus = a.Status
+			row.AccAssignee = a.Assignee
+			if a.Assignee != "" {
+				row.AccBy = a.Assignee // 指派优先：当前负责验收的人
+			} else {
+				row.AccBy = a.AcceptedBy // 未指派回退实际验收人（置通过记录、打回清空）
+			}
 			row.AccUpdatedAt = a.UpdatedAt
 			row.AcceptedBy = a.AcceptedBy
 			row.AcceptedAt = a.AcceptedAt
@@ -336,7 +433,7 @@ type AccExportFilter struct {
 	Type     string
 	Tags     string // 逗号分隔，任一命中
 	DevOwner string
-	AccBy    string // 测试验收人（accepted_by 精确匹配；空=不过滤）
+	AccBy    string // 测试验收人（acc_by 统一口径精确匹配；空=不过滤）
 	Status   string // 验收状态；空=全部
 	Closed   string // ''=全部 / open=未闭环 / closed=已闭环；设置后只导出命中的问题行
 	Q        string // 库名/问题描述
@@ -346,7 +443,8 @@ type AccExportFilter struct {
 var AccExportHeaders = []string{
 	"库名", "库类型", "库标签", "默认批次", "开发责任人", "测试责任人",
 	"验收状态", "验收人", "验收通过时间",
-	"问题描述", "是否闭环", "问题更新时间", "问题更新人",
+	"问题类型", "问题描述", "分支", "demo", "用例编号",
+	"是否闭环", "问题更新时间", "问题更新人",
 }
 
 // libTagHit 库标签筛选：切分+trim 后精确相等（同前端 libHasTag 口径；「vue2,vue3」不含「vue」）。
@@ -473,15 +571,14 @@ func (s *Store) ExportAcceptanceRows(ctx context.Context, f AccExportFilter, sc 
 		if f.Status != "" && !statusSet[r.AccStatus] {
 			continue
 		}
-		if f.AccBy != "" && strings.TrimSpace(r.AcceptedBy) != strings.TrimSpace(f.AccBy) {
+		if f.AccBy != "" && strings.TrimSpace(r.AccBy) != strings.TrimSpace(f.AccBy) {
 			continue
 		}
 		head := []string{
 			r.Name, r.ProjectType, r.Tags,
 			accBatchDisplay(r), r.DevOwner, r.TestOwner,
-			r.AccStatus, r.AcceptedBy, accTimeStr(r.AcceptedAt),
-		}
-		// q 口径（同前端的「库名/问题描述」）：库名命中→整库导出；否则按问题描述逐行匹配
+			r.AccStatus, r.AccBy, accTimeStr(r.AcceptedAt),
+		} // q 口径（同前端的「库名/问题描述」）：库名命中→整库导出；否则按问题描述逐行匹配
 		qHitLib := q == "" || strings.Contains(strings.ToLower(r.Name), q)
 		if len(r.Issues) == 0 {
 			if closedWant >= 0 || !qHitLib {
@@ -498,7 +595,8 @@ func (s *Store) ExportAcceptanceRows(ctx context.Context, f AccExportFilter, sc 
 				continue
 			}
 			row := append(append([]string{}, head...),
-				is.Description, closedText(is.Closed), accTimeStr(is.UpdatedAt), is.UpdatedBy)
+				is.IssueType, is.Description, is.Branch, is.Demo, is.CaseNo,
+				closedText(is.Closed), accTimeStr(is.UpdatedAt), is.UpdatedBy)
 			out = append(out, row)
 		}
 	}

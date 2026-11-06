@@ -603,6 +603,7 @@ CREATE TABLE IF NOT EXISTS library_acceptances (
   id          TEXT PRIMARY KEY,
   library_id  TEXT NOT NULL UNIQUE REFERENCES libraries(id),
   status      TEXT NOT NULL DEFAULT '未验收' CHECK (status IN ('未验收','通过','不通过')),
+  assignee    TEXT NOT NULL DEFAULT '',     -- 指派的测试验收人（0036，admin 批量指派；空=未指派）
   accepted_by TEXT NOT NULL DEFAULT '',
   accepted_at INTEGER,
   created_by  TEXT NOT NULL DEFAULT '',
@@ -620,6 +621,10 @@ CREATE TABLE IF NOT EXISTS acceptance_issues (
   id          TEXT PRIMARY KEY,
   library_id  TEXT NOT NULL REFERENCES libraries(id),
   description TEXT NOT NULL,
+  issue_type  TEXT NOT NULL DEFAULT '交付件问题', -- 交付件问题 / 用例问题（0035）
+  branch      TEXT NOT NULL DEFAULT '',          -- 用例问题：分支（批次 branch_name）
+  demo        TEXT NOT NULL DEFAULT '',          -- 用例问题：demo（黑盒/白盒/灰盒 仅为候选，自由文本）
+  case_no     TEXT NOT NULL DEFAULT '',          -- 用例问题：用例编号（批次产物 case_key）
   closed      INTEGER NOT NULL DEFAULT 0,   -- 0 未闭环 / 1 已闭环
   created_by  TEXT NOT NULL DEFAULT '',
   updated_by  TEXT NOT NULL DEFAULT '',

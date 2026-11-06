@@ -1,6 +1,6 @@
 // 项目验收：GET /api/acceptance 列表聚合、GET /api/acceptance/export 导出、
-// 库验收状态与验收问题 CRUD。编辑门：admin 或我方 test（拍板，不走 CanWriteLibrary 库写门）；
-// 读门：vendor dev/test 整页不可见（拍板 #4），vendor_admin 经 LibScope 只见本方库。
+// 库验收状态与验收问题 CRUD。编辑门：admin 或我方 test（不走 CanWriteLibrary 库写门）；
+// 读门全员放行（拍板 #19：供应商 dev/test 只读放开，原拍板 #4 整页 403 废弃），vendor 阵营经 LibScope 只见本方库。
 package api
 
 import (
@@ -17,16 +17,6 @@ func canManageAcceptance(id *auth.Identity) bool {
 	return id != nil && (id.IsAdmin() || (id.IsTest() && !id.IsVendor()))
 }
 
-// accReadGate 验收读门：vendor dev/test 403（拍板 #4）。返回 false 时已写响应。
-func (s *Server) accReadGate(w http.ResponseWriter, r *http.Request) bool {
-	id := auth.FromContext(r.Context())
-	if id.IsVendor() && !id.IsVendorAdmin() {
-		writeErr(w, 403, "无权访问项目验收")
-		return false
-	}
-	return true
-}
-
 // accWriteDeny 验收写门拒绝：403；供应商跨阵营记 authz_deny（对齐 libWriteGate 模式）。
 func (s *Server) accWriteDeny(w http.ResponseWriter, r *http.Request, id *auth.Identity, libID string) {
 	if id.IsVendor() {
@@ -36,10 +26,8 @@ func (s *Server) accWriteDeny(w http.ResponseWriter, r *http.Request, id *auth.I
 }
 
 // listAcceptance GET /api/acceptance：可见库聚合（库信息+验收状态+问题+批次摘要），不分页。
+// 读门全员放行（拍板 #19：供应商 dev/test 也可查看，本方库口径由 visibleScope 过滤）；写门走 canManageAcceptance。
 func (s *Server) listAcceptance(w http.ResponseWriter, r *http.Request) {
-	if !s.accReadGate(w, r) {
-		return
-	}
 	sc, err := s.visibleScope(r.Context(), auth.FromContext(r.Context()))
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -53,11 +41,8 @@ func (s *Server) listAcceptance(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, rows)
 }
 
-// exportAcceptance GET /api/acceptance/export：Excel 导出（筛选参数同前端筛选条；可见集过滤）。
+// exportAcceptance GET /api/acceptance/export：Excel 导出（筛选参数同前端筛选条；可见集过滤；导出属于查看，供应商 dev/test 同样可用）。
 func (s *Server) exportAcceptance(w http.ResponseWriter, r *http.Request) {
-	if !s.accReadGate(w, r) {
-		return
-	}
 	sc, err := s.visibleScope(r.Context(), auth.FromContext(r.Context()))
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -85,6 +70,35 @@ func (s *Server) exportAcceptance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writeXLSX(w, "项目验收", "acceptance", store.AccExportHeaders, rows)
+}
+
+// assignAcceptance POST /api/acceptance/assign：批量指派测试验收人（仅 admin；参考工作台 assign-owners）。
+// body {library_ids, assignee}；assignee 空串=清除指派；未验收库预指派（建未验收行）。
+func (s *Server) assignAcceptance(w http.ResponseWriter, r *http.Request) {
+	id := auth.FromContext(r.Context())
+	if !id.IsAdmin() {
+		writeErr(w, 403, "测试验收人仅平台方管理员可指派")
+		return
+	}
+	var in struct {
+		LibraryIDs []string `json:"library_ids"`
+		Assignee   string   `json:"assignee"`
+	}
+	if err := decode(r, &in); err != nil {
+		writeErr(w, 400, "请求体格式错误")
+		return
+	}
+	if len(in.LibraryIDs) == 0 {
+		writeErr(w, 400, "library_ids 不能为空")
+		return
+	}
+	n, err := s.st.BulkAssignAcceptance(r.Context(), in.LibraryIDs, strings.TrimSpace(in.Assignee), id.Username)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	s.st.Audit(r.Context(), id.Username, "assign_acc", "library", "", in)
+	writeJSON(w, 200, map[string]int{"assigned": n})
 }
 
 // setAcceptance PUT /api/libraries/{id}/acceptance：更新库验收状态 {status}。
@@ -115,7 +129,7 @@ func (s *Server) setAcceptance(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, a)
 }
 
-// createAcceptanceIssue POST /api/libraries/{id}/acceptance/issues：新建验收问题 {description}。
+// createAcceptanceIssue POST /api/libraries/{id}/acceptance/issues：新建验收问题（描述、类型及用例关联字段）。
 func (s *Server) createAcceptanceIssue(w http.ResponseWriter, r *http.Request) {
 	id := auth.FromContext(r.Context())
 	if !canManageAcceptance(id) {
@@ -124,12 +138,22 @@ func (s *Server) createAcceptanceIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	var in struct {
 		Description string `json:"description"`
+		IssueType   string `json:"issue_type"`
+		Branch      string `json:"branch"`
+		Demo        string `json:"demo"`
+		CaseNo      string `json:"case_no"`
 	}
 	if err := decode(r, &in); err != nil {
 		writeErr(w, 400, "请求体格式错误")
 		return
 	}
-	issue, err := s.st.CreateAcceptanceIssue(r.Context(), r.PathValue("id"), in.Description, id.Username)
+	issue, err := s.st.CreateAcceptanceIssue(r.Context(), r.PathValue("id"), store.AccIssueInput{
+		Description: in.Description,
+		IssueType:   in.IssueType,
+		Branch:      in.Branch,
+		Demo:        in.Demo,
+		CaseNo:      in.CaseNo,
+	}, id.Username)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
@@ -142,7 +166,7 @@ func (s *Server) createAcceptanceIssue(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 201, issue)
 }
 
-// updateAcceptanceIssue PUT /api/acceptance/issues/{id}：更新 {description?, closed?}。
+// updateAcceptanceIssue PUT /api/acceptance/issues/{id}：可选更新描述、类型、用例关联字段与闭环状态。
 func (s *Server) updateAcceptanceIssue(w http.ResponseWriter, r *http.Request) {
 	id := auth.FromContext(r.Context())
 	if !canManageAcceptance(id) {
@@ -151,13 +175,24 @@ func (s *Server) updateAcceptanceIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	var in struct {
 		Description *string `json:"description"`
+		IssueType   *string `json:"issue_type"`
+		Branch      *string `json:"branch"`
+		Demo        *string `json:"demo"`
+		CaseNo      *string `json:"case_no"`
 		Closed      *bool   `json:"closed"`
 	}
 	if err := decode(r, &in); err != nil {
 		writeErr(w, 400, "请求体格式错误")
 		return
 	}
-	issue, err := s.st.UpdateAcceptanceIssue(r.Context(), r.PathValue("id"), in.Description, in.Closed, id.Username)
+	issue, err := s.st.UpdateAcceptanceIssue(r.Context(), r.PathValue("id"), store.AccIssueUpdate{
+		Description: in.Description,
+		IssueType:   in.IssueType,
+		Branch:      in.Branch,
+		Demo:        in.Demo,
+		CaseNo:      in.CaseNo,
+		Closed:      in.Closed,
+	}, id.Username)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return

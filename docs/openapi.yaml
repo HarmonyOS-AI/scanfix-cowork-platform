@@ -16,7 +16,7 @@ tags:
   - { name: 附件, description: 测试图片附件（用例确认/轮次复核） }
   - { name: 人员名册, description: 本方人员 GitCode login / git author ↔ 姓名映射 }
   - { name: 目标库 PR, description: 原库 PR 跟踪（白名单自动拉取 + 人工录入） }
-  - { name: 项目验收, description: 库验收状态与验收问题（admin/我方 test 编辑；vendor dev/test 不可见） }
+  - { name: 项目验收, description: 库验收状态与验收问题（admin/我方 test 编辑；全员可读，vendor 阵营仅本方库） }
   - { name: 统计, description: 漏斗/成员产出/库进度 }
   - { name: 同步, description: 手动触发与状态查询 }
   - { name: 导出, description: Excel 导出（跟随筛选） }
@@ -629,17 +629,22 @@ paths:
   /api/acceptance:
     get:
       tags: [项目验收]
-      summary: 验收页全量聚合（可见库 + 验收状态 + 问题 + 批次摘要；vendor dev/test 403，vendor_admin 仅本方库）
+      summary: 验收页全量聚合（可见库 + 验收状态 + 问题 + 批次摘要；全员可读，vendor 阵营经 LibScope 仅本方库；写走独立编辑门）
       responses:
-        '200': { description: 'AccLibRow 数组：{…库字段, default_batch_id, acc_status, acc_updated_at, accepted_by, accepted_at, batches[], issues[]}' }
-        '403': { description: 供应商开发/测试不可见 }
+        '200': { description: 'AccLibRow 数组：{…库字段, default_batch_id, acc_status, acc_assignee, acc_by(指派优先回退实际验收人), acc_updated_at, accepted_by, accepted_at, batches[], issues[]}' }
   /api/acceptance/export:
     get:
       tags: [项目验收]
       summary: 验收 Excel 导出（?type=&tags=&dev_owner=&acc_by=&status=&closed=open|closed&q=，行=库×问题，无问题库补空行；acc_by=测试验收人精确匹配）
       responses:
         '200': { description: xlsx }
-        '403': { description: 供应商开发/测试不可见 }
+  /api/acceptance/assign:
+    post:
+      tags: [项目验收]
+      summary: 批量指派测试验收人（仅 admin；body {library_ids[], assignee}，空串=清除指派；未验收库预指派，已有行只改指派不动状态/验收人）
+      responses:
+        '200': { description: '{assigned: n}' }
+        '403': { description: 仅平台方管理员 }
   /api/libraries/{id}/acceptance:
     put:
       tags: [项目验收]
@@ -650,13 +655,13 @@ paths:
   /api/libraries/{id}/acceptance/issues:
     post:
       tags: [项目验收]
-      summary: 新建验收问题（admin/我方 test；body {description}）
+      summary: 新建验收问题（admin/我方 test；body {description, issue_type?=交付件问题|用例问题, branch?, demo?, case_no?}；用例问题带 branch/demo/case_no，均为自由文本，黑盒|白盒|灰盒等枚举仅为前端下拉候选）
       responses:
         '201': { description: 创建成功 }
   /api/acceptance/issues/{id}:
     put:
       tags: [项目验收]
-      summary: 更新验收问题（admin/我方 test；body {description?, closed?}）
+      summary: 更新验收问题（admin/我方 test；body {description?, issue_type?, branch?, demo?, case_no?, closed?}，nil=保留；branch/demo/case_no 自由文本，最终类型非用例问题时自动清空三者）
       responses:
         '200': { description: 更新后问题 }
         '404': { description: 问题不存在 }

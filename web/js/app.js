@@ -842,8 +842,8 @@ function showMain() {
   document.getElementById('navAdminGroup').classList.toggle('hidden', !canSeeAdmin);
   document.getElementById('navAudit').classList.toggle('hidden', !canSeeAdmin);
   document.getElementById('navVacct').classList.toggle('hidden', !isVendorAdmin());
-  // 项目验收导航：vendor dev/test 不可见（拍板 #4；后端同口径 403）
-  document.getElementById('navAcc').classList.toggle('hidden', isVendor() && !isVendorAdmin());
+  // 项目验收导航：全员可见（拍板 #19：供应商 dev/test 只读放开，原整页 403 废弃；后端同口径）
+  document.getElementById('navAcc').classList.remove('hidden');
   refreshNavBadge();
   startTodoPoll();
   route();
@@ -4426,7 +4426,7 @@ async function submitPRUpdate(id) {
 // 库验收（todo/20261104-acceptance.md，2026-11-05 改版）：
 // 主列表=库为行（问题聚合为 计数/未闭环 列，渐进披露），库名 .link 钻取库验收详情管理问题；
 // 详情页=左侧问题表 + 右侧吸顶库信息/操作面板（同问题详情页两栏模式）。
-// 编辑门 canAccEdit()（admin/我方 test）；vendor dev/test 导航隐藏+后端 403。
+// 编辑门 canAccEdit()（admin/我方 test）；供应商 dev/test 只读可见（拍板 #19：无编辑/指派按钮，写仍后端 403）。
 // accLibActive 库是否有验收活动（纯函数）：有验收状态记录（≠未验收）或已有验收问题；
 // 用于「默认批次未确认」提示只对动过的库显示（不再作主列表显示门，拍板 #16 废弃）。
 function accLibActive(l) {
@@ -4436,6 +4436,22 @@ function accLibActive(l) {
 // 相当于带着该筛选进来；用户改筛选/清空即看全量。主列表直接按筛选展示库清单，无额外显示门。
 function accDefaultFilter() {
   return { lib_type: '', tags: ['第一批'], dev: '', accby: '', status: [], closed: '', q: '', sort: '', desc: false, page: 1 };
+}
+// accLibFilterMatch 库行筛选（纯函数，node:test 覆盖）：与导出后端同口径；测试验收人使用 acc_by 统一口径。
+function accLibFilterMatch(l, pf) {
+  const q = (pf.q || '').toLowerCase();
+  const closedWant = pf.closed === 'open' ? 0 : pf.closed === 'closed' ? 1 : -1;
+  if (pf.lib_type && (l.project_type || '') !== pf.lib_type) return false;
+  if (pf.tags.length) {
+    const own = (l.tags || '').split(',').map((t) => t.trim());
+    if (!pf.tags.some((t) => own.includes(t))) return false;
+  }
+  if (pf.dev && (l.dev_owner || '').trim() !== pf.dev) return false;
+  if (pf.accby && (l.acc_by || '').trim() !== pf.accby) return false;
+  if (pf.status.length && !pf.status.includes(l.acc_status || '未验收')) return false;
+  if (closedWant >= 0 && !(l.issues || []).some((i) => (i.closed ? 1 : 0) === closedWant)) return false;
+  if (q && !(l.name || '').toLowerCase().includes(q) && !(l.issues || []).some((i) => (i.description || '').toLowerCase().includes(q))) return false;
+  return true;
 }
 const ACC_STATUSES = ['未验收', '通过', '不通过'];
 // accStatusTag 验收状态角标（通过=绿/不通过=红/未验收=灰）。
@@ -4459,7 +4475,30 @@ function accLibLatestAt(l) {
 function accOwnerOptions(libs, field) {
   return [...new Set(libs.map((l) => (l[field] || '').trim()).filter(Boolean))].sort();
 }
-// accBatchCell 默认批次单元格（主列表/详情面板共用）：库属性优先，未设置按 pickAccBatch 挑显示候选并提示未确认。
+// accIssueTypeTag 问题类型角标（用例问题=indigo、交付件问题=灰，纯函数 node:test 覆盖，拍板 #17）。
+function accIssueTypeTag(t) {
+  return tag(t === '用例问题' ? 't-indigo' : 't-gray', t || '交付件问题');
+}
+// accCaseLine 用例问题附加信息行（纯函数 node:test 覆盖）：分支 · demo · 用例编号 小字；交付件问题返回空。
+function accCaseLine(i) {
+  if ((i.issue_type || '交付件问题') !== '用例问题') return '';
+  const parts = [i.branch, i.demo, i.case_no].map((s) => (s || '').trim()).filter(Boolean);
+  return parts.length ? `<div class="mono" style="font-size:11px;color:var(--sub);margin-top:2px">用例：${esc(parts.join(' · '))}</div>` : '';
+}
+// accDemoTab demo 类型 → ListCases tab（纯函数 node:test 覆盖）：白盒=demo（whitebox_demos）、黑盒=blackbox、灰盒=graybox。
+function accDemoTab(d) {
+  return { '黑盒': 'blackbox', '白盒': 'demo', '灰盒': 'graybox' }[d] || '';
+}
+// accAccByCell 测试验收人单元格（纯函数 node:test 覆盖）：acc_by 统一口径（指派优先，回退实际验收人）；
+// 指派与实际验收人不一致时 title 说明（拍板 #18）。
+function accAccByCell(l) {
+  const eff = (l.acc_by || '').trim();
+  if (!eff) return '<span class="mono">—</span>';
+  const tip = l.acc_assignee && l.accepted_by && l.acc_assignee !== l.accepted_by
+    ? ` title="指派 ${esc(aliasName(l.acc_assignee))}；实际验收 ${esc(aliasName(l.accepted_by))}"` : '';
+  return `<span${tip}>${esc(aliasName(eff))}</span>`;
+}
+// accBatchCell 主列表「默认批次」列（库属性优先，未设置按规则挑显示候选并提示未确认）。
 function accBatchCell(l) {
   const set = (l.batches || []).find((b) => b.id === l.default_batch_id);
   const picked = set || pickAccBatch(l);
@@ -4468,6 +4507,19 @@ function accBatchCell(l) {
     : '<span class="mono">—</span>';
   const hint = set || !picked || !accLibActive(l) ? '' : `<div style="margin-top:2px"><span class="tag t-warn" style="font-size:11px" title="库属性未设置默认批次，当前为自动挑选的显示候选；请在「库与批次 · 同步」页编辑库确认">默认批次未确认</span></div>`;
   return `<div style="min-width:0;font-size:12px">${txt}${hint}</div>`;
+}
+// accBatchPanelCell 库验收详情右栏「默认批次」（拍板 #21）：批次名可点击直达该库批次工作台 #/batch/{id}
+// （默认未设置时点击跳自动挑选的显示候选）；下方「切换批次」可搜索下拉列出该库全部批次，选中即跳转。
+function accBatchPanelCell(l) {
+  const bs = l.batches || [];
+  const set = bs.find((b) => b.id === l.default_batch_id);
+  const picked = set || pickAccBatch(l);
+  const txt = picked
+    ? `<a class="link" style="font-size:12px" title="打开批次工作台" href="javascript:void(0)" onclick="go('#/batch/${picked.id}')">${esc(picked.branch_name)}</a>${picked.framework_version ? `<div class="mono" style="font-size:11px;color:var(--sub)">${esc(picked.framework_version)}</div>` : ''}`
+    : '<span class="mono">—</span>';
+  const hint = set || !picked || !accLibActive(l) ? '' : `<div style="margin-top:2px"><span class="tag t-warn" style="font-size:11px" title="库属性未设置默认批次，当前为自动挑选的显示候选；请在「库与批次 · 同步」页编辑库确认">默认批次未确认</span></div>`;
+  const sw = bs.length ? `<div style="margin-top:6px">${pickHTML('accBatchSw', bs.map((x) => ({ id: x.id, name: x.branch_name })), '', '切换批次…', (id) => { if (id) go('#/batch/' + id); })}</div>` : '';
+  return `<div style="min-width:0;font-size:12px">${txt}${hint}${sw}</div>`;
 }
 // pickAccBatch 默认批次挑选（纯函数，node:test 覆盖）：库属性 default_batch_id 优先；
 // 未设置时按「确认信息多 > 批次日期新 > 四类数据完整 > 创建时间新」挑显示候选（不落库，组头提示未确认）。
@@ -4480,11 +4532,13 @@ function pickAccBatch(lib) {
   return [...bs].sort((a, b) =>
     (b.confirmed - a.confirmed) || (dateNum(b) - dateNum(a)) || ((b.complete ? 1 : 0) - (a.complete ? 1 : 0)) || (b.created_at - a.created_at))[0] || null;
 }
-// ACC_COLUMNS 库验收详情页问题表列定义（操作列 canAccEdit 控制；详情页不做表头排序，保持后端 updated_at DESC 序）。
+// ACC_COLUMNS 库验收详情页问题表列定义（操作列 canAccEdit 控制；默认后端 updated_at DESC，支持表头排序）。
 const ACC_COLUMNS = [
-  { key: 'desc', label: '问题描述', sortable: true, thStyle: 'min-width:320px', cls: 'desc-cell', sortVal: (i) => i.description, title: (i) => i.description, render: (i) => `<div class="clamp2">${esc(i.description)}</div>` },
+  { key: 'desc', label: '问题描述', sortable: true, thStyle: 'min-width:320px', cls: 'desc-cell', sortVal: (i) => i.description, title: (i) => i.description, render: (i) => `<div class="clamp2">${esc(i.description)}</div>${accCaseLine(i)}` },
+  { key: 'type', label: '问题类型', sortable: true, sortVal: (i) => i.issue_type || '', thStyle: 'width:92px', render: (i) => accIssueTypeTag(i.issue_type) },
   { key: 'closed', label: '闭环', sortable: true, sortVal: (i) => (i.closed ? 1 : 0), render: (i) => i.closed ? tag('t-ok', '已闭环') : tag('t-gray', '未闭环') },
-  { key: 'updated', label: '更新', sortable: true, sortVal: (i) => i.updated_at, cls: 'mono muted', render: (i) => fmtTime(i.updated_at) + (i.updated_by ? `<div style="font-size:11px">${esc(aliasName(i.updated_by))}</div>` : '') },
+  { key: 'updated_at', label: '更新时间', sortable: true, sortVal: (i) => i.updated_at, thStyle: 'width:110px', cls: 'mono muted', render: (i) => i.updated_at ? fmtTime(i.updated_at) : '<span class="mono">—</span>' },
+  { key: 'updated_by', label: '更新人', sortable: true, sortVal: (i) => i.updated_by || '', thStyle: 'width:90px', render: (i) => i.updated_by ? esc(aliasName(i.updated_by)) : '<span class="mono">—</span>' },
   { key: '_act', label: '', always: true, render: (i) => canAccEdit() ? `<button class="btn btn-sm" onclick="event.stopPropagation();accToggleClosed('${i.id}')">${i.closed ? '重开' : '闭环'}</button>
     <button class="btn btn-sm" onclick="event.stopPropagation();openAccEditIssue('${i.id}')">编辑</button>
     <button class="btn btn-sm" onclick="event.stopPropagation();delAccIssue('${i.id}')">删</button>` : '' },
@@ -4498,12 +4552,16 @@ const ACC_LIB_COLUMNS = [
   { key: 'batch', label: '默认批次', thStyle: 'width:180px', render: (l) => accBatchCell(l) },
   { key: 'dev', label: '开发责任人', sortable: true, sortVal: (l) => l.dev_owner || '', thStyle: 'width:100px', render: (l) => l.dev_owner ? esc(aliasName(l.dev_owner)) : '<span class="mono">—</span>' },
   { key: 'status', label: '验收状态', sortable: true, sortVal: (l) => ACC_STATUSES.indexOf(l.acc_status || '未验收'), thStyle: 'width:90px', render: (l) => accStatusTag(l.acc_status) },
-  { key: 'accby', label: '测试验收人', sortable: true, sortVal: (l) => l.accepted_by || '', thStyle: 'width:100px', render: (l) => l.accepted_by ? esc(aliasName(l.accepted_by)) : '<span class="mono">—</span>' },
+  { key: 'accby', label: '测试验收人', sortable: true, sortVal: (l) => l.acc_by || '', thStyle: 'width:110px', render: (l) => accAccByCell(l) },
   { key: 'issues', label: '问题(未闭环/总)', sortable: true, sortVal: (l) => accLibIssueStat(l).total, thStyle: 'width:110px', render: (l) => { const s = accLibIssueStat(l); return s.total ? `<span ${s.open ? 'style="color:var(--bad);font-weight:600"' : 'class="mono"'}>${s.open}</span><span class="mono">/${s.total}</span>` : '<span class="mono">—</span>'; } },
   { key: 'updated', label: '更新时间', sortable: true, sortVal: (l) => accLibLatestAt(l), thStyle: 'width:120px', cls: 'mono muted', render: (l) => { const at = accLibLatestAt(l); return at ? fmtTime(at) : '<span class="mono">—</span>'; } },
   { key: '_act', label: '', always: true, render: (l) => canAccEdit() ? `<button class="btn btn-sm" onclick="openAccStatus('${l.id}')">更新验收情况</button>` : '' },
 ];
 LISTCOLS.accLib = { label: '项目验收·库', columns: ACC_LIB_COLUMNS.filter((c) => c.key !== '_act') };
+// ACC_CHK 勾选列（仅 admin 拼入列首；批量指派测试验收人用，拍板 #18；表头全选框=勾选当前筛选结果全部行，同工作台 DASH_CHK）。
+const ACC_CHK = { key: '_chk', label: '', always: true, thStyle: 'width:30px',
+  thRaw: '<input type="checkbox" id="libchkAll" title="全选当前筛选结果">',
+  render: (l) => `<input type="checkbox" class="libchk" value="${l.id}" onclick="event.stopPropagation()">` };
 // accIssueById 从已加载数据取问题行（弹窗预填用，避免额外请求）。
 function accIssueById(id) {
   for (const l of (PG.accLibs || [])) {
@@ -4525,7 +4583,7 @@ async function pageAcceptance() {
   } catch (err) { pageError(err); }
 }
 // renderAcceptance 主列表纯渲染（数据在 PG.accLibs）：库为行，问题聚合为计数列；
-// 表头排序/翻页只重渲不 refetch；筛选应用/清空/显示全部仍走 pageAcceptance 重拉。
+// 表头排序/翻页只重渲不 refetch；筛选应用/清空仍走 pageAcceptance 重拉。
 function renderAcceptance(_s) {
   _s = _s || PG._seq;
   PG._keepScroll = window.scrollY;
@@ -4537,25 +4595,9 @@ function renderAcceptance(_s) {
     const tagOpts = libTagOptions(libs);
     if (Array.isArray(pf.tags)) pf.tags = pf.tags.filter((t) => tagOpts.includes(t));
     const devOwners = accOwnerOptions(libs, 'dev_owner');
-    const accByOwners = accOwnerOptions(libs, 'accepted_by');
-    const q = (pf.q || '').toLowerCase();
-    const closedWant = pf.closed === 'open' ? 0 : pf.closed === 'closed' ? 1 : -1;
-    // 库行筛选（与导出后端同口径）：闭环筛选时只显示有命中闭环态问题的库；
-    // 关键字命中库名或任一问题描述即显示该库（详情页内再看具体问题）。
+    const accByOwners = accOwnerOptions(libs, 'acc_by');
     // 无额外显示门（拍板 #16）：默认筛选标签「第一批」自然收窄首屏，清空筛选即看全量。
-    const filtered = libs.filter((l) => {
-      if (pf.lib_type && (l.project_type || '') !== pf.lib_type) return false;
-      if (pf.tags.length) {
-        const own = (l.tags || '').split(',').map((t) => t.trim());
-        if (!pf.tags.some((t) => own.includes(t))) return false;
-      }
-      if (pf.dev && (l.dev_owner || '').trim() !== pf.dev) return false;
-      if (pf.accby && (l.accepted_by || '').trim() !== pf.accby) return false;
-      if (pf.status.length && !pf.status.includes(l.acc_status || '未验收')) return false;
-      if (closedWant >= 0 && !(l.issues || []).some((i) => (i.closed ? 1 : 0) === closedWant)) return false;
-      if (q && !(l.name || '').toLowerCase().includes(q) && !(l.issues || []).some((i) => (i.description || '').toLowerCase().includes(q))) return false;
-      return true;
-    });
+    const filtered = libs.filter((l) => accLibFilterMatch(l, pf));
     const sorted = applyClientSort(filtered, ACC_LIB_COLUMNS, pf);
     const pageRows = pageSlice(sorted, pf);
     renderIntoS(_s, `
@@ -4575,9 +4617,12 @@ function renderAcceptance(_s) {
       </div>
       <div class="card">
         <div class="card-h"><b>项目验收<span class="mono" style="font-weight:400"> ${filtered.length} 库</span></b>
-          <span class="mono" style="font-weight:400;font-size:12px;color:var(--sub)">默认筛选标签「第一批」，改筛选或清空可看全量</span></div>
+          <span class="mono" style="font-size:12px;color:var(--sub)" id="dashSelCnt"></span>
+          <div class="spacer"></div>
+          <span class="mono" style="font-weight:400;font-size:12px;color:var(--sub)">默认筛选标签「第一批」，改筛选或清空可看全量</span>
+          ${isAdmin() ? '<button class="btn btn-sm" onclick="openAccAssign()">指派测试验收人</button>' : ''}</div>
         <div class="card-b" style="padding:0" id="accTableBox">
-        ${tableHTML('accLib', ACC_LIB_COLUMNS, pageRows, pf)}
+        ${tableHTML('accLib', isAdmin() ? [ACC_CHK, ...ACC_LIB_COLUMNS] : ACC_LIB_COLUMNS, pageRows, pf)}
         <div style="padding:8px 12px;font-size:12px;color:var(--sub)">验收由平台方测试/管理员维护：点击库名进入库验收详情，可新建/编辑/闭环验收问题；详情页「更新验收情况」维护库验收状态。默认批次在「库与批次 · 同步」页的库编辑里确认。</div>
         </div>
         <div style="padding:2px 12px 10px" id="accPager">${pagerHTML(pf, sorted.length)}</div>
@@ -4586,6 +4631,14 @@ function renderAcceptance(_s) {
     bindMS(document.getElementById('content'));
     bindSort(document.getElementById('accTableBox'), pf, renderAcceptance);
     bindPager(document.getElementById('accPager'), pf, sorted.length, renderAcceptance);
+    // 勾选列（仅 admin 渲染）：全选/半选与「已选 N / M」计数，同工作台
+    const libchkAll = document.getElementById('libchkAll');
+    if (libchkAll) libchkAll.onchange = () => {
+      document.querySelectorAll('.libchk').forEach((b) => { b.checked = libchkAll.checked; });
+      syncDashChk();
+    };
+    document.querySelectorAll('.libchk').forEach((b) => { b.onchange = syncDashChk; });
+    syncDashChk();
     const apply = () => {
       pf.lib_type = document.getElementById('acc_type').value;
       pf.tags = msValue(null, 'acc_tags');
@@ -4621,11 +4674,13 @@ async function pageAccDetail(libId) {
     renderAccDetail(_s, l);
   } catch (err) { pageError(err); }
 }
-// renderAccDetail 详情页纯渲染（l 从 PG.accLibs 定位）：问题表复用 ACC_COLUMNS（后端 updated_at DESC 序，不做表头排序）。
+// renderAccDetail 详情页纯渲染（l 从 PG.accLibs 定位）：问题表复用 ACC_COLUMNS，默认后端 updated_at DESC，支持客户端排序。
 function renderAccDetail(_s, l) {
   PG._keepScroll = window.scrollY;
   try {
     const stat = accLibIssueStat(l);
+    const sort = PG.accIssueSort = PG.accIssueSort || { sort: '', desc: false };
+    const issues = applyClientSort(l.issues || [], ACC_COLUMNS, sort);
     renderIntoS(_s, `
       <div style="margin-bottom:10px"><button class="btn btn-sm" onclick="goBack('#/acceptance')">‹ 返回列表</button></div>
       <div style="display:grid;grid-template-columns:2fr 1fr;gap:16px;align-items:start">
@@ -4633,7 +4688,7 @@ function renderAccDetail(_s, l) {
           <div class="card-h"><b>验收问题<span class="mono" style="font-weight:400"> ${stat.total} 条 / 未闭环 ${stat.open}</span></b>
             <div class="spacer"></div>${canAccEdit() ? `<button class="btn btn-pri btn-sm" onclick="openAccNewIssue('${l.id}')">+ 新建验收问题</button>` : ''}</div>
           <div class="card-b" style="padding:0" id="accIssueBox">
-          ${tableHTML('acc', ACC_COLUMNS, l.issues || [], null)}
+          ${tableHTML('acc', ACC_COLUMNS, issues, sort)}
           <div style="padding:8px 12px;font-size:12px;color:var(--sub)">问题闭环由验收人核对后操作；误录可删除（软删，仅删平台记录）。</div>
           </div>
         </div>
@@ -4641,6 +4696,7 @@ function renderAccDetail(_s, l) {
       </div>`);
     if (_s !== PG._seq) return;
     bindMS(document.getElementById('content'));
+    bindSort(document.getElementById('accIssueBox'), sort, () => renderAccDetail(PG._seq, l));
   } catch (err) { pageError(err); }
 }
 // accDetailPanel 详情右侧吸顶面板：库维度信息 + 操作入口（编辑角色）；验收问题的新建/编辑走弹窗（表单类操作）。
@@ -4656,9 +4712,9 @@ function accDetailPanel(l) {
       ${kvRow('标签', tagsHTML(l.tags))}
       ${kvRow('开发责任人', l.dev_owner ? esc(aliasName(l.dev_owner)) : '<span class="mono">—</span>')}
       ${kvRow('测试责任人', l.test_owner ? esc(aliasName(l.test_owner)) : '<span class="mono">—</span>')}
-      ${kvRow('默认批次', accBatchCell(l))}
+      ${kvRow('默认批次', accBatchPanelCell(l))}
       ${kvRow('验收状态', accStatusTag(l.acc_status))}
-      ${kvRow('测试验收人', l.accepted_by ? esc(aliasName(l.accepted_by)) : '<span class="mono">—</span>')}
+      ${kvRow('测试验收人', accAccByCell(l))}
       ${kvRow('更新时间', latestAt ? fmtTime(latestAt) : '<span class="mono">—</span>')}
       ${kvRow('验收问题', `${stat.total} 条 / 未闭环 ${stat.open}`)}
     </div>
@@ -4676,21 +4732,120 @@ function accRefresh() {
   reloadKeepScroll(() => pageAcceptance());
 }
 // ---------- 验收弹窗与操作 ----------
+// ACC_DEMO_TYPES demo 下拉候选枚举（黑盒/白盒/灰盒仅为候选，允许自定义输入，拍板 #17 追加）；ACC_ISSUE_TYPES 问题类型严格枚举。
+const ACC_ISSUE_TYPES = ['交付件问题', '用例问题'];
+const ACC_DEMO_TYPES = ['黑盒', '白盒', '灰盒'];
+// accIssueFormBody 新建/编辑共用表单体：问题类型=用例问题时显示 分支/demo/用例编号。
+// 三个字段均为「候选下拉 + 自定义…」控件（拍板 #17 追加）：候选点击必弹（datalist 在 Chrome 需点箭头
+// 且按前缀过滤，交互不可靠，已废弃）；选「自定义…」显示文本输入框自由填写。
+// 分支候选=该库批次 branch_name；用例编号候选=所选分支批次的 case_key，随分支/demo 联动拉取。
+function accIssueFormBody(i, l) {
+  const it = (i && i.issue_type) || '交付件问题';
+  const isCase = it === '用例问题';
+  const branches = ((l && l.batches) || []).map((b) => b.branch_name).filter(Boolean);
+  const closedRow = i ? `
+    <div class="f-row"><label>是否闭环</label><select id="ac_closed"><option value="0" ${!i.closed ? 'selected' : ''}>未闭环</option><option value="1" ${i.closed ? 'selected' : ''}>已闭环</option></select></div>` : '';
+  return `
+    <div class="f-row"><label><b>*</b> 问题描述</label><textarea id="ac_desc" rows="4" placeholder="验收时发现的问题描述">${i ? esc(i.description) : ''}</textarea></div>
+    ${closedRow}
+    <div class="f-row"><label>问题类型</label><select id="ac_type" onchange="accIssueTypeChanged()">${ACC_ISSUE_TYPES.map((t) => `<option ${it === t ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
+    <div id="ac_case_fields" style="${isCase ? '' : 'display:none'}">
+      ${accCustomField('ac_branch', '分支', branches, i ? (i.branch || '') : '', "accCustomPick('ac_branch');accCaseDatalist()", '输入自定义分支')}
+      ${accCustomField('ac_demo', 'demo', ACC_DEMO_TYPES, i ? (i.demo || '') : '', "accCustomPick('ac_demo');accCaseDatalist()", '输入自定义 demo')}
+      ${accCustomField('ac_case_no', '用例编号', [], i ? (i.case_no || '') : '', "accCustomPick('ac_case_no')", '输入用例编号（候选随分支/demo 联动加载）')}
+      <div class="hint">三个字段均可下拉选择（枚举/产物仅为备选），选「自定义…」可直接输入；用例编号候选来自所选分支批次的扫描产物用例。</div>
+    </div>`;
+}
+// accCustomOpts 候选下拉选项：— / 候选… / 自定义…；当前值不在候选内→选中「自定义…」。
+function accCustomOpts(cands, cur) {
+  const selCur = !cur ? '' : cands.includes(cur) ? cur : '__custom__';
+  return `<option value="" ${!selCur ? 'selected' : ''}>—</option>`
+    + cands.map((c) => `<option value="${esc(c)}" ${selCur === c ? 'selected' : ''}>${esc(c)}</option>`).join('')
+    + `<option value="__custom__" ${selCur === '__custom__' ? 'selected' : ''}>自定义…</option>`;
+}
+// accCustomField 候选下拉 + 旁路自定义输入框（select id=ac_xxx、输入框 id=ac_xxx_x；编辑回填：值不在候选→自定义态）。
+function accCustomField(id, label, cands, cur, onchange, ph) {
+  const custom = !!cur && !cands.includes(cur);
+  return `<div class="f-row"><label>${label}</label><select id="${id}" onchange="${onchange}">${accCustomOpts(cands, cur)}</select>
+    <input type="text" id="${id}_x" placeholder="${ph}" value="${custom ? esc(cur) : ''}" style="display:${custom ? 'block' : 'none'}"></div>`;
+}
+// accCustomPick 下拉选「自定义…」显示旁路输入框并聚焦；选回候选隐藏并清空。
+function accCustomPick(id) {
+  const sel = document.getElementById(id);
+  const inp = document.getElementById(id + '_x');
+  if (!sel || !inp) return;
+  const custom = sel.value === '__custom__';
+  inp.style.display = custom ? 'block' : 'none';
+  if (custom) inp.focus();
+  else inp.value = '';
+}
+// accFieldVal 自定义下拉字段当前值：选「自定义…」取旁路输入框，否则取 select 值。
+function accFieldVal(id) {
+  const sel = document.getElementById(id);
+  if (!sel) return '';
+  if (sel.value !== '__custom__') return sel.value;
+  const inp = document.getElementById(id + '_x');
+  return inp ? inp.value.trim() : '';
+}
+// accIssueRead 读弹窗表单为请求体（用例问题才带 branch/demo/case_no）。
+function accIssueRead() {
+  const body = { description: document.getElementById('ac_desc').value.trim(), issue_type: document.getElementById('ac_type').value };
+  if (body.issue_type === '用例问题') {
+    body.branch = accFieldVal('ac_branch');
+    body.demo = accFieldVal('ac_demo');
+    body.case_no = accFieldVal('ac_case_no');
+  }
+  return body;
+}
+// accIssueTypeChanged 类型切换显示/隐藏用例字段；切到用例问题顺带按当前已选分支/demo 拉候选。
+function accIssueTypeChanged() {
+  const isCase = document.getElementById('ac_type').value === '用例问题';
+  document.getElementById('ac_case_fields').style.display = isCase ? '' : 'none';
+  if (isCase) accCaseDatalist();
+}
+// accCaseDatalist 按所选分支批次 + demo 类型拉用例编号候选（ListCases tab：demo/blackbox/graybox），
+// 重建「用例编号」下拉并保留当前值（不在候选→自定义态）。产物缺失/请求失败候选留空，仍可自定义手填。
+// 请求代次 + 元素身份双守卫：快速切换分支/demo 或重开弹窗时，旧响应不得覆盖新表单。
+async function accCaseDatalist() {
+  const sel = document.getElementById('ac_case_no');
+  const req = PG._accCaseReq = (PG._accCaseReq || 0) + 1;
+  const l = (PG.accLibs || []).find((x) => x.id === PG.accModalLibId);
+  if (!l || !sel) return;
+  const branch = accFieldVal('ac_branch');
+  const tab = accDemoTab(accFieldVal('ac_demo'));
+  const cands = [];
+  if (branch && tab) {
+    const b = (l.batches || []).find((x) => x.branch_name === branch);
+    if (b) {
+      try {
+        const cases = await api(`/api/batches/${b.id}/cases?tab=${tab}`);
+        cands.push(...[...new Set(cases.map((c) => c.case_key).filter(Boolean))]);
+      } catch (err) { /* 候选拉取失败不阻塞手填 */ }
+    }
+  }
+  if (req !== PG._accCaseReq || document.getElementById('ac_case_no') !== sel) return;
+  const cur = accFieldVal('ac_case_no');
+  const inp = document.getElementById('ac_case_no_x');
+  if (!inp) return;
+  sel.innerHTML = accCustomOpts(cands, cur);
+  const custom = !!cur && !cands.includes(cur);
+  inp.style.display = custom ? 'block' : 'none';
+  inp.value = custom ? cur : '';
+}
 function openAccNewIssue(libId) {
   const l = (PG.accLibs || []).find((x) => x.id === libId);
+  PG.accModalLibId = libId;
   openModal(`
     <div class="modal-h"><b>新建验收问题 — ${esc(l ? l.name : '')}</b><div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
-    <div class="modal-b">
-      <div class="f-row"><label><b>*</b> 问题描述</label><textarea id="ac_desc" rows="4" placeholder="验收时发现的问题描述"></textarea></div>
-    </div>
+    <div class="modal-b">${accIssueFormBody(null, l)}</div>
     <div class="modal-f"><button class="btn" onclick="closeModal()">取消</button>
       <button class="btn btn-pri" onclick="submitAccNewIssue('${libId}')">保存</button></div>`);
 }
 async function submitAccNewIssue(libId) {
-  const description = document.getElementById('ac_desc').value.trim();
-  if (!description) { alert('问题描述不能为空'); return; }
+  const body = accIssueRead();
+  if (!body.description) { alert('问题描述不能为空'); return; }
   try {
-    await apiPost(`/api/libraries/${libId}/acceptance/issues`, { description });
+    await apiPost(`/api/libraries/${libId}/acceptance/issues`, body);
     closeModal();
     accRefresh();
   } catch (err) { alert(err.message); }
@@ -4698,20 +4853,21 @@ async function submitAccNewIssue(libId) {
 function openAccEditIssue(id) {
   const i = accIssueById(id);
   if (!i) { alert('数据已过期，请刷新后重试'); return; }
+  const l = (PG.accLibs || []).find((x) => x.id === i.library_id);
+  PG.accModalLibId = i.library_id;
   openModal(`
     <div class="modal-h"><b>编辑验收问题</b><div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
-    <div class="modal-b">
-      <div class="f-row"><label><b>*</b> 问题描述</label><textarea id="ac_desc" rows="4">${esc(i.description)}</textarea></div>
-      <div class="f-row"><label>是否闭环</label><select id="ac_closed"><option value="0" ${!i.closed ? 'selected' : ''}>未闭环</option><option value="1" ${i.closed ? 'selected' : ''}>已闭环</option></select></div>
-    </div>
+    <div class="modal-b">${accIssueFormBody(i, l)}</div>
     <div class="modal-f"><button class="btn" onclick="closeModal()">取消</button>
       <button class="btn btn-pri" onclick="submitAccEditIssue('${id}')">保存</button></div>`);
+  if ((i.issue_type || '交付件问题') === '用例问题') accCaseDatalist(); // 预填候选（异步不阻塞）
 }
 async function submitAccEditIssue(id) {
-  const description = document.getElementById('ac_desc').value.trim();
-  if (!description) { alert('问题描述不能为空'); return; }
+  const body = accIssueRead();
+  if (!body.description) { alert('问题描述不能为空'); return; }
+  body.closed = document.getElementById('ac_closed').value === '1';
   try {
-    await apiPut(`/api/acceptance/issues/${id}`, { description, closed: document.getElementById('ac_closed').value === '1' });
+    await apiPut(`/api/acceptance/issues/${id}`, body);
     closeModal();
     accRefresh();
   } catch (err) { alert(err.message); }
@@ -4748,6 +4904,30 @@ async function submitAccStatus(libId) {
     await apiPut(`/api/libraries/${libId}/acceptance`, { status: document.getElementById('as_status').value });
     closeModal();
     accRefresh();
+  } catch (err) { alert(err.message); }
+}
+// openAccAssign 勾选库批量指派测试验收人（仅 admin；参考工作台 openAssignOwner：弹窗只填人不在弹窗挑库）。
+// 留空=清除指派；未验收库预指派；指派独立于验收动作（置通过记实际验收人不动指派，打回后指派仍在）。
+function openAccAssign() {
+  const ids = dashCheckedLibs();
+  if (!ids.length) return alert('先勾选要指派的库');
+  const names = (PG.accLibs || []).filter((l) => ids.includes(l.id)).map((l) => l.name);
+  openModal(`
+    <div class="modal-h"><b>指派测试验收人</b><div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
+    <div class="modal-b">
+      <div class="f-row"><label>已选 ${ids.length} 个库</label>
+        <div class="mono" style="font-size:12px;max-height:120px;overflow:auto">${names.map(esc).join('<br>')}</div></div>
+      <div class="f-row"><label>测试验收人（留空=清除指派）</label><input type="text" id="acaa_name" placeholder="姓名（登录用户名）"></div>
+      <div class="hint">指派独立于验收动作：未验收库预指派；置通过自动记实际验收人、不动指派；打回后指派仍在，方便返工验收。</div>
+    </div>
+    <div class="modal-f"><button class="btn" onclick="closeModal()">取消</button>
+      <button class="btn btn-pri" onclick="submitAccAssign()">指派</button></div>`);
+  PG._accAssignIds = ids;
+}
+async function submitAccAssign() {
+  try {
+    const r = await apiPost('/api/acceptance/assign', { library_ids: PG._accAssignIds || [], assignee: document.getElementById('acaa_name').value.trim() });
+    closeModal(); alert(`已更新 ${r.assigned} 个库的测试验收人`); accRefresh();
   } catch (err) { alert(err.message); }
 }
 // exportAcc 按当前筛选口径导出（后端同口径过滤；可见集以内）。

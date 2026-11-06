@@ -1,7 +1,7 @@
 // 前端纯函数测试（web/js/app.js 是浏览器全局脚本，无构建链/测试基建）。
 // 测法：读 app.js 源文本，按声明抽取目标函数（function 声明花括号配对 / const 单行），
 // 在 node:vm 沙盒里执行，PG/me/prompt/document 等全局依赖由沙盒注入——测的是真实源码而非复制件。
-// 运行：node --test test/
+// 运行：node --test 'test/**/*.test.js'
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -87,6 +87,14 @@ const code = [
   extractFn(SRC, 'function accLibLatestAt('),
   extractFn(SRC, 'function accOwnerOptions('),
   extractFn(SRC, 'function accDefaultFilter('),
+  extractFn(SRC, 'function accLibFilterMatch('),
+  extractFn(SRC, 'function accIssueTypeTag('),
+  extractFn(SRC, 'function accCaseLine('),
+  extractFn(SRC, 'function accDemoTab('),
+  extractFn(SRC, 'function accCustomOpts('),
+  extractFn(SRC, 'function accAccByCell('),
+  extractFn(SRC, 'function accFieldVal('),
+  extractFn(SRC, 'async function accCaseDatalist('),
   extractLine(SRC, 'const canAccEdit ='),
   extractFn(SRC, 'function accStatusTag('),
 ].join('\n');
@@ -105,7 +113,7 @@ function makeSandbox(overrides = {}) {
     ...overrides,
   });
   vm.runInContext(
-    code + '\nglobalThis.__f = { api, apiTodo, invalidateTodoCache, esc, jsStr, ptypeOptions, ptypeLabel, ptypeSelectHTML, addPtypeQuick, aliasName, batchLabelsText, dashAgg, tabDataKey, batchTabCount, pageSlice, fgCandItemsHTML, fmtTime, sha8, safeUrl, issueGroupBodyHTML, prAuthorCell, mbrColsFor, MBR_COLSETS, linkTargetRoute, goBack, scrollRestore, fgLinkTip, fmtTodoCount, todoAge, todoRoleOf, todoGroupCollapsed, prQueryFilter, caseNumColor, caseFullColor, ownerCell, statsQuery, loadMemberStats, pickAccBatch, accLibIssueStat, accLibLatestAt, accOwnerOptions, accDefaultFilter, canAccEdit, accStatusTag, tag };',
+    code + '\nglobalThis.__f = { api, apiTodo, invalidateTodoCache, esc, jsStr, ptypeOptions, ptypeLabel, ptypeSelectHTML, addPtypeQuick, aliasName, batchLabelsText, dashAgg, tabDataKey, batchTabCount, pageSlice, fgCandItemsHTML, fmtTime, sha8, safeUrl, issueGroupBodyHTML, prAuthorCell, mbrColsFor, MBR_COLSETS, linkTargetRoute, goBack, scrollRestore, fgLinkTip, fmtTodoCount, todoAge, todoRoleOf, todoGroupCollapsed, prQueryFilter, caseNumColor, caseFullColor, ownerCell, statsQuery, loadMemberStats, pickAccBatch, accLibIssueStat, accLibLatestAt, accOwnerOptions, accDefaultFilter, accLibFilterMatch, accIssueTypeTag, accCaseLine, accDemoTab, accCustomOpts, accAccByCell, accFieldVal, accCaseDatalist, canAccEdit, accStatusTag, tag };',
     ctx,
   );
   return ctx;
@@ -898,6 +906,111 @@ test('accDefaultFilter：验收页默认筛选默认勾选标签「第一批」�
   assert.equal(f.q, '');
   assert.equal(f.sort, '');
   assert.equal(f.desc, false);
+});
+
+test('accLibFilterMatch：测试验收人筛选使用 acc_by 指派优先口径，与实际验收人解耦', () => {
+  const { accDefaultFilter, accLibFilterMatch } = makeSandbox().__f;
+  const lib = {
+    name: 'lib-a', project_type: 'RN', tags: '第一批', dev_owner: 'dev1',
+    acc_by: 'assigned', acc_assignee: 'assigned', accepted_by: 'actual', acc_status: '未验收', issues: [],
+  };
+  const pf = accDefaultFilter();
+  pf.accby = 'assigned';
+  assert.equal(accLibFilterMatch(lib, pf), true, '应能按指派人筛中尚未实际验收的库');
+  pf.accby = 'actual';
+  assert.equal(accLibFilterMatch(lib, pf), false, '存在指派时不得回退按实际验收人筛选');
+});
+
+test('验收问题详情表：使用独立排序状态、排序后的行并绑定表头事件（拍板 #20）', () => {
+  const render = extractFn(SRC, 'function renderAccDetail(');
+  assert.ok(render.includes("PG.accIssueSort = PG.accIssueSort || { sort: '', desc: false }"));
+  assert.ok(render.includes('applyClientSort(l.issues || [], ACC_COLUMNS, sort)'));
+  assert.ok(render.includes("tableHTML('acc', ACC_COLUMNS, issues, sort)"));
+  assert.ok(render.includes("bindSort(document.getElementById('accIssueBox'), sort"));
+});
+
+test('accIssueTypeTag/accCaseLine/accDemoTab：问题类型角标、用例附加行、demo→tab 映射（拍板 #17）', () => {
+  const { accIssueTypeTag, accCaseLine, accDemoTab } = makeSandbox().__f;
+  // 角标：用例问题 indigo、交付件问题灰、空回退交付件
+  assert.ok(accIssueTypeTag('用例问题').includes('t-indigo') && accIssueTypeTag('用例问题').includes('用例问题'));
+  assert.ok(accIssueTypeTag('交付件问题').includes('t-gray'));
+  assert.ok(accIssueTypeTag('').includes('交付件问题'));
+  // 用例附加行：用例问题拼 分支·demo·编号；交付件问题/空字段返回空串
+  assert.equal(accCaseLine({ issue_type: '交付件问题', branch: 'b', demo: '黑盒', case_no: 'F-1' }), '');
+  assert.equal(accCaseLine({ issue_type: '用例问题' }), '');
+  const line = accCaseLine({ issue_type: '用例问题', branch: 'br_a', demo: '白盒', case_no: 'BUG-DEMO-1' });
+  assert.ok(line.includes('br_a · 白盒 · BUG-DEMO-1') && line.includes('用例：'));
+  // 字段缺失跳过不炸
+  assert.ok(accCaseLine({ issue_type: '用例问题', case_no: 'C1' }).includes('C1'));
+  // demo→ListCases tab 映射：白盒=demo、黑盒=blackbox、灰盒=graybox、未知=空串
+  assert.equal(accDemoTab('白盒'), 'demo');
+  assert.equal(accDemoTab('黑盒'), 'blackbox');
+  assert.equal(accDemoTab('灰盒'), 'graybox');
+  assert.equal(accDemoTab('单元测试'), '');
+  assert.equal(accDemoTab(''), '');
+});
+
+test('accAccByCell：acc_by 统一口径渲染；指派≠实际验收时 title 提示（拍板 #18）', () => {
+  const { accAccByCell } = makeSandbox().__f;
+  // 空口径 → 占位符
+  assert.equal(accAccByCell({ acc_by: '' }), '<span class="mono">—</span>');
+  assert.equal(accAccByCell({}), '<span class="mono">—</span>');
+  // 正常渲染人名（aliasName 转平台名）
+  const cell = accAccByCell({ acc_by: 'test1', acc_assignee: 'test1', accepted_by: 'test1' });
+  assert.ok(cell.includes('test1') || cell.includes('陈桃红') || cell.includes('（test1）'));
+  // 指派≠实际验收 → title 说明；无 title 时不含提示
+  const diff = accAccByCell({ acc_by: 't1', acc_assignee: 't1', accepted_by: 't2' });
+  assert.ok(diff.includes('title="指派 t1') && diff.includes('实际验收 t2'));
+  // 相同或单边缺省 → 无 title
+  const same = accAccByCell({ acc_by: 't1', acc_assignee: 't1', accepted_by: 't1' });
+  assert.ok(!same.includes('title='));
+  const noAcc = accAccByCell({ acc_by: 't1', acc_assignee: 't1', accepted_by: '' });
+  assert.ok(!noAcc.includes('title='));
+});
+
+test('accCustomOpts：候选下拉 = — / 候选 / 自定义…，当前值不在候选→选中自定义（拍板 #17 追加）', () => {
+  const { accCustomOpts } = makeSandbox().__f;
+  // 空值 → — 选中；含全部候选与自定义选项
+  const empty = accCustomOpts(['a', 'b'], '');
+  assert.ok(empty.startsWith('<option value="" selected>—</option>'));
+  assert.ok(empty.includes('value="a"') && empty.includes('value="b"'));
+  assert.ok(empty.includes('自定义…'));
+  // 当前值在候选内 → 选中该候选
+  const hit = accCustomOpts(['a', 'b'], 'a');
+  assert.ok(hit.includes('<option value="a" selected>'));
+  assert.ok(!hit.includes('value="__custom__" selected'));
+  // 当前值不在候选 → 自定义选中（回填态）
+  const custom = accCustomOpts(['a'], 'xx');
+  assert.ok(custom.includes('<option value="__custom__" selected>'));
+  // 候选值 HTML 转义
+  assert.ok(accCustomOpts(['<x>'], '').includes('value="&lt;x&gt;"'));
+});
+
+test('accCaseDatalist：快速切换分支时旧请求不得覆盖新候选', async () => {
+  const els = {
+    ac_branch: { value: 'br1' },
+    ac_demo: { value: '黑盒' },
+    ac_case_no: { value: '', innerHTML: '' },
+    ac_case_no_x: { value: '', style: {} },
+  };
+  const box = makeSandbox({ document: { getElementById: (id) => els[id] || null } });
+  box.PG.accModalLibId = 'lib1';
+  box.PG.accLibs = [{ id: 'lib1', batches: [
+    { id: 'b1', branch_name: 'br1' }, { id: 'b2', branch_name: 'br2' },
+  ] }];
+  const pending = new Map();
+  box.api = (url) => new Promise((resolve) => pending.set(url, resolve));
+
+  const first = box.__f.accCaseDatalist();
+  els.ac_branch.value = 'br2';
+  const second = box.__f.accCaseDatalist();
+  pending.get('/api/batches/b2/cases?tab=blackbox')([{ case_key: 'NEW-CASE' }]);
+  await second;
+  pending.get('/api/batches/b1/cases?tab=blackbox')([{ case_key: 'OLD-CASE' }]);
+  await first;
+
+  assert.ok(els.ac_case_no.innerHTML.includes('NEW-CASE'));
+  assert.ok(!els.ac_case_no.innerHTML.includes('OLD-CASE'), '旧分支响应不得覆盖新分支候选');
 });
 
 test('canAccEdit：admin 与我方 test 可编辑；vendor_admin/供应商 test/dev/viewer 不可', () => {
