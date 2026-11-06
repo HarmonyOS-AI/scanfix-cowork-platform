@@ -512,6 +512,12 @@ test('goBack：有来源 hash 走 history.back（回关联确认页）；无来�
   assert.deepEqual(went3, ['#/batch/B1']);
 });
 
+test('批次页返回使用 goBack：从验收详情进入后可回原来源页，而非固定回工作台', () => {
+  const page = extractFn(SRC, 'async function pageBatch(');
+  assert.ok(page.includes('onclick="goBack(\'#/dash\')"'));
+  assert.ok(!page.includes('onclick="go(\'#/dash\')"'));
+});
+
 // ---------- scrollRestore（详情跳往返回到来源页原滚动位置） ----------
 
 test('scrollRestore：离开记位置、返回恢复、首进回顶、同页重载不动', () => {
@@ -919,6 +925,15 @@ test('accLibFilterMatch：测试验收人筛选使用 acc_by 指派优先口径�
   assert.equal(accLibFilterMatch(lib, pf), true, '应能按指派人筛中尚未实际验收的库');
   pf.accby = 'actual';
   assert.equal(accLibFilterMatch(lib, pf), false, '存在指派时不得回退按实际验收人筛选');
+});
+
+test('验收页批量指派：与筛选按钮同一行且位于其前，不新增独立操作栏', () => {
+  const render = extractFn(SRC, 'function renderAcceptance(');
+  const actions = render.indexOf('<div class="f-actions">');
+  const assign = render.indexOf('onclick="openAccAssign()"');
+  const apply = render.indexOf('id="accApply"');
+  assert.ok(actions >= 0 && assign > actions && assign < apply, '指派按钮应位于筛选按钮前');
+  assert.ok(!render.includes('      </div>\n      ${isAdmin() ? `<div style="display:flex'), '不得新增占空间的独立第二行');
 });
 
 test('验收问题详情表：使用独立排序状态、排序后的行并绑定表头事件（拍板 #20）', () => {

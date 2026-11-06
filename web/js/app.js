@@ -1663,7 +1663,7 @@ async function pageBatch(batchId) {
     renderIntoS(_s, `
       <div class="card"><div class="card-b">
         <div style="display:flex;align-items:center;gap:12px;margin-bottom:12px;flex-wrap:wrap">
-          <button class="btn btn-sm" onclick="go('#/dash')">← 返回</button>
+          <button class="btn btn-sm" onclick="goBack('#/dash')">← 返回</button>
           <b style="font-size:17px">${esc(lib.name)}</b>
           ${lib.project_type ? libTypeTag(lib.project_type) : ''}
           <span>批次</span>${pickHTML('batchSw', libBatches.map((x) => ({ id: x.id, name: x.branch_name })), b.id, '', (id) => go('#/batch/' + id))}
@@ -4610,6 +4610,7 @@ function renderAcceptance(_s) {
         ${fItem('闭环', `<select id="acc_closed" style="width:auto"><option value="">全部</option><option value="open" ${pf.closed === 'open' ? 'selected' : ''}>未闭环</option><option value="closed" ${pf.closed === 'closed' ? 'selected' : ''}>已闭环</option></select>`)}
         ${fItem('关键字', `<input type="text" id="acc_q" placeholder="库名/问题描述" style="width:170px" value="${esc(pf.q || '')}">`)}
         <div class="f-actions">
+          ${isAdmin() ? '<button class="btn btn-sm" onclick="openAccAssign()">指派测试验收人</button>' : ''}
           <button class="btn btn-pri btn-sm" id="accApply">筛选</button>
           <button class="btn btn-sm" id="accClear">清空</button>
           <button class="btn btn-sm" onclick="exportAcc()">导出 Excel</button>
@@ -4619,8 +4620,7 @@ function renderAcceptance(_s) {
         <div class="card-h"><b>项目验收<span class="mono" style="font-weight:400"> ${filtered.length} 库</span></b>
           <span class="mono" style="font-size:12px;color:var(--sub)" id="dashSelCnt"></span>
           <div class="spacer"></div>
-          <span class="mono" style="font-weight:400;font-size:12px;color:var(--sub)">默认筛选标签「第一批」，改筛选或清空可看全量</span>
-          ${isAdmin() ? '<button class="btn btn-sm" onclick="openAccAssign()">指派测试验收人</button>' : ''}</div>
+          <span class="mono" style="font-weight:400;font-size:12px;color:var(--sub)">默认筛选标签「第一批」，改筛选或清空可看全量</span></div>
         <div class="card-b" style="padding:0" id="accTableBox">
         ${tableHTML('accLib', isAdmin() ? [ACC_CHK, ...ACC_LIB_COLUMNS] : ACC_LIB_COLUMNS, pageRows, pf)}
         <div style="padding:8px 12px;font-size:12px;color:var(--sub)">验收由平台方测试/管理员维护：点击库名进入库验收详情，可新建/编辑/闭环验收问题；详情页「更新验收情况」维护库验收状态。默认批次在「库与批次 · 同步」页的库编辑里确认。</div>
