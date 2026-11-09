@@ -27,7 +27,7 @@ async function api(path, opts = {}) {
   const data = await r.json().catch(() => ({}));
   // 首登强制改密：任何业务接口被 403 must_change_pw 拦截时跳改密卡
   if (r.status === 403 && data.code === 'must_change_pw' && me) { showChpw(); }
-  if (!r.ok) throw new Error(data.error || r.statusText);
+  if (!r.ok) { const err = new Error(data.error || r.statusText); err.status = r.status; throw err; }
   if ((opts.method || 'GET').toUpperCase() !== 'GET') invalidateTodoCache();
   return data;
 }
@@ -936,6 +936,11 @@ async function refreshTodoBadge(force = false) {
       el.classList.toggle('hidden', !d.count);
       el.textContent = fmtTodoCount(d.count);
     });
+    const eb = document.getElementById('navExportBadge');
+    if (eb) {
+      eb.classList.toggle('hidden', !d.export_ready);
+      eb.textContent = fmtTodoCount(d.export_ready);
+    }
   } catch {}
 }
 
@@ -1215,6 +1220,7 @@ function route() {
     case 'acceptance': return parts[1] ? (parts[3] ? pageAccIssueDetail(parts[1], parts[3]) : pageAccDetail(parts[1])) : pageAcceptance();
     case 'stats': return pageStats();
     case 'todos': return pageTodos();
+    case 'exports': return pageExportTasks();
     case 'listconf': return pageListConf();
     case 'guide': return pageGuide();
     case 'admin':
@@ -1676,7 +1682,7 @@ async function pageBatch(batchId) {
           <span class="mono">上次同步 ${fmtTime(b.last_synced_at)}</span>
           ${b.sync_status === 'failed' ? tag('t-bad', '同步失败') : ''}
           ${b.sync_status === 'failed' && b.sync_error ? `<span class="mono" style="color:var(--bad)">${esc(b.sync_error)}</span>` : ''}
-          <a class="btn btn-sm" href="/api/export/batch.xlsx?batch_id=${b.id}">导出全量</a>
+          <button class="btn btn-sm" onclick="startAttachmentExport('batch',{batch_id:'${b.id}'})">导出全量</button>
           ${isAdmin() ? `<button class="btn btn-sm" style="color:var(--bad)" onclick="delBatch('${b.id}','${jsStr(b.branch_name)}')">删除批次</button>` : ''}
         </div>
         <div class="kv" style="grid-template-columns:130px 1fr 130px 1fr">
@@ -5183,9 +5189,9 @@ async function pageStats() {
     renderIntoS(_s, `
       <div class="hint blue" style="display:flex;align-items:center">过程漏斗：扫描 → 确认 → 修复 → 验证 → 合入，黑盒用例 / 灰盒用例 / 白盒用例 / 白盒问题 四线分列，纵览各阶段流转与流失。
         <div class="spacer"></div>
-        <a class="btn btn-sm" href="/api/export/blackbox.xlsx?vendor=${encodeURIComponent(PG.statsVendor)}">导出黑盒${PG.statsVendor ? '' : '全量'}</a>
-        <a class="btn btn-sm" href="/api/export/graybox.xlsx?vendor=${encodeURIComponent(PG.statsVendor)}" style="margin-left:8px">导出灰盒${PG.statsVendor ? '' : '全量'}</a>
-        <a class="btn btn-sm" href="/api/export/demo.xlsx?vendor=${encodeURIComponent(PG.statsVendor)}" style="margin-left:8px">导出Demo${PG.statsVendor ? '' : '全量'}</a>
+        <button class="btn btn-sm" onclick="startAttachmentExport('blackbox',{vendor:PG.statsVendor})">导出黑盒${PG.statsVendor ? '' : '全量'}</button>
+        <button class="btn btn-sm" onclick="startAttachmentExport('graybox',{vendor:PG.statsVendor})" style="margin-left:8px">导出灰盒${PG.statsVendor ? '' : '全量'}</button>
+        <button class="btn btn-sm" onclick="startAttachmentExport('demo',{vendor:PG.statsVendor})" style="margin-left:8px">导出Demo${PG.statsVendor ? '' : '全量'}</button>
         <a class="btn btn-sm" href="/api/export/whitebox.xlsx?vendor=${encodeURIComponent(PG.statsVendor)}" style="margin-left:8px">导出白盒${PG.statsVendor ? '' : '全量'}</a></div>
       <div class="card"><div class="card-b" style="display:flex;gap:12px;flex-wrap:wrap;align-items:center">
         ${stVendorItem}
@@ -6218,6 +6224,7 @@ function pageGuide() {
       <tr><td>转出问题</td><td>不通过的用例：转出新问题（可编辑标题/描述/等级）或关联到已有问题；解除关联在「关联」卡里操作</td></tr>
       <tr><td>修复复核</td><td>开发填了轮次后出现「复核」按钮（仅最新一轮）：判修复成功/失败，<b>失败必填意见</b>，可传图片；复核结果直接改问题综合状态</td></tr>
       <tr><td>验证测试集</td><td>「验证测试集」页按库/批次点选逐条验证</td></tr>
+      <tr><td>表格与图片导出</td><td>导出时可选仅表格或表格+图片附件包；Excel 不嵌图，ZIP 在「导出任务」异步生成，按库/批次/用例分目录并附映射清单，产物保留 7 天</td></tr>
     </table>
     <div class="subttl">⑥ 你们看不到 / 不能做的</div>
     <p>别家供应商的库与数据；平台方的账号、供应商列表、审计日志；注册/删除库与批次；问题类型枚举的删除（可在确认面板快捷新增）。
@@ -6263,8 +6270,15 @@ curl -k -b cj.txt -X POST "$BASE/api/upstream-prs" -H 'Content-Type: application
 curl -k -b cj.txt -X DELETE "$BASE/api/rounds/<轮次ID>"
 curl -k -b cj.txt -X DELETE "$BASE/api/upstream-prs/<PR ID>"
 
-# 导出（批次全量 5 sheet；或按筛选导白盒/黑盒/Demo/灰盒）
+# 导出纯数据 Excel（批次全量 5 sheet；不嵌图片）
 curl -k -b cj.txt "$BASE/api/export/batch.xlsx?batch_id=<批次ID>" -o batch.xlsx
+
+# 图片附件：先预检，再创建异步 ZIP 任务
+curl -k -b cj.txt "$BASE/api/export/preflight?source=batch&batch_id=<批次ID>"
+curl -k -b cj.txt -X POST "$BASE/api/export-tasks" -H 'Content-Type: application/json' \
+  -d '{"source":"batch","batch_id":"<批次ID>"}'
+# 在「导出任务」页或 GET /api/export-tasks 查看进度；完成后下载
+curl -k -b cj.txt "$BASE/api/export-tasks/<任务ID>/file" -o attachments.zip
 
 # 运维 token 直连（免登录，admin 权限）
 curl -k -H "Authorization: Bearer <token>" "$BASE/api/stats"</pre>

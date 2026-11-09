@@ -22,14 +22,16 @@ import (
 	"scanfix/internal/auth"
 	"scanfix/internal/config"
 	"scanfix/internal/db"
+	"scanfix/internal/exporttask"
 	"scanfix/internal/store"
 )
 
 // httpEnv 测试环境：内存库 + 完整 HTTP 服务 + 三种归属的库（供应商A/供应商B/未分配直管）+ 各库批次/问题/用例。
 type httpEnv struct {
-	ts  *httptest.Server
-	st  *store.Store
-	cli *http.Client
+	ts       *httptest.Server
+	st       *store.Store
+	cli      *http.Client
+	exporter *exporttask.Worker
 
 	vendAID, vendBID   string // 供应商公司 id
 	vendASeq           int    // 供应商A 数字组织 ID（申请页 org_id 用）
@@ -141,6 +143,8 @@ func newHTTPEnv(t *testing.T) *httpEnv {
 
 	srv := NewServer(st, auth.NewManager(cfg, st), nil, nil, nil, nil,
 		fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("<html>ok</html>")}}, nil)
+	env.exporter = exporttask.New(st, filepath.Join(t.TempDir(), "app.db"))
+	srv.SetExportWorker(env.exporter)
 	env.ts = httptest.NewServer(srv.Handler())
 	t.Cleanup(env.ts.Close)
 	env.cli = env.ts.Client()

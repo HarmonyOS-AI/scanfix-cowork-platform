@@ -19,7 +19,7 @@ tags:
   - { name: 项目验收, description: 库验收状态与验收问题（admin/我方 test 编辑；全员可读，vendor 阵营仅本方库） }
   - { name: 统计, description: 漏斗/成员产出/库进度 }
   - { name: 同步, description: 手动触发与状态查询 }
-  - { name: 导出, description: Excel 导出（跟随筛选） }
+  - { name: 导出, description: 纯数据 Excel 同步导出与图片附件 ZIP 异步任务 }
   - { name: 配置与管理, description: 元数据、问题类型、人员别名、备份、审计、重排等 admin 运维 }
 paths:
   /api/health:
@@ -648,7 +648,7 @@ paths:
   /api/libraries/{id}/acceptance:
     put:
       tags: [项目验收]
-      summary: 更新库验收状态（admin/我方 test；body {status: 未验收|通过|不通过}；置「通过」自动记验收人/时间）
+      summary: '更新库验收状态（admin/我方 test；body {status: 未验收|通过|不通过}；置「通过」自动记验收人/时间）'
       responses:
         '200': { description: 更新后验收状态 }
         '403': { description: 无编辑权限 }
@@ -862,9 +862,9 @@ paths:
   /api/todos/count:
     get:
       tags: [待办]
-      summary: 本人 open 待办数（侧栏/顶栏铃铛气泡；读时重算本人待办，5 秒短缓存、写后失效）
+      summary: 本人 open 待办数与可下载附件包数（侧栏/顶栏气泡；读时重算本人待办，5 秒短缓存、写后失效）
       responses:
-        '200': { description: '{count}' }
+        '200': { description: '{count, export_ready}；export_ready 独立于业务待办' }
   /api/todos:
     get:
       tags: [待办]
@@ -1074,3 +1074,83 @@ paths:
       summary: 导出灰盒用例 Excel（?batch_id=|library_id= 限定范围；含测试/开发确认列与修复轮次列）
       responses:
         '200': { description: xlsx 文件 }
+  /api/export/preflight:
+    get:
+      tags: [导出]
+      summary: 图片附件导出预检（source=batch|blackbox|demo|graybox；batch_id/library_id/vendor 与 Excel 导出同口径；只查元数据）
+      parameters:
+        - { name: source, in: query, required: true, schema: { type: string, enum: [batch, blackbox, demo, graybox] } }
+        - { name: batch_id, in: query, schema: { type: string } }
+        - { name: library_id, in: query, schema: { type: string } }
+        - { name: vendor, in: query, schema: { type: string } }
+      responses:
+        '200': { description: '{items, files, bytes, name}；files=0 时直接下载 Excel，无需创建任务' }
+        '400': { description: source 无效或批次全量导出缺少 batch_id }
+        '404': { description: 批次或库不存在/不可见 }
+  /api/export-tasks:
+    post:
+      tags: [导出]
+      summary: 创建图片附件 ZIP 任务（全员本人任务；source + batch_id/library_id/vendor；同账号最多 3 个 queued/running）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [source]
+              properties:
+                source: { type: string, enum: [batch, blackbox, demo, graybox] }
+                batch_id: { type: string }
+                library_id: { type: string }
+                vendor: { type: string }
+      responses:
+        '202': { description: 已入队；返回任务，筛选与完整 LibScope 权限快照在服务端持久化 }
+        '400': { description: 参数无效或当前范围无图片 }
+        '429': { description: 本人未完成任务达到上限 }
+        '503': { description: 导出 worker 未启用 }
+        '507': { description: 磁盘剩余空间不足 }
+    get:
+      tags: [导出]
+      summary: 本人导出任务列表（admin 可 ?all=1 查看全部；按创建时间倒序）
+      responses:
+        '200': { description: '{items, can_view_all}；不暴露服务器 file_path/filter_json/scope_json' }
+  /api/export-tasks/{id}:
+    get:
+      tags: [导出]
+      summary: 任务状态与进度（本人/admin）
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: 'queued/running/succeeded/failed/expired/canceled；含 processed_files/total_files/result' }
+        '404': { description: 不存在或非本人任务 }
+    delete:
+      tags: [导出]
+      summary: 删除终态任务记录及附件产物（本人/admin；进行中须先取消）
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: '{ok}' }
+        '409': { description: 任务仍在排队或执行 }
+  /api/export-tasks/{id}/file:
+    get:
+      tags: [导出]
+      summary: 下载附件 ZIP（本人/admin；下载时重验当前库可见权限；ZIP 含库/批次/用例目录和 attachment-manifest.csv）
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: ZIP 文件流 }
+        '403': { description: 当前账号权限已不足以覆盖任务快照 }
+        '409': { description: 附件包尚未生成 }
+        '410': { description: 附件包已过期 }
+  /api/export-tasks/{id}/cancel:
+    post:
+      tags: [导出]
+      summary: 取消排队或执行中的本人任务（admin 可取消全部）
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: '{status:canceled}' }
+  /api/export-tasks/{id}/retry:
+    post:
+      tags: [导出]
+      summary: 失败任务原地重试（failed→queued；沿用创建时筛选和权限快照）
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: '{status:queued}' }
+        '409': { description: 仅失败任务可重试 }

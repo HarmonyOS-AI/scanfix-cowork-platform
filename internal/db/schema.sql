@@ -667,3 +667,35 @@ CREATE TABLE IF NOT EXISTS feedback_messages (
   deleted_at  INTEGER -- 不提供单条编辑/删除；仅供删库级联软删
 );
 CREATE INDEX IF NOT EXISTS ix_feedback_messages_thread ON feedback_messages(thread_id,created_at) WHERE deleted_at IS NULL;
+
+-- ============ 图片附件异步导出（迁移 0038，todo/20261109-export-tasks.md） ============
+-- Excel 只导出结构化数据；附件 ZIP 后台单 worker 流式打包，任务状态持久化。
+CREATE TABLE IF NOT EXISTS export_tasks (
+  id              TEXT PRIMARY KEY,
+  kind            TEXT NOT NULL DEFAULT 'attachment_zip' CHECK (kind='attachment_zip'),
+  status          TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued','running','succeeded','failed','expired','canceled')),
+  source_type     TEXT NOT NULL CHECK (source_type IN ('batch','blackbox','demo','graybox')),
+  name            TEXT NOT NULL DEFAULT '',
+  filter_json     TEXT NOT NULL,             -- 创建时 ExportFilter 快照
+  scope_json      TEXT NOT NULL,             -- 完整 LibScope{Scoped,IDs}；空集不可退化为全量
+  requested_by    TEXT NOT NULL,
+  total_files     INTEGER NOT NULL DEFAULT 0,
+  total_bytes     INTEGER NOT NULL DEFAULT 0,
+  processed_files INTEGER NOT NULL DEFAULT 0,
+  file_path       TEXT,                      -- 仅服务端使用，不经 JSON 暴露
+  file_name       TEXT,
+  file_size       INTEGER NOT NULL DEFAULT 0,
+  error           TEXT,
+  result_json     TEXT,
+  created_at      INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  started_at      INTEGER,
+  finished_at     INTEGER,
+  expires_at      INTEGER,
+  updated_at      INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  deleted_at      INTEGER
+);
+CREATE INDEX IF NOT EXISTS ix_export_tasks_user ON export_tasks(requested_by,deleted_at,created_at);
+CREATE INDEX IF NOT EXISTS ix_export_tasks_status ON export_tasks(status,created_at);
+CREATE TRIGGER IF NOT EXISTS trg_export_tasks_updated AFTER UPDATE ON export_tasks
+  FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
+  BEGIN UPDATE export_tasks SET updated_at = strftime('%s','now') WHERE id = NEW.id; END;

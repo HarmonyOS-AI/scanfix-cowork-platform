@@ -18,6 +18,7 @@ import (
 	"scanfix/internal/aggregate"
 	"scanfix/internal/auth"
 	"scanfix/internal/backup"
+	"scanfix/internal/exporttask"
 	"scanfix/internal/gitfetch"
 	"scanfix/internal/precheck"
 	"scanfix/internal/store"
@@ -31,6 +32,7 @@ type Server struct {
 	sync        *gitfetch.Syncer
 	agg         *aggregate.Aggregator
 	pc          *precheck.Prechecker
+	exporter    *exporttask.Worker
 	webFS       fs.FS
 	openapiSpec []byte
 
@@ -187,6 +189,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/export/graybox.xlsx", s.auth(s.exportGraybox, false))
 	mux.HandleFunc("GET /api/export/batch.xlsx", s.auth(s.exportBatch, false))
 	mux.HandleFunc("GET /api/export/libraries.xlsx", s.auth(s.exportLibraries, false))
+	// 图片附件异步导出（表格不再嵌图；全员本人任务，admin 可管理全部）
+	mux.HandleFunc("GET /api/export/preflight", s.auth(s.exportPreflight, false))
+	mux.HandleFunc("POST /api/export-tasks", s.auth(s.createExportTask, false))
+	mux.HandleFunc("GET /api/export-tasks", s.auth(s.listExportTasks, false))
+	mux.HandleFunc("GET /api/export-tasks/{id}", s.auth(s.getExportTask, false))
+	mux.HandleFunc("GET /api/export-tasks/{id}/file", s.auth(s.downloadExportTask, false))
+	mux.HandleFunc("POST /api/export-tasks/{id}/cancel", s.auth(s.cancelExportTask, false))
+	mux.HandleFunc("POST /api/export-tasks/{id}/retry", s.auth(s.retryExportTask, false))
+	mux.HandleFunc("DELETE /api/export-tasks/{id}", s.auth(s.deleteExportTask, false))
 	mux.HandleFunc("GET /api/rounds", s.auth(s.listRounds, false))
 	mux.HandleFunc("POST /api/rounds", s.auth(s.createRound, false))
 	mux.HandleFunc("PUT /api/rounds/{id}", s.auth(s.updateRound, false))

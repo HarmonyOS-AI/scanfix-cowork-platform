@@ -6,22 +6,14 @@ package api
 import (
 	"context"
 	"fmt"
-	"image"
-	_ "image/gif"
-	_ "image/jpeg"
-	_ "image/png"
-	"log/slog"
-	"math"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/xuri/excelize/v2"
-	_ "golang.org/x/image/webp"
 
 	"scanfix/internal/auth"
 	"scanfix/internal/store"
@@ -141,12 +133,9 @@ func (s *Server) exportBatch(w http.ResponseWriter, r *http.Request) {
 	}
 	s.writeXLSXMulti(w, cn, en, []xlsxSheet{
 		{name: "白盒问题", headers: whiteboxFullHeaders, rows: data.Whitebox},
-		{name: "白盒Demo", headers: batchDemoHeaders, rows: data.Demos,
-			images: sheetImages(batchDemoHeaders, data.DemoImages)},
-		{name: "黑盒用例", headers: blackboxFullHeaders, rows: data.Blackbox,
-			images: sheetImages(blackboxFullHeaders, data.BlackboxImages)},
-		{name: "灰盒用例", headers: batchGrayboxHeaders, rows: data.Graybox,
-			images: sheetImages(batchGrayboxHeaders, data.GrayboxImages)},
+		{name: "白盒Demo", headers: batchDemoHeaders, rows: data.Demos},
+		{name: "黑盒用例", headers: blackboxFullHeaders, rows: data.Blackbox},
+		{name: "灰盒用例", headers: batchGrayboxHeaders, rows: data.Graybox},
 		{name: "确认问题", headers: batchConfirmedHeaders, rows: data.Confirmed},
 	})
 }
@@ -222,14 +211,13 @@ func (s *Server) exportBlackbox(w http.ResponseWriter, r *http.Request) {
 	}
 	f := exportFilter(r)
 	f.Scope = sc
-	rows, rimgs, err := s.st.ExportBlackboxRows(r.Context(), f)
+	rows, err := s.st.ExportBlackboxRows(r.Context(), f)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
 	cn, en := s.exportNameScope(r.Context(), f.LibraryID, f.Vendor)
-	s.writeXLSX(w, "黑盒用例"+cn, "blackbox"+en, blackboxFullHeaders, rows,
-		sheetImages(blackboxFullHeaders, rimgs)...)
+	s.writeXLSX(w, "黑盒用例"+cn, "blackbox"+en, blackboxFullHeaders, rows)
 }
 
 // exportDemo GET /api/export/demo.xlsx（列集 = 库名/扫描批次 + 批次导出「白盒Demo」sheet）
@@ -251,13 +239,13 @@ func (s *Server) exportCases(w http.ResponseWriter, r *http.Request, typ store.C
 	}
 	f := exportFilter(r)
 	f.Scope = sc
-	rows, rimgs, err := s.st.ExportCaseRows(r.Context(), typ, f)
+	rows, err := s.st.ExportCaseRows(r.Context(), typ, f)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
 	cn, en := s.exportNameScope(r.Context(), f.LibraryID, f.Vendor)
-	s.writeXLSX(w, cnName+cn, enName+en, headers, rows, sheetImages(headers, rimgs)...)
+	s.writeXLSX(w, cnName+cn, enName+en, headers, rows)
 }
 
 func exportFilter(r *http.Request) store.ExportFilter {
@@ -268,16 +256,9 @@ func exportFilter(r *http.Request) store.ExportFilter {
 	}
 }
 
-// writeXLSX 生成 xlsx 流式写响应：表头加粗 + 冻结首行 + 近似自动列宽。
-// cn/en 为文件名主题（中文给浏览器 filename*，en 作 ASCII 兜底）。images 可选（用例 sheet 嵌图）。
-func (s *Server) writeXLSX(w http.ResponseWriter, cn, en string, headers []string, rows [][]string, images ...xlsxImage) {
-	s.writeXLSXMulti(w, cn, en, []xlsxSheet{{name: "Sheet1", headers: headers, rows: rows, images: images}})
-}
-
-// xlsxImage 单元格嵌图（row=数据行 0 基；col=列 0 基；path=磁盘文件）。
-type xlsxImage struct {
-	row, col int
-	path     string
+// writeXLSX 同步生成纯数据表格；图片附件统一走导出任务，不读取文件本体。
+func (s *Server) writeXLSX(w http.ResponseWriter, cn, en string, headers []string, rows [][]string) {
+	s.writeXLSXMulti(w, cn, en, []xlsxSheet{{name: "Sheet1", headers: headers, rows: rows}})
 }
 
 // xlsxSheet 单 sheet 数据（批次全量导出多 sheet 用）。
@@ -285,44 +266,6 @@ type xlsxSheet struct {
 	name    string
 	headers []string
 	rows    [][]string
-	images  []xlsxImage // 可选：嵌入「测试图片」列的真机截图
-}
-
-// sheetImages 把 store 的 RowImages（行→文件路径）映射成 xlsxImage（找「测试图片」列；文件不存在跳过）。
-func sheetImages(headers []string, ri store.RowImages) []xlsxImage {
-	imgCol := -1
-	for i, h := range headers {
-		if h == "测试图片" {
-			imgCol = i
-		}
-	}
-	if imgCol < 0 || len(ri) == 0 {
-		return nil
-	}
-	out := []xlsxImage{}
-	for rowIdx, paths := range ri {
-		for _, p := range paths {
-			if _, err := os.Stat(p); err != nil {
-				continue
-			}
-			out = append(out, xlsxImage{row: rowIdx, col: imgCol, path: p})
-		}
-	}
-	return out
-}
-
-// imageDims 读图片像素尺寸（失败返回 0,0，嵌图时不缩放）。
-func imageDims(path string) (int, int) {
-	fh, err := os.Open(path)
-	if err != nil {
-		return 0, 0
-	}
-	defer fh.Close()
-	cfg, _, err := image.DecodeConfig(fh)
-	if err != nil {
-		return 0, 0
-	}
-	return cfg.Width, cfg.Height
 }
 
 // writeXLSXMulti 多 sheet 版 writeXLSX（单 sheet 是 n=1 的特例）。
@@ -330,7 +273,6 @@ func (s *Server) writeXLSXMulti(w http.ResponseWriter, cn, en string, sheets []x
 	f := excelize.NewFile()
 	defer func() { _ = f.Close() }()
 	first := f.GetSheetName(0)
-	imgFail := 0 // 嵌图失败累计（excelize 不支持 webp 等格式；不中断导出，写文件前 slog.Warn 留痕）
 
 	for si, sh := range sheets {
 		sheet := sh.name
@@ -376,32 +318,6 @@ func (s *Server) writeXLSXMulti(w http.ResponseWriter, cn, en string, sheets []x
 			TopLeftCell: "A2",
 			ActivePane:  "bottomLeft",
 		})
-		// 嵌入「测试图片」（每格最多 4 张并排，行高拉高；缩放至 ≤110×66 保宽高比）
-		if len(sh.images) > 0 {
-			byRow := map[int][]xlsxImage{}
-			for _, im := range sh.images {
-				byRow[im.row] = append(byRow[im.row], im)
-			}
-			for rowIdx, imgs := range byRow {
-				rowNum := rowIdx + 2
-				_ = f.SetRowHeight(sheet, rowNum, 72)
-				for j, im := range imgs {
-					sc := 1.0
-					if w0, h0 := imageDims(im.path); w0 > 0 && h0 > 0 {
-						sc = math.Min(110.0/float64(w0), 66.0/float64(h0))
-						if sc > 1 {
-							sc = 1
-						}
-					}
-					cell, _ := excelize.CoordinatesToCellName(im.col+1, rowNum)
-					if err := f.AddPicture(sheet, cell, im.path, &excelize.GraphicOptions{
-						OffsetX: 2 + j*115, OffsetY: 3, ScaleX: sc, ScaleY: sc, LockAspectRatio: true,
-					}); err != nil {
-						imgFail++
-					}
-				}
-			}
-		}
 		// 近似自动列宽（CJK 按 2 计，封顶 60）
 		widths := make([]float64, len(sh.headers))
 		for i, h := range sh.headers {
@@ -426,9 +342,6 @@ func (s *Server) writeXLSXMulti(w http.ResponseWriter, cn, en string, sheets []x
 	}
 
 	// 文件名：scanfix-<中文主题>-<日期>-<时分>.xlsx；中文走 RFC 5987 filename*，ASCII 兜底给老客户端
-	if imgFail > 0 {
-		slog.Warn("导出嵌图部分失败（可能是不支持的图片格式）", "export", en, "failed", imgFail)
-	}
 	ts := time.Now().Format("20060102-1504")
 	cnFile := fmt.Sprintf("scanfix-%s-%s.xlsx", safeFilePart(cn), ts)
 	enFile := fmt.Sprintf("scanfix-%s-%s.xlsx", safeFilePart(en), ts)

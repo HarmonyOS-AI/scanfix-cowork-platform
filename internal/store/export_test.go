@@ -191,7 +191,7 @@ func TestExportBlackboxRows(t *testing.T) {
 	s, fx := newExportFixture(t)
 	ctx := context.Background()
 
-	rows, imgs, err := s.ExportBlackboxRows(ctx, store.ExportFilter{BatchID: fx.batchID})
+	rows, err := s.ExportBlackboxRows(ctx, store.ExportFilter{BatchID: fx.batchID})
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("黑盒导出: len=%d err=%v", len(rows), err)
 	}
@@ -211,12 +211,9 @@ func TestExportBlackboxRows(t *testing.T) {
 	if r[11] != "正常启动" || r[12] != "不通过" || r[13] != "启动闪退" || r[15] != "test1" {
 		t.Fatalf("预期/测试列不符: %q %q %q %q", r[11], r[12], r[13], r[15])
 	}
-	// 测试图片计数 + 嵌图路径（行 0 → 1 张）
+	// 表格只保留附件数量，不再向调用方暴露或读取图片路径。
 	if r[14] != "1 张" {
 		t.Fatalf("测试图片计数列不符: %q", r[14])
-	}
-	if len(imgs[0]) != 1 || !strings.HasSuffix(imgs[0][0], "bb-1.png") {
-		t.Fatalf("嵌图路径不符: %+v", imgs)
 	}
 	// 关联问题列：命中方式=关联；测试不通过时带关联问题类型
 	if r[17] != "空指针崩溃" || r[18] != "是（关联）" || r[19] != "崩溃" {
@@ -301,7 +298,7 @@ func TestExportCaseRowsIndependent(t *testing.T) {
 	ctx := context.Background()
 
 	// demo 独立导出：前补 库名/扫描批次/归属方 三列上下文
-	rows, _, err := s.ExportCaseRows(ctx, store.CaseDemo, store.ExportFilter{BatchID: fx.batchID})
+	rows, err := s.ExportCaseRows(ctx, store.CaseDemo, store.ExportFilter{BatchID: fx.batchID})
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("demo 独立导出: len=%d err=%v", len(rows), err)
 	}
@@ -317,12 +314,12 @@ func TestExportCaseRowsIndependent(t *testing.T) {
 	}
 
 	// 灰盒独立导出
-	rows, _, err = s.ExportCaseRows(ctx, store.CaseGraybox, store.ExportFilter{BatchID: fx.batchID})
+	rows, err = s.ExportCaseRows(ctx, store.CaseGraybox, store.ExportFilter{BatchID: fx.batchID})
 	if err != nil || len(rows) != 1 || len(rows[0]) != 28 {
 		t.Fatalf("灰盒独立导出应为 3+25=28 列: %+v err=%v", rows, err)
 	}
 	// 不支持的类型报错
-	if _, _, err := s.ExportCaseRows(ctx, store.CaseBlackbox, store.ExportFilter{}); err == nil {
+	if _, err := s.ExportCaseRows(ctx, store.CaseBlackbox, store.ExportFilter{}); err == nil {
 		t.Fatal("blackbox 走 ExportBlackboxRows，ExportCaseRows 应报错")
 	}
 }

@@ -28,7 +28,7 @@ func (s *Server) refreshTodos(r *http.Request, username string) {
 	}
 }
 
-// todosCount GET /api/todos/count → {count}
+// todosCount GET /api/todos/count → {count, export_ready}；导出完成数独立，不混入业务待办。
 func (s *Server) todosCount(w http.ResponseWriter, r *http.Request) {
 	id := auth.FromContext(r.Context())
 	s.refreshTodos(r, id.Username) // 读时实时重算（只 diff 本人）
@@ -37,7 +37,12 @@ func (s *Server) todosCount(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]int{"count": n})
+	ready, err := s.st.CountReadyExportTasks(r.Context(), id.Username)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]int{"count": n, "export_ready": ready})
 }
 
 // todosList GET /api/todos?status=&type=&library_id=&from=&to=&page=&page_size=

@@ -232,6 +232,11 @@ pre.raw{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddin
 .todo-panel .tp-all:hover{background:var(--gray-bg)}
 .todo-dot{flex:none;width:8px;height:8px;border-radius:50%;margin-top:6px}
 .todo-dot.dev{background:var(--pri)}.todo-dot.test{background:var(--ok)}.todo-dot.review{background:var(--purple)}
+
+/* 附件导出任务：轻量原生进度条，不引入新的组件依赖 */
+progress{accent-color:var(--pri);border:0;border-radius:4px;overflow:hidden}
+progress::-webkit-progress-bar{background:var(--gray-bg);border-radius:4px}
+progress::-webkit-progress-value{background:var(--pri);border-radius:4px}
 .todo-age{flex:none;width:56px;text-align:right;font-size:11px;color:var(--sub);white-space:nowrap}
 .todo-age.hot{color:var(--bad);font-weight:600}
 .todo-row{display:flex;gap:10px;align-items:center;padding:9px 0;border-bottom:1px solid var(--gray-bg)}

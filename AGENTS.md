@@ -168,7 +168,7 @@ ai_merge_verdicts / audit_log / schema_migrations
 - 分支命名不统一，批次的框架版本/批次日期由 admin 人工标注，**不要靠分支名硬解析业务元数据**；基础分支推断仍需验证分支真实存在。
 - VOD-SCAN chore 提交通过 `sync.exclude_prefixes`/`exclude_authors` 排除。修复判定的纯产物目录必须完整覆盖 `.ohos-scan/`、`outputs/`、`bug_demo/`、`example_scan/`、`ohos_graybox/`、`signed-hap/`、`fixed-hap/`、`fix_verify/`。
 - 灰盒兜底行的 `raw` 可能是 Markdown/TS 而非 JSON；所有 `json_extract(raw,...)` 查询必须先用 `json_valid(raw)` 守卫。
-- Excel 契约：白盒实际 20 列、黑盒 21 列；批次全量导出是单工作簿 5 sheet。编译状态目前不在前端展示，但 DB 字段、解析和导出契约仍保留。
+- Excel 契约：白盒实际 20 列、黑盒 21 列；批次全量导出是单工作簿 5 sheet。**所有 Excel 均为纯数据，不再读取或嵌入图片本体**；图片 ZIP 走 `export_tasks`（迁移 0038）+ `internal/exporttask` 单 worker，任务页 `#/exports`，设计见 `todo/20261109-export-tasks.md`。任务快照必须完整保存 `LibScope{Scoped,IDs}`，空供应商可见集绝不能退化为全量；下载时重验当前权限，产物 7 天过期。编译状态目前不在前端展示，但 DB 字段、解析和导出契约仍保留。
 
 ## 7. 权限与安全约定
 

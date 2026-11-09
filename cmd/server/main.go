@@ -21,6 +21,7 @@ import (
 	"scanfix/internal/backup"
 	"scanfix/internal/config"
 	"scanfix/internal/db"
+	"scanfix/internal/exporttask"
 	"scanfix/internal/gitfetch"
 	"scanfix/internal/parser"
 	"scanfix/internal/precheck"
@@ -185,6 +186,9 @@ func main() {
 		os.Exit(1)
 	}
 	srv := api.NewServer(st, am, bk, sy, agg, pc, webRoot, webui.OpenAPISpec)
+	exporter := exporttask.New(st, cfg.Server.DBPath)
+	srv.SetExportWorker(exporter)
+	exporter.Start(ctx)
 	// 超时基线（服务对公网开放）：ReadHeader/Read/Idle 防慢速攻击与连接占用；
 	// 不设 WriteTimeout——导出大报表/长响应不被掐断。
 	httpSrv := &http.Server{

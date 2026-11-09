@@ -18,7 +18,7 @@ import (
 )
 
 // 允许的图片 MIME 类型（从文件头检测，不信扩展名）。
-// 不收 webp：excelize 不支持嵌 webp，导出嵌图会静默丢失，上传端直接拒掉。
+// 上传白名单保持 jpeg/png/gif；附件 ZIP 原样打包，不再经过 Excel 嵌图。
 var allowedImageTypes = map[string]bool{
 	"image/jpeg": true, "image/png": true, "image/gif": true,
 }
