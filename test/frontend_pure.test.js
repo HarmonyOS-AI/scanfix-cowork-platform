@@ -1138,3 +1138,17 @@ test('accStatusTag：通过=绿 t-ok / 不通过=红 t-bad / 其余（含空）=
   assert.ok(accStatusTag('未验收').includes('t-gray'));
   assert.ok(accStatusTag('').includes('t-gray'));
 });
+
+test('导航：修复确认/PR 评审与待办统一红色数字气泡', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  assert.ok(html.includes('title="修复确认"'));
+  assert.ok(html.includes('title="PR 评审"'));
+  for (const id of ['navFgBadge', 'navPrBadge', 'navTodoBadge']) {
+    assert.ok(html.includes(`class="todo-badge hidden" id="${id}"`), id);
+  }
+  const badgeFn = extractFn(SRC, 'async function refreshNavBadge(');
+  assert.ok(badgeFn.includes('fmtTodoCount(s.fix_groups_pending)'));
+  assert.ok(badgeFn.includes('fmtTodoCount(s.prs_reviewing)'));
+  assert.ok(!badgeFn.includes('待确认`'));
+  assert.ok(!badgeFn.includes('待评审`'));
+});

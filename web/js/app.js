@@ -886,17 +886,16 @@ async function getStats(force) {
     .finally(() => { c.inflight = null; });
   return c.inflight;
 }
-// 侧栏「修复组待确认」角标
+// 侧栏「修复确认 / PR 评审」红色数字气泡（样式与待办一致）
 async function refreshNavBadge(force) {
   try {
     const s = await getStats(force);
     const b = document.getElementById('navFgBadge');
     b.classList.toggle('hidden', !s.fix_groups_pending);
-    b.textContent = `${s.fix_groups_pending} 待确认`;
-    // 目标库 PR 待评审总数气泡（与修复组同机制）
+    b.textContent = fmtTodoCount(s.fix_groups_pending);
     const pb = document.getElementById('navPrBadge');
     pb.classList.toggle('hidden', !s.prs_reviewing);
-    pb.textContent = `${s.prs_reviewing} 待评审`;
+    pb.textContent = fmtTodoCount(s.prs_reviewing);
   } catch {}
   refreshTodoBadge(); // 待办气泡（侧栏 + 顶栏铃铛）
 }
