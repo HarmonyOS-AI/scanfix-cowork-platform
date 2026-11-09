@@ -33,7 +33,7 @@ func TestFeedbackLifecycle(t *testing.T) {
 	}
 
 	th, err := s.CreateFeedbackThread(ctx, libID, issue.ID, "这条结论有疑问", "vadev", "dev")
-	if err != nil || th.Status != store.FeedbackPendingReview || th.Assignee != "tester1" || len(th.Messages) != 1 {
+	if err != nil || th.Status != store.FeedbackPendingReview || th.Assignee != "" || len(th.Messages) != 1 {
 		t.Fatalf("创建反馈失败: %+v %v", th, err)
 	}
 	// 平台普通回复不改变待复核状态。
@@ -153,8 +153,13 @@ func TestFeedbackTodoLifecycle(t *testing.T) {
 	}
 	mustTodoUser(t, s, "tester", "ours", "test", "")
 	mustTodoUser(t, s, "vadev", "vendor", "dev", vendor.ID)
+	mustTodoUser(t, s, "vtest", "vendor", "test", vendor.ID)
 	mustTodoUser(t, s, "vadmin", "vendor", "vendor_admin", vendor.ID)
-	if _, err := s.DB.ExecContext(ctx, `UPDATE libraries SET test_owner='tester',vendor_id=? WHERE id=?`, vendor.ID, libID); err != nil {
+	if _, err := s.DB.ExecContext(ctx, `UPDATE libraries SET test_owner='vtest',vendor_id=? WHERE id=?`, vendor.ID, libID); err != nil {
+		t.Fatal(err)
+	}
+	// 指派平台 tester；供应商 test_owner 仅作干扰项，不得成为复核人。
+	if _, err := s.DB.ExecContext(ctx, `INSERT INTO library_acceptances(id,library_id,assignee) VALUES('acc-fb',?,'tester')`, libID); err != nil {
 		t.Fatal(err)
 	}
 	th, err := s.CreateFeedbackThread(ctx, libID, "", "请复核验收结论", "vadev", "dev")
@@ -185,5 +190,143 @@ func TestFeedbackTodoLifecycle(t *testing.T) {
 	compute(t, s)
 	if todoCountOf(t, s, "tester", "F1") != 0 || todoCountOf(t, s, "vadev", "F2") != 0 {
 		t.Fatal("完成复核后反馈待办应全部消除")
+	}
+}
+
+func TestFeedbackReviewerFallsBackToAdminNotSupplier(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	libID := mustLib(t, s, "feedback-admin-fallback")
+	vendor, err := s.CreateVendor(ctx, "反馈供应商", "seed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustTodoUser(t, s, "admin", "ours", "admin", "")
+	mustTodoUser(t, s, "vadev", "vendor", "dev", vendor.ID)
+	mustTodoUser(t, s, "vtest", "vendor", "test", vendor.ID)
+	if _, err := s.DB.ExecContext(ctx, `UPDATE libraries SET test_owner='vtest',vendor_id=? WHERE id=?`, vendor.ID, libID); err != nil {
+		t.Fatal(err)
+	}
+	th, err := s.CreateFeedbackThread(ctx, libID, "", "请平台复核", "vadev", "dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if th.Assignee != "" {
+		t.Fatalf("无平台验收人时应留空回退 admin，不能写供应商 test_owner: %q", th.Assignee)
+	}
+	compute(t, s)
+	if todoCountOf(t, s, "admin", "F1") != 1 || todoCountOf(t, s, "vtest", "F1") != 0 || todoCountOf(t, s, "vadev", "F1") != 0 {
+		t.Fatal("供应商提交反馈后只能通知 admin，不能通知供应商自审")
+	}
+}
+
+func TestFeedbackNeedMoreFallsBackToRoleOwner(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	libID := mustLib(t, s, "feedback-role-owner")
+	vendor, err := s.CreateVendor(ctx, "反馈供应商", "seed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustTodoUser(t, s, "admin", "ours", "admin", "")
+	mustTodoUser(t, s, "oldtest", "vendor", "test", vendor.ID)
+	mustTodoUser(t, s, "vtest", "vendor", "test", vendor.ID)
+	mustTodoUser(t, s, "vadmin", "vendor", "vendor_admin", vendor.ID)
+	if _, err := s.DB.ExecContext(ctx, `UPDATE libraries SET test_owner='vtest',vendor_id=? WHERE id=?`, vendor.ID, libID); err != nil {
+		t.Fatal(err)
+	}
+	th, err := s.CreateFeedbackThread(ctx, libID, "", "原反馈", "oldtest", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReplyFeedback(ctx, th.ID, "请补充", "admin", "admin", true, true); err != nil {
+		t.Fatal(err)
+	}
+	// 最近作者失效时，按 author_role=test 回退到当前库测试责任人，而不是全体供应商管理员。
+	if _, err := s.DB.ExecContext(ctx, `UPDATE users SET disabled_at=1 WHERE username='oldtest'`); err != nil {
+		t.Fatal(err)
+	}
+	compute(t, s)
+	if todoCountOf(t, s, "vtest", "F2") != 1 || todoCountOf(t, s, "oldtest", "F2") != 0 || todoCountOf(t, s, "vadmin", "F2") != 0 {
+		t.Fatal("最近反馈人失效后应通知当前库对应角色的测试责任人")
+	}
+	if _, err := s.ReplyFeedback(ctx, th.ID, "补充材料", "vtest", "test", false, false); err != nil {
+		t.Fatal(err)
+	}
+	compute(t, s)
+	if todoCountOf(t, s, "vtest", "F2") != 0 || todoCountOf(t, s, "admin", "F1") != 1 {
+		t.Fatal("供应商补充后应回到平台复核待办")
+	}
+}
+
+func TestFeedbackReviewerFollowsCurrentAcceptanceAssignee(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	libID := mustLib(t, s, "feedback-reassign")
+	vendor, err := s.CreateVendor(ctx, "反馈供应商", "seed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustTodoUser(t, s, "admin", "ours", "admin", "")
+	mustTodoUser(t, s, "testerA", "ours", "test", "")
+	mustTodoUser(t, s, "testerB", "ours", "test", "")
+	mustTodoUser(t, s, "vadev", "vendor", "dev", vendor.ID)
+	if _, err := s.DB.ExecContext(ctx, `UPDATE libraries SET vendor_id=? WHERE id=?`, vendor.ID, libID); err != nil {
+		t.Fatal(err)
+	}
+	th, err := s.CreateFeedbackThread(ctx, libID, "", "创建时未指派", "vadev", "dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	compute(t, s)
+	if todoCountOf(t, s, "admin", "F1") != 1 {
+		t.Fatal("未指派时先归 admin")
+	}
+	if _, err := s.DB.ExecContext(ctx, `INSERT INTO library_acceptances(id,library_id,assignee) VALUES('acc-reassign',?,'testerA')`, libID); err != nil {
+		t.Fatal(err)
+	}
+	compute(t, s)
+	if todoCountOf(t, s, "testerA", "F1") != 1 || todoCountOf(t, s, "admin", "F1") != 0 {
+		t.Fatal("创建反馈后指派 testerA，历史反馈也应转给 testerA")
+	}
+	if _, err := s.DB.ExecContext(ctx, `UPDATE library_acceptances SET assignee='testerB' WHERE library_id=?`, libID); err != nil {
+		t.Fatal(err)
+	}
+	compute(t, s)
+	if todoCountOf(t, s, "testerB", "F1") != 1 || todoCountOf(t, s, "testerA", "F1") != 0 {
+		t.Fatal("改派 testerB 后旧验收人待办应消除，新验收人应收到通知")
+	}
+	if th.Assignee != "" {
+		t.Fatal("创建时快照不应影响后续动态归属")
+	}
+}
+
+func TestFeedbackNeedMoreFallsBackToVendorAdminWithoutOwners(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	libID := mustLib(t, s, "feedback-no-owner")
+	vendor, err := s.CreateVendor(ctx, "反馈供应商", "seed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustTodoUser(t, s, "admin", "ours", "admin", "")
+	mustTodoUser(t, s, "olddev", "vendor", "dev", vendor.ID)
+	mustTodoUser(t, s, "vadmin", "vendor", "vendor_admin", vendor.ID)
+	if _, err := s.DB.ExecContext(ctx, `UPDATE libraries SET vendor_id=? WHERE id=?`, vendor.ID, libID); err != nil {
+		t.Fatal(err)
+	}
+	th, err := s.CreateFeedbackThread(ctx, libID, "", "原反馈", "olddev", "dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReplyFeedback(ctx, th.ID, "请补充", "admin", "admin", true, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.ExecContext(ctx, `UPDATE users SET disabled_at=1 WHERE username='olddev'`); err != nil {
+		t.Fatal(err)
+	}
+	compute(t, s)
+	if todoCountOf(t, s, "vadmin", "F2") != 1 || todoCountOf(t, s, "olddev", "F2") != 0 {
+		t.Fatal("最近作者和库责任人均不可用时，应回退本方供应商管理员")
 	}
 }

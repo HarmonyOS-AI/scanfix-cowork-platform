@@ -135,7 +135,7 @@ ai_merge_verdicts / audit_log / schema_migrations
 - 待办中心（`internal/store/todo.go`，迁移 0033）：状态驱动，**无定时任务、读时重算**，失败降级读物化 `todo_items` 表；任何业务写后主动失效（处理完刷新即消，后台直写最多延迟 5 秒）。**归属=库开发/测试责任人，未指派的库完全不产生待办（不兜底）**。生效类型 D2 修复未启动 / D3 用例开发确认 / D4 修复组待确认 / D5 复核失败 / D6 原库回退 / T1 用例待执行 / T2 轮次待复核 / R1 PR 待评审（reviewer 未指派归 admin）/ R2 账号申请；D1/T3/R3/A1 已裁剪、存量自动消除，勿重新引入。读端点强制本人；admin 可调 `/api/admin/todos/run` 手动全量补算。
 - 项目验收（`internal/store/acceptance.go`，迁移 0034+0035+0036，设计见 `todo/20261104-acceptance.md`）：库验收状态（`library_acceptances` 1:1，三态 未验收/通过/不通过）与验收问题（`acceptance_issues`）均挂**库**不挂批次。**编辑=admin/我方 test（`canManageAcceptance`，不走 CanWriteLibrary）；vendor_admin 本方库只读；vendor dev/test 只读放开（拍板 #19：可看本方库+导出，无编辑按钮、写仍 403）**。置「通过」自动记验收人/时间，改回其他态清空；已通过的库仍可记录问题或打回。问题闭环不单独记人/时间（闭环变化即刷 updated_at/updated_by）。问题带 `issue_type`（交付件问题/用例问题，0035）；用例问题另带 分支/demo/用例编号（存文本，批次删除不影响历史；均为自由文本，黑盒|白盒|灰盒等枚举仅为前端下拉候选；最终类型非用例问题时后端自动清空三者）。admin 可勾选库批量指派测试验收人（`assignee`，0036；指派独立于验收动作，未验收库预指派、打回后指派仍在；「验收人」统一口径 acc_by=指派优先回退实际验收人）。默认验收批次 `libraries.default_batch_id` 属库元数据，在「库与批次」页库编辑里人工确认（批次删除自动置空引用）；验收页只显示，未设置时前端按 确认数>批次日期>四类完整 挑显示候选并提示未确认。验收页主列表库为行+库验收详情钻取（`#/acceptance/{libId}`），首次进入默认筛选标签「第一批」。导出行=库×问题，无问题库补空行。
 
-- 验收反馈与复核（`internal/store/feedback.go`，迁移 0037，设计见 `<removed-design-note>`）：统一叫「反馈」，对象为库/验收问题；库级列表只含未关联问题的综合反馈，问题关联反馈只在对应问题详情展示，两类不混列。主题按最新更新时间降序，`feedback_no` 为库内创建序号（创建顺序稳定、不随排序改变）。供应商对应责任人、vendor_admin 可提交和回复，admin/我方 test 可要求补充和完成复核。状态仅 待复核/待供应商反馈/已复核，消息只追加不可编辑删除，复核不自动改验收问题闭环或库验收状态。验收问题详情路由 `#/acceptance/{libId}/issues/{issueId}`；反馈图片用 `owner_type='feedback_message'`。实时待办 F1=待复核（验收人→测试责任人→admin）、F2=待供应商补充（最近供应商作者→本方管理员），状态处理完自动消除；创建/回复/复核审计必须带正文与关联对象。
+- 验收反馈与复核（`internal/store/feedback.go`，迁移 0037，设计见 `<removed-design-note>`）：统一叫「反馈」，对象为库/验收问题；库级列表只含未关联问题的综合反馈，问题关联反馈只在对应问题详情展示，两类不混列。主题按最新更新时间降序，`feedback_no` 为库内创建序号（创建顺序稳定、不随排序改变）。供应商对应责任人、vendor_admin 可提交和回复，admin/我方 test 可要求补充和完成复核。状态仅 待复核/待供应商反馈/已复核，消息只追加不可编辑删除，复核不自动改验收问题闭环或库验收状态。验收问题详情路由 `#/acceptance/{libId}/issues/{issueId}`；反馈图片用 `owner_type='feedback_message'`。实时待办 F1=待复核（仅 admin/平台 test，每次计算动态读当前库验收人：指派的平台验收人→实际平台验收人→admin，历史反馈随改派迁移，**禁止回退供应商 test_owner**）、F2=待供应商补充（最近供应商作者→按作者角色回退库 dev/test 责任人→本方管理员），状态处理完自动消除；创建/回复/复核审计必须带正文与关联对象。
 
 ## 5. 同步、修复组与 AI
 
@@ -168,7 +168,7 @@ ai_merge_verdicts / audit_log / schema_migrations
 - 分支命名不统一，批次的框架版本/批次日期由 admin 人工标注，**不要靠分支名硬解析业务元数据**；基础分支推断仍需验证分支真实存在。
 - VOD-SCAN chore 提交通过 `sync.exclude_prefixes`/`exclude_authors` 排除。修复判定的纯产物目录必须完整覆盖 `.ohos-scan/`、`outputs/`、`bug_demo/`、`example_scan/`、`ohos_graybox/`、`signed-hap/`、`fixed-hap/`、`fix_verify/`。
 - 灰盒兜底行的 `raw` 可能是 Markdown/TS 而非 JSON；所有 `json_extract(raw,...)` 查询必须先用 `json_valid(raw)` 守卫。
-- Excel 契约：白盒实际 20 列、黑盒 21 列；批次全量导出是单工作簿 5 sheet。**所有 Excel 均为纯数据，不再读取或嵌入图片本体**；图片 ZIP 走 `export_tasks`（迁移 0038）+ `internal/exporttask` 单 worker，任务页 `#/exports`，设计见 `todo/20261109-export-tasks.md`。任务快照必须完整保存 `LibScope{Scoped,IDs}`，空供应商可见集绝不能退化为全量；下载时重验当前权限，产物 7 天过期。编译状态目前不在前端展示，但 DB 字段、解析和导出契约仍保留。
+- Excel 契约：白盒实际 20 列、黑盒 21 列；批次全量导出是单工作簿 5 sheet。**同步 Excel 均为纯数据；含图片 Excel 只允许经 `export_tasks` 异步生成**（迁移 0038+0039+0040，`output_type=zip|xlsx`），与附件 ZIP 共用 `internal/exporttask` 单 worker，任务页 `#/exports`，设计见 `todo/20261109-export-tasks.md`。任务快照必须完整保存 `LibScope{Scoped,IDs}`，空供应商可见集绝不能退化为全量；下载时重验当前权限，产物 7 天过期；本人首次下载写 `downloaded_at` 并清除导航提醒，admin 代下载不清创建人提醒，任务仍可重复下载且保留至过期。编译状态目前不在前端展示，但 DB 字段、解析和导出契约仍保留。
 
 ## 7. 权限与安全约定
 

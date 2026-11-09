@@ -673,6 +673,7 @@ CREATE INDEX IF NOT EXISTS ix_feedback_messages_thread ON feedback_messages(thre
 CREATE TABLE IF NOT EXISTS export_tasks (
   id              TEXT PRIMARY KEY,
   kind            TEXT NOT NULL DEFAULT 'attachment_zip' CHECK (kind='attachment_zip'),
+  output_type     TEXT NOT NULL DEFAULT 'zip' CHECK (output_type IN ('zip','xlsx')), -- 附件 ZIP / 含图片 Excel
   status          TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued','running','succeeded','failed','expired','canceled')),
   source_type     TEXT NOT NULL CHECK (source_type IN ('batch','blackbox','demo','graybox')),
   name            TEXT NOT NULL DEFAULT '',
@@ -691,6 +692,7 @@ CREATE TABLE IF NOT EXISTS export_tasks (
   started_at      INTEGER,
   finished_at     INTEGER,
   expires_at      INTEGER,
+  downloaded_at   INTEGER,                     -- 首次下载时间；仅影响提醒角标，不影响再次下载/7天保留
   updated_at      INTEGER NOT NULL DEFAULT (strftime('%s','now')),
   deleted_at      INTEGER
 );

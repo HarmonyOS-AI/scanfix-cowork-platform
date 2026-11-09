@@ -158,7 +158,7 @@ func (s *Store) ListLibraryFeedback(ctx context.Context, libraryID, issueID stri
 	return out, nil
 }
 
-// CreateFeedbackThread 新建主题和首条消息（单事务）；验收人=指派→实际验收人→库测试责任人。
+// CreateFeedbackThread 新建主题和首条消息（单事务）；待复核人=指派的平台验收人→实际平台验收人→admin。
 func (s *Store) CreateFeedbackThread(ctx context.Context, libraryID, issueID, body, author, role string) (*FeedbackThread, error) {
 	body, err := feedbackBody(body)
 	if err != nil {
@@ -181,7 +181,8 @@ func (s *Store) CreateFeedbackThread(ctx context.Context, libraryID, issueID, bo
 			return nil, fmt.Errorf("关联验收问题不属于该库")
 		}
 	}
-	assignee := lib.TestOwner
+	// 供应商 test_owner 不能成为复核人；无平台验收人时留空，待办计算回退 admin。
+	assignee := ""
 	if a, err := s.GetLibraryAcceptance(ctx, libraryID); err != nil {
 		return nil, err
 	} else if a != nil {

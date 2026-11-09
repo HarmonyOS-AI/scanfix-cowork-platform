@@ -27,7 +27,7 @@ with sync_playwright() as p:
     page.wait_for_selector('#exportTableAndZip')
     assert '3 张' in page.locator('#modalBox').inner_text()
     page.screenshot(path=str(OUT / 'export-choice.png'))
-    ok('有图时展示两种导出选择及范围统计')
+    ok('有图时展示三种导出选择及范围统计')
 
     with page.expect_download() as dl:
         page.locator('#exportTableOnly').click()
@@ -67,6 +67,22 @@ with sync_playwright() as p:
         assert len(rows) == 4
         assert {r[6] for r in rows[1:]} == {'F-EXPORT-001', 'BUG-DEMO-EXPORT-001', 'GB-EXPORT-001'}
     ok('ZIP 目录层级、三类附件及 manifest 映射正确')
+
+    page.goto(BASE + '/#/batch/export-demo-batch', wait_until='networkidle')
+    page.get_by_role('button', name='导出全量', exact=True).click()
+    page.wait_for_selector('#exportImageXlsx')
+    page.locator('#exportImageXlsx').click()
+    page.get_by_role('button', name='前往导出任务').click()
+    page.wait_for_function("document.querySelector('#content').innerText.includes('含图片 Excel')")
+    with page.expect_download() as xdl:
+        page.get_by_role('link', name='下载 Excel', exact=True).first.click()
+    image_xlsx = OUT / 'export-images.xlsx'
+    xdl.value.save_as(str(image_xlsx))
+    with ZipFile(image_xlsx) as z:
+        assert any(n.startswith('xl/media/') for n in z.namelist())
+        assert len([n for n in z.namelist() if n.startswith('xl/worksheets/sheet')]) == 5
+    assert '含图片' in xdl.value.suggested_filename
+    ok('含图片 Excel 异步生成，5 sheet 且真实嵌图')
 
     page.get_by_role('button', name='查看全部', exact=True).click()
     page.wait_for_function("document.querySelector('#content').innerText.includes('admin')")

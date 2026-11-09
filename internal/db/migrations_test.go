@@ -83,3 +83,28 @@ func TestRunMigrationsIdempotent(t *testing.T) {
 		t.Fatalf("二次空跑不应报错: %v", err)
 	}
 }
+
+func TestExportDownloadedMigrationBackfillsHistory(t *testing.T) {
+	d, err := Open(filepath.Join(t.TempDir(), "export-history.db"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if _, err := d.Exec(`INSERT INTO export_tasks(id,kind,output_type,status,source_type,filter_json,scope_json,requested_by,finished_at)
+		VALUES('old','attachment_zip','zip','succeeded','demo','{}','{"Scoped":false}', 'u',12345)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`UPDATE export_tasks SET downloaded_at=NULL WHERE id='old'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`DELETE FROM schema_migrations WHERE id='0039_export_task_downloaded'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := runMigrations(context.Background(), d, ""); err != nil {
+		t.Fatal(err)
+	}
+	var downloaded int
+	if err := d.QueryRow(`SELECT COALESCE(downloaded_at,0) FROM export_tasks WHERE id='old'`).Scan(&downloaded); err != nil || downloaded != 12345 {
+		t.Fatalf("历史成功任务应回填为完成时间: %d err=%v", downloaded, err)
+	}
+}

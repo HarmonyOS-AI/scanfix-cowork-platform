@@ -144,6 +144,7 @@ func newHTTPEnv(t *testing.T) *httpEnv {
 	srv := NewServer(st, auth.NewManager(cfg, st), nil, nil, nil, nil,
 		fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("<html>ok</html>")}}, nil)
 	env.exporter = exporttask.New(st, filepath.Join(t.TempDir(), "app.db"))
+	env.exporter.XLSXBuilder = srv.BuildImageXLSX
 	srv.SetExportWorker(env.exporter)
 	env.ts = httptest.NewServer(srv.Handler())
 	t.Cleanup(env.ts.Close)

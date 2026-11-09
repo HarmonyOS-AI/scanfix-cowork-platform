@@ -35,7 +35,7 @@ function fmtExportBytes(n) {
 }
 
 function attachmentPrecheckPlan(status, files) {
-  if ([400, 403, 404].includes(status)) return 'block';
+  if ([400, 401, 403, 404].includes(status)) return 'block';
   if (status !== 200 || !files) return 'excel';
   return 'modal';
 }
@@ -62,20 +62,37 @@ async function startAttachmentExport(source, params = {}) {
   openModal(`
     <div class="modal-h"><b>导出表格与图片附件</b><div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
     <div class="modal-b">
-      <div class="hint blue">Excel 不再嵌入图片，表格会直接下载。图片附件可单独打包，避免大文件导出影响平台使用。</div>
+      <div class="hint blue">可选择纯表格立即下载、表格+附件 ZIP 异步打包，或含图片 Excel 异步生成。大任务均在后台排队，避免影响平台使用。</div>
       <div class="kv" style="grid-template-columns:110px 1fr">
         <div class="k">导出范围</div><div>${esc(pre.name || source)}</div>
         <div class="k">条目 / 图片</div><div>${pre.items} 条 / ${pre.files} 张</div>
         <div class="k">图片原始大小</div><div>${fmtExportBytes(pre.bytes)}</div>
       </div>
-      <div style="margin-top:14px;color:var(--sub);font-size:13px">选择“同时导出附件包”后，可离开当前页面，在左侧「导出任务」查看进度并下载 ZIP。</div>
+      <div style="margin-top:14px;color:var(--sub);font-size:13px">异步任务可离开当前页面，在左侧「导出任务」查看进度并下载；产物保留 7 天。</div>
     </div>
     <div class="modal-f"><button class="btn" onclick="closeModal()">取消</button>
       <button class="btn" id="exportTableOnly">仅导出表格</button>
+      <button class="btn" id="exportImageXlsx">导出表格（含图片）</button>
       <button class="btn btn-pri" id="exportTableAndZip">导出表格及全部图片附件</button></div>`);
   document.getElementById('exportTableOnly').onclick = () => {
     closeModal();
     window.open(attachmentExcelURL(source, params));
+  };
+  document.getElementById('exportImageXlsx').onclick = async (ev) => {
+    ev.currentTarget.disabled = true;
+    closeModal();
+    try {
+      const task = await apiPost('/api/export-tasks', { source, output_type: 'xlsx', ...params });
+      openModal(`
+        <div class="modal-h"><b>含图片表格已进入导出队列</b><div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
+        <div class="modal-b"><div class="hint blue">${pre.files} 张图片将在后台嵌入 Excel。可离开本页，稍后到「导出任务」下载，产物保留 7 天。</div></div>
+        <div class="modal-f"><button class="btn" onclick="closeModal()">留在本页</button>
+          <button class="btn btn-pri" onclick="closeModal();go('#/exports')">前往导出任务</button></div>`);
+      refreshTodoBadge(true);
+      return task;
+    } catch (err) {
+      alert('含图片表格任务创建失败：' + err.message);
+    }
   };
   document.getElementById('exportTableAndZip').onclick = async (ev) => {
     ev.currentTarget.disabled = true;
@@ -107,14 +124,15 @@ async function pageExportTasks(force = false) {
       const [label, cls] = exportStatusMeta(t.status);
       const result = t.result || {};
       const actions = [];
-      if (t.status === 'succeeded') actions.push(`<a class="btn btn-pri btn-sm" href="/api/export-tasks/${t.id}/file">下载 ZIP</a>`);
+      if (t.status === 'succeeded') actions.push(`<a class="btn btn-pri btn-sm" href="/api/export-tasks/${t.id}/file" onclick="setTimeout(()=>refreshTodoBadge(true),300)">${t.output_type === 'xlsx' ? '下载 Excel' : '下载 ZIP'}</a>`);
       if (['queued', 'running'].includes(t.status)) actions.push(`<button class="btn btn-sm" onclick="exportTaskAction('${t.id}','cancel')">取消</button>`);
       if (t.status === 'failed') actions.push(`<button class="btn btn-sm" onclick="exportTaskAction('${t.id}','retry')">重试</button>`);
       if (!['queued', 'running'].includes(t.status)) actions.push(`<button class="btn btn-sm" onclick="exportTaskAction('${t.id}','delete')">删除记录</button>`);
       return `<tr>
-        <td><b>${esc(t.name)}</b><div class="mono" style="font-size:11px">${esc(t.source_type)}</div></td>
+        <td><b>${esc(t.name)}</b><div class="mono" style="font-size:11px">${t.output_type === 'xlsx' ? '含图片 Excel' : '附件 ZIP'} · ${esc(t.source_type)}</div></td>
         <td>${t.total_files} 张<div class="mono" style="font-size:11px">${fmtExportBytes(t.total_bytes)}</div></td>
         <td>${tag(cls, label)}<div class="mono" style="font-size:11px;margin-top:4px">${exportProgressText(t)}</div>
+          ${t.downloaded_at ? '<div class="mono" style="font-size:11px">已下载，仍可再次下载</div>' : ''}
           ${['queued', 'running'].includes(t.status) ? `<progress max="${t.total_files || 1}" value="${t.processed_files || 0}" style="width:120px;height:8px"></progress>` : ''}</td>
         <td>${t.file_size ? fmtExportBytes(t.file_size) : '—'}${result.missing_files ? `<div style="color:var(--warn);font-size:11px">${result.missing_files} 个源文件缺失</div>` : ''}</td>
         <td>${esc(t.requested_by)}</td><td>${fmtTime(t.created_at)}</td>
@@ -124,7 +142,7 @@ async function pageExportTasks(force = false) {
       </tr>`;
     }).join('');
     renderIntoS(seq, `
-      <div class="hint blue" style="display:flex;align-items:center">Excel 仅包含结构化数据；图片附件在后台单任务排队打包，文件保留 7 天。
+      <div class="hint blue" style="display:flex;align-items:center">纯表格立即下载；含图片 Excel 和附件 ZIP 在后台单任务排队生成，本人首次下载后清除提醒，文件仍保留 7 天。
         <div class="spacer"></div>
         ${d.can_view_all ? `<button class="btn btn-sm" onclick="PG.exportAll=!PG.exportAll;pageExportTasks()">${PG.exportAll ? '只看我的' : '查看全部'}</button>` : ''}
         <button class="btn btn-sm" onclick="pageExportTasks(true)">刷新</button></div>

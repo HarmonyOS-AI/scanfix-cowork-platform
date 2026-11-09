@@ -37,51 +37,51 @@ type CaseIssueLink struct {
 	FindingID      string `json:"finding_id"`
 	FindingKey     string `json:"finding_key"`
 	FindingDeleted bool   `json:"finding_deleted"` // 目标问题已软删（展示标「已下架」）
-	Role           string `json:"role"` // source=转出的问题 / related=关联的既有问题
+	Role           string `json:"role"`            // source=转出的问题 / related=关联的既有问题
 	CreatedBy      string `json:"created_by"`
 	CreatedAt      int64  `json:"created_at"`
 }
 
 // Case 三类用例的统一视图（列表/详情共用；不适用字段留空）。
 type Case struct {
-	ID                string `json:"id"`
-	BatchID           string `json:"batch_id"`
-	LibraryID         string `json:"library_id"` // 归属库（行级双责任人豁免用，查询期联批次带出）
-	CaseKey           string `json:"case_key"`
-	Title             string `json:"title"`
-	FindingKey        string `json:"finding_key"` // demo 生成时直关联的 Finding key
-	FindingID         string `json:"finding_id"`  // demo 直关联的 Finding id（前端跳转用）
-	ModuleCode        string `json:"module_code"` // 黑盒 F-01
-	ModuleName        string `json:"module_name"`
-	ClassCode         string `json:"class_code"` // 灰盒 C01
-	ClassName         string `json:"class_name"` // 灰盒归属类名（raw 里的 class_name 提取下发，列表不必带 raw 原文）
-	Level             string `json:"level"`      // 黑盒 L0/L1
-	CompileStatus     string `json:"compile_status"`
-	HapPath           string `json:"hap_path"`
-	TestSteps         string `json:"test_steps"` // 黑盒 JSON
-	ExpectedResult    string `json:"expected_result"`
+	ID             string `json:"id"`
+	BatchID        string `json:"batch_id"`
+	LibraryID      string `json:"library_id"` // 归属库（行级双责任人豁免用，查询期联批次带出）
+	CaseKey        string `json:"case_key"`
+	Title          string `json:"title"`
+	FindingKey     string `json:"finding_key"` // demo 生成时直关联的 Finding key
+	FindingID      string `json:"finding_id"`  // demo 直关联的 Finding id（前端跳转用）
+	ModuleCode     string `json:"module_code"` // 黑盒 F-01
+	ModuleName     string `json:"module_name"`
+	ClassCode      string `json:"class_code"` // 灰盒 C01
+	ClassName      string `json:"class_name"` // 灰盒归属类名（raw 里的 class_name 提取下发，列表不必带 raw 原文）
+	Level          string `json:"level"`      // 黑盒 L0/L1
+	CompileStatus  string `json:"compile_status"`
+	HapPath        string `json:"hap_path"`
+	TestSteps      string `json:"test_steps"` // 黑盒 JSON
+	ExpectedResult string `json:"expected_result"`
 	// 关联问题列表（case_issue_links JOIN 取 finding_key+role；替代原 related/derived 两列）
-	LinkedIssues      []CaseIssueLink `json:"linked_issues"`
-	Raw               string `json:"raw"`
-	DevResult         string `json:"dev_result"`
-	DevNote           string `json:"dev_note"`
-	DevPtype          string `json:"dev_ptype"`      // 开发确认：问题类型（对齐白盒问题）
-	DevSeverity       string `json:"dev_severity"`   // 开发确认：问题等级
-	DevRootCause      string `json:"dev_root_cause"` // 开发确认：根因分析
-	DevRefLinks       string `json:"dev_ref_links"`  // 开发确认：相关资料
-	DevPtypeAnalysis  string `json:"dev_ptype_analysis"`  // 开发确认：问题类型分析
-	DevImpactAnalysis string `json:"dev_impact_analysis"` // 开发确认：问题影响分析
-	DevPriorityAnalysis string `json:"dev_priority_analysis"` // 开发确认：修复优先级分析
-	DevFixPlan        string `json:"dev_fix_plan"`        // 开发确认：修复方案
-	DevConfirmType    string `json:"dev_confirm_type"`    // 开发确认类型：库问题/用例问题/非问题（空=待确认，M11）
-	DevBy             string `json:"dev_by"`
-	DevAt             int64  `json:"dev_at"`
-	TestResult        string `json:"test_result"`
-	TestNote          string `json:"test_note"`
-	TestBy            string `json:"test_by"`
-	TestAt            int64  `json:"test_at"`
-	DeletedAt         *int64 `json:"deleted_at,omitempty"` // 已软删（关联展示标「已下架」）
-	Writable          bool   `json:"writable"` // 当前身份对本行可写（权限 G4 下发；api 层按 CanWriteLibrary 填）
+	LinkedIssues        []CaseIssueLink `json:"linked_issues"`
+	Raw                 string          `json:"raw"`
+	DevResult           string          `json:"dev_result"`
+	DevNote             string          `json:"dev_note"`
+	DevPtype            string          `json:"dev_ptype"`             // 开发确认：问题类型（对齐白盒问题）
+	DevSeverity         string          `json:"dev_severity"`          // 开发确认：问题等级
+	DevRootCause        string          `json:"dev_root_cause"`        // 开发确认：根因分析
+	DevRefLinks         string          `json:"dev_ref_links"`         // 开发确认：相关资料
+	DevPtypeAnalysis    string          `json:"dev_ptype_analysis"`    // 开发确认：问题类型分析
+	DevImpactAnalysis   string          `json:"dev_impact_analysis"`   // 开发确认：问题影响分析
+	DevPriorityAnalysis string          `json:"dev_priority_analysis"` // 开发确认：修复优先级分析
+	DevFixPlan          string          `json:"dev_fix_plan"`          // 开发确认：修复方案
+	DevConfirmType      string          `json:"dev_confirm_type"`      // 开发确认类型：库问题/用例问题/非问题（空=待确认，M11）
+	DevBy               string          `json:"dev_by"`
+	DevAt               int64           `json:"dev_at"`
+	TestResult          string          `json:"test_result"`
+	TestNote            string          `json:"test_note"`
+	TestBy              string          `json:"test_by"`
+	TestAt              int64           `json:"test_at"`
+	DeletedAt           *int64          `json:"deleted_at,omitempty"` // 已软删（关联展示标「已下架」）
+	Writable            bool            `json:"writable"`             // 当前身份对本行可写（权限 G4 下发；api 层按 CanWriteLibrary 填）
 }
 
 // caseCols 统一基础列（t=用例表；关联问题走 case_issue_links 单独查，不进主查询）。
@@ -125,7 +125,7 @@ func caseQuery(typ, cond string, includeDeleted, withRaw bool) (string, error) {
 			return "" // 关联展示允许含已删条目（标「已下架」），不静默隐藏
 		}
 		return ` AND t.deleted_at IS NULL`
-	}() + ` ORDER BY t.case_key`, nil
+	}() + ` ORDER BY t.case_key,t.id`, nil
 }
 
 // queryCases 用例统一查询。withRaw=true 时带产物原文 raw（详情页结构化渲染用）；

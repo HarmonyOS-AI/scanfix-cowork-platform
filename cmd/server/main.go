@@ -187,6 +187,7 @@ func main() {
 	}
 	srv := api.NewServer(st, am, bk, sy, agg, pc, webRoot, webui.OpenAPISpec)
 	exporter := exporttask.New(st, cfg.Server.DBPath)
+	exporter.XLSXBuilder = srv.BuildImageXLSX
 	srv.SetExportWorker(exporter)
 	exporter.Start(ctx)
 	// 超时基线（服务对公网开放）：ReadHeader/Read/Idle 防慢速攻击与连接占用；

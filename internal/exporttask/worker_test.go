@@ -93,6 +93,9 @@ func TestWorkerStreamsZIPWithManifestAndSafeUniqueDirs(t *testing.T) {
 	if got.FileName == "" || got.ExpiresAt == 0 || got.Result == nil {
 		t.Fatalf("成功产物元数据不完整: %+v", got)
 	}
+	if !strings.HasPrefix(got.FileName, "scanfix-黑盒导出-") || !strings.HasSuffix(got.FileName, ".zip") {
+		t.Fatalf("附件包命名应与表格一样包含导出主题: %q", got.FileName)
+	}
 	zr, err := zip.OpenReader(got.FilePath)
 	if err != nil {
 		t.Fatal(err)

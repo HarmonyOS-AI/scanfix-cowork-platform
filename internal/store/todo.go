@@ -81,27 +81,31 @@ func (c todoCandidate) dedup() string { return c.typ + ":" + c.objID + ":" + c.u
 // todoAssigner 归属人解析：库责任人（活跃账号，支持 username 或姓名、忽略首尾空格，
 // 与 DualOwnerLibraryIDs 同口径）→ 未指派/无法匹配则不产生待办（R1/R2 管理类除外）。
 type todoAssigner struct {
-	admins       []string            // 活跃 admin
-	vendorAdmins map[string][]string // vendor_id → 活跃 vendor_admin
-	active       map[string]bool     // 活跃用户名
-	canonical    map[string]string   // trim(username/姓名) → 规范 username
+	admins            []string            // 活跃 admin
+	vendorAdmins      map[string][]string // vendor_id → 活跃 vendor_admin
+	platformReviewers map[string]bool     // admin / 平台方 test；供应商 test 不得复核
+	active            map[string]bool     // 活跃用户名
+	canonical         map[string]string   // trim(username/姓名) → 规范 username
 }
 
 func (s *Store) newTodoAssigner(ctx context.Context) (*todoAssigner, error) {
-	a := &todoAssigner{vendorAdmins: map[string][]string{}, active: map[string]bool{}, canonical: map[string]string{}}
-	rows, err := s.DB.QueryContext(ctx, `SELECT username, role, COALESCE(vendor_id,'') FROM users
+	a := &todoAssigner{vendorAdmins: map[string][]string{}, platformReviewers: map[string]bool{}, active: map[string]bool{}, canonical: map[string]string{}}
+	rows, err := s.DB.QueryContext(ctx, `SELECT username, role, org, COALESCE(vendor_id,'') FROM users
 		WHERE deleted_at IS NULL AND disabled_at IS NULL`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var u, role, vid string
-		if err := rows.Scan(&u, &role, &vid); err != nil {
+		var u, role, org, vid string
+		if err := rows.Scan(&u, &role, &org, &vid); err != nil {
 			return nil, err
 		}
 		a.active[u] = true
 		a.canonical[strings.TrimSpace(u)] = u
+		if role == "admin" || (role == "test" && org == "ours") {
+			a.platformReviewers[u] = true
+		}
 		switch role {
 		case "admin":
 			a.admins = append(a.admins, u)
@@ -126,15 +130,27 @@ func (a *todoAssigner) resolve(owner string) string {
 	return a.canonical[strings.TrimSpace(owner)]
 }
 
+// resolveReviewer 只接受 admin/平台方 test；防止把供应商 test_owner 错当复核人。
+func (a *todoAssigner) resolveReviewer(owner string) string {
+	u := a.resolve(owner)
+	if a.platformReviewers[u] {
+		return u
+	}
+	return ""
+}
+
 // todoLib 计算期库维度缓存。
 type todoLib struct {
-	id, name, vendorID  string
-	dev, test, reviewer string
+	id, name, vendorID     string
+	dev, test, reviewer    string
+	accAssignee, accActual string
 }
 
 func (s *Store) todoLibraries(ctx context.Context) (map[string]*todoLib, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT id, name, COALESCE(vendor_id,''), COALESCE(dev_owner,''),
-		COALESCE(test_owner,''), COALESCE(reviewer,'') FROM libraries WHERE deleted_at IS NULL`)
+	rows, err := s.DB.QueryContext(ctx, `SELECT l.id,l.name,COALESCE(l.vendor_id,''),COALESCE(l.dev_owner,''),
+		COALESCE(l.test_owner,''),COALESCE(l.reviewer,''),COALESCE(a.assignee,''),COALESCE(a.accepted_by,'')
+		FROM libraries l LEFT JOIN library_acceptances a ON a.library_id=l.id AND a.deleted_at IS NULL
+		WHERE l.deleted_at IS NULL`)
 	if err != nil {
 		return nil, err
 	}
@@ -142,7 +158,7 @@ func (s *Store) todoLibraries(ctx context.Context) (map[string]*todoLib, error) 
 	out := map[string]*todoLib{}
 	for rows.Next() {
 		l := &todoLib{}
-		if err := rows.Scan(&l.id, &l.name, &l.vendorID, &l.dev, &l.test, &l.reviewer); err != nil {
+		if err := rows.Scan(&l.id, &l.name, &l.vendorID, &l.dev, &l.test, &l.reviewer, &l.accAssignee, &l.accActual); err != nil {
 			return nil, err
 		}
 		out[l.id] = l
@@ -508,10 +524,12 @@ func (s *Store) todoCandidates(ctx context.Context, a *todoAssigner, libs map[st
 		return nil, err
 	}
 
-	// F1/F2 验收反馈：待复核归当前验收人（无匹配归 admin）；待补充归最近发言的供应商作者，失联时归本方管理员。
-	fbRows, err := s.DB.QueryContext(ctx, `SELECT t.id,t.library_id,t.status,t.acceptance_issue_id,t.assignee,
+	// F1/F2 验收反馈：待复核仅归平台验收人（无匹配归 admin）；
+	// 待补充优先最近发言的供应商作者，失联时按角色归库 dev/test 责任人，最后归本方管理员。
+	fbRows, err := s.DB.QueryContext(ctx, `SELECT t.id,t.library_id,t.status,t.acceptance_issue_id,
 		COALESCE((SELECT m.author FROM feedback_messages m JOIN users u ON u.username=m.author AND u.org='vendor'
-			AND u.deleted_at IS NULL AND u.disabled_at IS NULL
+			WHERE m.thread_id=t.id AND m.deleted_at IS NULL ORDER BY m.created_at DESC,m.id DESC LIMIT 1),''),
+		COALESCE((SELECT m.author_role FROM feedback_messages m JOIN users u ON u.username=m.author AND u.org='vendor'
 			WHERE m.thread_id=t.id AND m.deleted_at IS NULL ORDER BY m.created_at DESC,m.id DESC LIMIT 1),'')
 		FROM feedback_threads t WHERE t.deleted_at IS NULL AND t.status IN ('待复核','待供应商反馈')`)
 	if err != nil {
@@ -519,8 +537,8 @@ func (s *Store) todoCandidates(ctx context.Context, a *todoAssigner, libs map[st
 	}
 	defer fbRows.Close()
 	for fbRows.Next() {
-		var id, libID, status, issueID, assignee, supplier string
-		if err := fbRows.Scan(&id, &libID, &status, &issueID, &assignee, &supplier); err != nil {
+		var id, libID, status, issueID, supplier, supplierRole string
+		if err := fbRows.Scan(&id, &libID, &status, &issueID, &supplier, &supplierRole); err != nil {
 			return nil, err
 		}
 		link := "#/acceptance/" + libID
@@ -529,7 +547,15 @@ func (s *Store) todoCandidates(ctx context.Context, a *todoAssigner, libs map[st
 		}
 		if status == "待复核" {
 			users := a.admins
-			if u := a.resolve(assignee); u != "" {
+			// 每次计算都读当前库验收人，改派后历史反馈也跟随新验收人，不看创建时快照。
+			var owner string
+			if l := libs[libID]; l != nil {
+				owner = l.accActual
+				if l.accAssignee != "" {
+					owner = l.accAssignee
+				}
+			}
+			if u := a.resolveReviewer(owner); u != "" {
 				users = []string{u}
 			}
 			add("F1", users, libID, "", "feedback_thread", id, "验收反馈待复核", link)
@@ -538,7 +564,15 @@ func (s *Store) todoCandidates(ctx context.Context, a *todoAssigner, libs map[st
 			if u := a.resolve(supplier); u != "" {
 				users = []string{u}
 			} else if l := libs[libID]; l != nil {
-				users = a.vendorAdmins[l.vendorID]
+				owner := l.dev
+				if supplierRole == "test" {
+					owner = l.test
+				}
+				if u := a.resolve(owner); u != "" {
+					users = []string{u}
+				} else {
+					users = a.vendorAdmins[l.vendorID]
+				}
 			}
 			add("F2", users, libID, "", "feedback_thread", id, "验收反馈待补充", link)
 		}

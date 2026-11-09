@@ -17,10 +17,16 @@ var (
 	ErrExportNoImages  = errors.New("当前导出范围没有图片附件")
 )
 
-// ExportTask 一个图片附件 ZIP 任务。FilePath/FilterJSON/ScopeJSON 仅服务端使用。
+const (
+	ExportOutputZIP  = "zip"
+	ExportOutputXLSX = "xlsx"
+)
+
+// ExportTask 一个图片附件 ZIP 或含图片 Excel 任务。FilePath/FilterJSON/ScopeJSON 仅服务端使用。
 type ExportTask struct {
 	ID             string          `json:"id"`
 	Kind           string          `json:"kind"`
+	OutputType     string          `json:"output_type"`
 	Status         string          `json:"status"`
 	SourceType     string          `json:"source_type"`
 	Name           string          `json:"name"`
@@ -39,6 +45,7 @@ type ExportTask struct {
 	StartedAt      int64           `json:"started_at"`
 	FinishedAt     int64           `json:"finished_at"`
 	ExpiresAt      int64           `json:"expires_at"`
+	DownloadedAt   int64           `json:"downloaded_at"`
 	UpdatedAt      int64           `json:"updated_at"`
 }
 
@@ -185,17 +192,17 @@ func (s *Store) ExportAttachmentList(ctx context.Context, source string, f Expor
 	return out, nil
 }
 
-const exportTaskColumns = `id,kind,status,source_type,name,filter_json,scope_json,requested_by,
+const exportTaskColumns = `id,kind,output_type,status,source_type,name,filter_json,scope_json,requested_by,
 	total_files,total_bytes,processed_files,COALESCE(file_path,''),COALESCE(file_name,''),file_size,
 	COALESCE(error,''),COALESCE(result_json,''),created_at,COALESCE(started_at,0),COALESCE(finished_at,0),
-	COALESCE(expires_at,0),updated_at`
+	COALESCE(expires_at,0),COALESCE(downloaded_at,0),updated_at`
 
 func scanExportTask(row interface{ Scan(...any) error }) (*ExportTask, error) {
 	var t ExportTask
 	var result string
-	err := row.Scan(&t.ID, &t.Kind, &t.Status, &t.SourceType, &t.Name, &t.FilterJSON, &t.ScopeJSON,
+	err := row.Scan(&t.ID, &t.Kind, &t.OutputType, &t.Status, &t.SourceType, &t.Name, &t.FilterJSON, &t.ScopeJSON,
 		&t.RequestedBy, &t.TotalFiles, &t.TotalBytes, &t.ProcessedFiles, &t.FilePath, &t.FileName,
-		&t.FileSize, &t.Error, &result, &t.CreatedAt, &t.StartedAt, &t.FinishedAt, &t.ExpiresAt, &t.UpdatedAt)
+		&t.FileSize, &t.Error, &result, &t.CreatedAt, &t.StartedAt, &t.FinishedAt, &t.ExpiresAt, &t.DownloadedAt, &t.UpdatedAt)
 	if result != "" {
 		t.Result = json.RawMessage(result)
 	}
@@ -219,13 +226,19 @@ func (s *Store) CreateExportTask(ctx context.Context, t *ExportTask) error {
 	}
 	t.ID = newID()
 	t.Kind = "attachment_zip"
+	if t.OutputType == "" {
+		t.OutputType = ExportOutputZIP
+	}
+	if t.OutputType != ExportOutputZIP && t.OutputType != ExportOutputXLSX {
+		return fmt.Errorf("不支持的导出产物类型 %q", t.OutputType)
+	}
 	t.Status = "queued"
 	now := time.Now().Unix()
 	t.CreatedAt, t.UpdatedAt = now, now
 	_, err = tx.ExecContext(ctx, `INSERT INTO export_tasks(
-		id,kind,status,source_type,name,filter_json,scope_json,requested_by,total_files,total_bytes,
-		processed_files,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,0,?,?)`,
-		t.ID, t.Kind, t.Status, t.SourceType, t.Name, t.FilterJSON, t.ScopeJSON, t.RequestedBy,
+		id,kind,output_type,status,source_type,name,filter_json,scope_json,requested_by,total_files,total_bytes,
+		processed_files,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,0,?,?)`,
+		t.ID, t.Kind, t.OutputType, t.Status, t.SourceType, t.Name, t.FilterJSON, t.ScopeJSON, t.RequestedBy,
 		t.TotalFiles, t.TotalBytes, now, now)
 	if err != nil {
 		return err
@@ -352,7 +365,7 @@ func (s *Store) CancelExportTask(ctx context.Context, id, username string, admin
 // RetryExportTask 失败任务原地重试，保留创建时快照。
 func (s *Store) RetryExportTask(ctx context.Context, id, username string, admin bool) error {
 	res, err := s.DB.ExecContext(ctx, `UPDATE export_tasks SET status='queued',processed_files=0,error='',result_json=NULL,
-		started_at=NULL,finished_at=NULL,expires_at=NULL,updated_at=? WHERE id=? AND status='failed' AND deleted_at IS NULL
+		started_at=NULL,finished_at=NULL,expires_at=NULL,downloaded_at=NULL,updated_at=? WHERE id=? AND status='failed' AND deleted_at IS NULL
 		AND (? OR requested_by=?)`, time.Now().Unix(), id, admin, username)
 	if err != nil {
 		return err
@@ -414,15 +427,76 @@ func (s *Store) ExpireExportTasks(ctx context.Context, now int64) ([]string, err
 	return paths, err
 }
 
-// CountReadyExportTasks 导航角标：本人已生成且未过期的附件包。
+// CountReadyExportTasks 导航角标：本人已生成但从未下载的附件包；下载不删除任务，仅清提醒。
 func (s *Store) CountReadyExportTasks(ctx context.Context, username string) (int, error) {
 	var n int
 	err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM export_tasks WHERE requested_by=?
-		AND status='succeeded' AND deleted_at IS NULL`, username).Scan(&n)
+		AND status='succeeded' AND downloaded_at IS NULL AND deleted_at IS NULL`, username).Scan(&n)
 	return n, err
+}
+
+// MarkExportTaskDownloaded 首次下载时间，重复下载不覆盖，也不改变 7 天过期策略。
+func (s *Store) MarkExportTaskDownloaded(ctx context.Context, id string) error {
+	_, err := s.DB.ExecContext(ctx, `UPDATE export_tasks SET downloaded_at=? WHERE id=?
+		AND status='succeeded' AND downloaded_at IS NULL AND deleted_at IS NULL`, time.Now().Unix(), id)
+	return err
 }
 
 // ExportTaskOwned 任务归属/404 判定助手。
 func ExportTaskOwned(t *ExportTask, username string, admin bool) bool {
 	return t != nil && (admin || strings.EqualFold(t.RequestedBy, username))
+}
+
+// ExportOrderedCaseIDs 返回与现有 Excel 行顺序一致的用例 ID，供含图片异步 Excel 按行嵌图。
+// key 为附件 owner_type；不会把同名 case_key 跨库/跨批次错配。
+func (s *Store) ExportOrderedCaseIDs(ctx context.Context, source string, f ExportFilter) (map[string][]string, error) {
+	out := map[string][]string{}
+	sources, ok := exportSources[source]
+	if !ok {
+		return nil, fmt.Errorf("不支持的导出类型 %q", source)
+	}
+	for _, src := range sources {
+		var ids []string
+		if src.typ == CaseBlackbox {
+			scope, args := f.scopeSQL()
+			if f.BatchID != "" {
+				scope = strings.Replace(scope, "f.batch_id", "c.batch_id", 1)
+			}
+			rows, err := s.DB.QueryContext(ctx, `SELECT c.id FROM blackbox_cases c
+				JOIN scan_batches b ON b.id=c.batch_id AND b.deleted_at IS NULL
+				JOIN libraries l ON l.id=b.library_id AND l.deleted_at IS NULL
+				WHERE c.deleted_at IS NULL`+scope+` ORDER BY l.name,b.created_at,c.case_key,c.id`, args...)
+			if err != nil {
+				return nil, err
+			}
+			for rows.Next() {
+				var id string
+				if err := rows.Scan(&id); err != nil {
+					rows.Close()
+					return nil, err
+				}
+				ids = append(ids, id)
+			}
+			if err := rows.Err(); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			rows.Close()
+		} else {
+			cond, args := `t.batch_id=?`, []any{f.BatchID}
+			if source != "batch" {
+				scope, scopeArgs := f.caseScopeCond()
+				cond = `t.batch_id IN (SELECT b.id FROM scan_batches b JOIN libraries l ON l.id=b.library_id
+					WHERE b.deleted_at IS NULL AND l.deleted_at IS NULL` + scope + `)`
+				args = scopeArgs
+			}
+			cases, err := s.queryCases(ctx, string(src.typ), cond, false, false, args...)
+			if err != nil {
+				return nil, err
+			}
+			ids = caseIDs(cases)
+		}
+		out[src.ownerType] = ids
+	}
+	return out, nil
 }

@@ -4,8 +4,10 @@ package exporttask
 import (
 	"archive/zip"
 	"context"
+	"database/sql"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -20,12 +22,16 @@ import (
 	"scanfix/internal/store"
 )
 
+// ImageXLSXBuilder 由 API 层注入，复用既有 Excel 表头和行数据，在后台生成含图片工作簿。
+type ImageXLSXBuilder func(ctx context.Context, dest, source string, f store.ExportFilter, attachments []store.ExportAttachment) (string, error)
+
 // Worker 全局串行打包，避免多个大导出同时占用内存、CPU 和磁盘。
 type Worker struct {
-	st      *store.Store
-	dir     string
-	wake    chan struct{}
-	timeout time.Duration
+	st          *store.Store
+	dir         string
+	wake        chan struct{}
+	timeout     time.Duration
+	XLSXBuilder ImageXLSXBuilder
 
 	mu      sync.Mutex
 	cancels map[string]context.CancelFunc
@@ -139,10 +145,16 @@ func (w *Worker) RunOnce(ctx context.Context) (bool, error) {
 	err = w.run(taskCtx, t)
 	if taskCtx.Err() == context.DeadlineExceeded {
 		// 超时是可重试失败，不能走用户取消/服务关闭的“保留 running”路径。
-		if uerr := w.st.FinishExportTask(context.Background(), t.ID, "failed", "", "", 0, nil, "打包超时，请重试"); uerr != nil {
+		uerr := w.st.FinishExportTask(context.Background(), t.ID, "failed", "", "", 0, nil, "打包超时，请重试")
+		if uerr != nil && !errors.Is(uerr, sql.ErrNoRows) {
 			return true, uerr
 		}
-		w.st.Audit(context.Background(), t.RequestedBy, "export_task_failed", "export_task", t.ID, map[string]string{"reason": "timeout"})
+		if uerr == nil { // 已成功提交的任务不补失败审计。
+			w.st.Audit(context.Background(), t.RequestedBy, "export_task_failed", "export_task", t.ID, map[string]string{"reason": "timeout"})
+		}
+		if errors.Is(uerr, sql.ErrNoRows) {
+			return true, nil
+		}
 		return true, context.DeadlineExceeded
 	}
 	if err != nil && (taskCtx.Err() != nil || err == errTaskCanceled) {
@@ -198,6 +210,9 @@ func (w *Worker) run(ctx context.Context, t *store.ExportTask) error {
 	}
 	if err := w.st.UpdateExportTaskProgress(ctx, t.ID, 0, len(entries), totalBytes); err != nil {
 		return fail(err)
+	}
+	if t.OutputType == store.ExportOutputXLSX {
+		return w.runXLSX(ctx, t, f, entries, fail)
 	}
 	if err := os.MkdirAll(w.dir, 0o750); err != nil {
 		return fail(err)
@@ -282,7 +297,56 @@ func (w *Worker) run(ctx context.Context, t *store.ExportTask) error {
 		return fail(err)
 	}
 	result, _ := json.Marshal(map[string]any{"packed_files": packed, "missing_files": missing, "total_files": len(entries)})
-	name := fmt.Sprintf("scanfix-附件-%s-%s-%s.zip", t.SourceType, time.Now().Format("20060102-150405"), t.ID[:8])
+	subject := t.Name
+	if subject == "" {
+		subject = store.ExportSourceLabel(t.SourceType)
+	}
+	// 与 Excel 一致：scanfix-<导出主题（含库/批次）>-<日期>-<时分>.zip，下载后可直接辨认范围。
+	name := fmt.Sprintf("scanfix-%s-%s.zip", safeExportFilePart(subject), time.Now().Format("20060102-1504"))
+	if err := w.st.FinishExportTask(ctx, t.ID, "succeeded", final, name, st.Size(), result, ""); err != nil {
+		_ = os.Remove(final)
+		return fail(err)
+	}
+	return nil
+}
+
+func (w *Worker) runXLSX(ctx context.Context, t *store.ExportTask, f store.ExportFilter, entries []store.ExportAttachment, fail func(error) error) error {
+	if w.XLSXBuilder == nil {
+		return fail(fmt.Errorf("含图片表格生成器未配置"))
+	}
+	if err := os.MkdirAll(w.dir, 0o750); err != nil {
+		return fail(err)
+	}
+	tmp := filepath.Join(w.dir, t.ID+".tmp")
+	final := filepath.Join(w.dir, t.ID+".xlsx")
+	_ = os.Remove(tmp)
+	defer os.Remove(tmp)
+	name, err := w.XLSXBuilder(ctx, tmp, t.SourceType, f, entries)
+	if err != nil {
+		return fail(err)
+	}
+	if err := w.checkCanceled(ctx, t.ID); err != nil {
+		return fail(err)
+	}
+	if err := os.Rename(tmp, final); err != nil {
+		return fail(err)
+	}
+	st, err := os.Stat(final)
+	if err != nil {
+		return fail(err)
+	}
+	if name == "" {
+		subject := t.Name
+		if subject == "" {
+			subject = store.ExportSourceLabel(t.SourceType)
+		}
+		name = fmt.Sprintf("scanfix-%s-含图片-%s.xlsx", safeExportFilePart(subject), time.Now().Format("20060102-1504"))
+	}
+	result, _ := json.Marshal(map[string]any{"packed_files": len(entries), "missing_files": 0, "total_files": len(entries)})
+	if err := w.st.UpdateExportTaskProgress(ctx, t.ID, len(entries), len(entries), t.TotalBytes); err != nil {
+		_ = os.Remove(final)
+		return fail(err)
+	}
 	if err := w.st.FinishExportTask(ctx, t.ID, "succeeded", final, name, st.Size(), result, ""); err != nil {
 		_ = os.Remove(final)
 		return fail(err)
@@ -381,6 +445,16 @@ func safeZipPart(s, fallback string) string {
 		s = "_" + s
 	}
 	return s
+}
+
+// safeExportFilePart 与 Excel 文件名口径一致：中英文/数字/.-_ 保留，其余转 -。
+func safeExportFilePart(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '.' || r == '-' || r == '_' {
+			return r
+		}
+		return '-'
+	}, s)
 }
 
 func csvSafe(s string) string {

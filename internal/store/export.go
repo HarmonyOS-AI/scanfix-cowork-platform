@@ -403,7 +403,7 @@ func (s *Store) ExportBlackboxRows(ctx context.Context, filter ExportFilter) ([]
 			ORDER BY CASE cl2.role WHEN 'related' THEN 0 ELSE 1 END, cl2.created_at LIMIT 1)
 		LEFT JOIN whitebox_findings lf ON lf.id=cl.finding_id AND lf.deleted_at IS NULL
 		WHERE c.deleted_at IS NULL`+scope+`
-		ORDER BY l.name, b.created_at, c.case_key`, args...)
+		ORDER BY l.name, b.created_at, c.case_key, c.id`, args...)
 	if err != nil {
 		return nil, err
 	}

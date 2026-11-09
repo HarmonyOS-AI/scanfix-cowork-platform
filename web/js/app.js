@@ -23,7 +23,7 @@ async function api(path, opts = {}) {
     credentials: 'same-origin',
     ...opts,
   });
-  if (r.status === 401 && me) { me = null; showLogin(); throw new Error('未登录'); }
+  if (r.status === 401 && me) { const err = new Error('未登录'); err.status = 401; me = null; showLogin(); throw err; }
   const data = await r.json().catch(() => ({}));
   // 首登强制改密：任何业务接口被 403 must_change_pw 拦截时跳改密卡
   if (r.status === 403 && data.code === 'must_change_pw' && me) { showChpw(); }
@@ -4761,8 +4761,7 @@ function feedbackThreadHTML(t, lib) {
   return `<div class="card" style="margin-bottom:10px;box-shadow:none">
     <div class="card-b">
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><b style="font-size:12px">反馈 #${t.feedback_no}</b>${feedbackStatusTag(t.status)}
-        <span class="mono" style="font-size:11px;color:var(--sub)">${esc(aliasName(t.created_by))} 发起 · ${fmtTime(t.created_at)}</span>
-        ${t.assignee ? `<span class="mono" style="font-size:11px;color:var(--sub)">验收人 ${esc(aliasName(t.assignee))}</span>` : ''}</div>
+        <span class="mono" style="font-size:11px;color:var(--sub)">${esc(aliasName(t.created_by))} 发起 · ${fmtTime(t.created_at)}</span></div>
       ${link}
       <div>${(t.messages || []).map((m) => feedbackMessageHTML(m, t)).join('')}</div>
       ${t.can_reply ? `<div style="margin-top:8px"><textarea id="fb_reply_${t.id}" rows="2" style="width:100%;box-sizing:border-box;resize:vertical" placeholder="继续反馈或回复，内容提交后不可修改"></textarea>
@@ -5020,19 +5019,31 @@ function openAccEditIssue(id) {
   if ((i.issue_type || '交付件问题') === '用例问题') accCaseDatalist(); // 预填候选（异步不阻塞）
 }
 async function submitAccEditIssue(id) {
+  const i = accIssueById(id);
+  if (!i) { alert('数据已过期，请刷新后重试'); return; }
   const body = accIssueRead();
   if (!body.description) { alert('问题描述不能为空'); return; }
   body.closed = document.getElementById('ac_closed').value === '1';
+  if (!i.closed && body.closed && !confirm(accCloseConfirmText(i))) return;
   try {
     await apiPut(`/api/acceptance/issues/${id}`, body);
     closeModal();
     accRefresh();
   } catch (err) { alert(err.message); }
 }
+// accCloseConfirmText 闭环二次确认：创建人与当前操作人不一致时加强警示，防止管理员误闭环他人问题。
+function accCloseConfirmText(i) {
+  const base = '确认将这条验收问题标记为已闭环？';
+  const creator = String((i && i.created_by) || '').trim();
+  const currentName = String((me && (me.name || me.username)) || '').trim();
+  const samePerson = creator && (creator === String((me && me.username) || '').trim() || creator === String((me && me.name) || '').trim());
+  if (!creator || samePerson) return base;
+  return `${base}\n\n人员不一致提醒：该问题由「${aliasName(creator)}」创建，当前操作人是「${currentName || '当前账号'}」。请确认你已核实问题处理结果，避免误闭环他人创建的问题。`;
+}
 async function accToggleClosed(id) {
   const i = accIssueById(id);
   if (!i) { alert('数据已过期，请刷新后重试'); return; }
-  if (!i.closed && !confirm('确认将这条验收问题标记为已闭环？')) return;
+  if (!i.closed && !confirm(accCloseConfirmText(i))) return;
   try {
     await apiPut(`/api/acceptance/issues/${id}`, { closed: !i.closed });
     accRefresh();
@@ -5059,9 +5070,22 @@ function openAccStatus(libId) {
     <div class="modal-f"><button class="btn" onclick="closeModal()">取消</button>
       <button class="btn btn-pri" onclick="submitAccStatus('${libId}')">保存</button></div>`);
 }
+// accStatusConfirmText 更新库验收结论：此前验收人与当前操作人不一致时要求再次确认；无需提醒返回空串。
+function accStatusConfirmText(l, nextStatus) {
+  if (!l || (l.acc_status || '未验收') === nextStatus) return '';
+  const acceptedBy = String(l.accepted_by || '').trim();
+  const currentName = String((me && (me.name || me.username)) || '').trim();
+  const samePerson = acceptedBy && (acceptedBy === String((me && me.username) || '').trim() || acceptedBy === String((me && me.name) || '').trim());
+  if (!acceptedBy || samePerson) return '';
+  return `确认将库「${l.name}」的验收状态从「${l.acc_status || '未验收'}」更新为「${nextStatus}」？\n\n人员不一致提醒：该库此前由「${aliasName(acceptedBy)}」验收，当前操作人是「${currentName || '当前账号'}」。请确认你已复核本次变更，避免误改他人的验收结论。`;
+}
 async function submitAccStatus(libId) {
+  const l = (PG.accLibs || []).find((x) => x.id === libId);
+  const nextStatus = document.getElementById('as_status').value;
+  const warning = accStatusConfirmText(l, nextStatus);
+  if (warning && !confirm(warning)) return;
   try {
-    await apiPut(`/api/libraries/${libId}/acceptance`, { status: document.getElementById('as_status').value });
+    await apiPut(`/api/libraries/${libId}/acceptance`, { status: nextStatus });
     closeModal();
     accRefresh();
   } catch (err) { alert(err.message); }
@@ -6223,7 +6247,7 @@ function pageGuide() {
       <tr><td>转出问题</td><td>不通过的用例：转出新问题（可编辑标题/描述/等级）或关联到已有问题；解除关联在「关联」卡里操作</td></tr>
       <tr><td>修复复核</td><td>开发填了轮次后出现「复核」按钮（仅最新一轮）：判修复成功/失败，<b>失败必填意见</b>，可传图片；复核结果直接改问题综合状态</td></tr>
       <tr><td>验证测试集</td><td>「验证测试集」页按库/批次点选逐条验证</td></tr>
-      <tr><td>表格与图片导出</td><td>导出时可选仅表格或表格+图片附件包；Excel 不嵌图，ZIP 在「导出任务」异步生成，按库/批次/用例分目录并附映射清单，产物保留 7 天</td></tr>
+      <tr><td>表格与图片导出</td><td>三种方式：纯表格立即下载；含图片 Excel 异步生成；表格+图片附件 ZIP 异步打包。ZIP 按库/批次/用例分目录并附映射清单，产物均保留 7 天</td></tr>
     </table>
     <div class="subttl">⑥ 你们看不到 / 不能做的</div>
     <p>别家供应商的库与数据；平台方的账号、供应商列表、审计日志；注册/删除库与批次；问题类型枚举的删除（可在确认面板快捷新增）。

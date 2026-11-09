@@ -1003,6 +1003,7 @@ test('accToggleClosed：闭环需二次确认，取消不写库，重开不弹�
       apiPut: async () => { puts++; },
       accRefresh: () => {},
     });
+    vm.runInContext(extractFn(SRC, 'function accCloseConfirmText('), box);
     vm.runInContext(extractFn(SRC, 'async function accToggleClosed('), box);
     await vm.runInContext('accToggleClosed("i1")', box);
     return { puts, confirms };
@@ -1010,6 +1011,69 @@ test('accToggleClosed：闭环需二次确认，取消不写库，重开不弹�
   assert.deepEqual(await run(false, false), { puts: 0, confirms: 1 });
   assert.deepEqual(await run(false, true), { puts: 1, confirms: 1 });
   assert.deepEqual(await run(true, true), { puts: 1, confirms: 0 });
+});
+
+test('闭环提醒：创建人与操作人不一致时加强警示，同人/无创建人保持原提示', () => {
+  const box = makeSandbox({ me: { username: 'admin', name: '管理员' } });
+  vm.runInContext(extractFn(SRC, 'function accCloseConfirmText('), box);
+  const text = vm.runInContext('accCloseConfirmText({created_by:"test1"})', box);
+  assert.ok(text.includes('人员不一致提醒'));
+  assert.ok(text.includes('test1'));
+  assert.ok(text.includes('管理员'));
+  assert.ok(text.includes('避免误闭环他人创建的问题'));
+  assert.equal(vm.runInContext('accCloseConfirmText({created_by:"admin"})', box), '确认将这条验收问题标记为已闭环？');
+  assert.equal(vm.runInContext('accCloseConfirmText({})', box), '确认将这条验收问题标记为已闭环？');
+  const submit = extractFn(SRC, 'async function submitAccEditIssue(');
+  assert.ok(submit.includes('!i.closed && body.closed && !confirm(accCloseConfirmText(i))'), '编辑保存闭环也必须经过同一警示');
+});
+
+test('编辑验收问题保存：真实执行确认拦截与正常保存，不出现 i 未定义', async () => {
+  const run = async (accepted) => {
+    let puts = 0, confirms = 0;
+    const box = makeSandbox({
+      me: { username: 'admin', name: '管理员' },
+      accIssueById: () => ({ id: 'i1', closed: false, created_by: 'test1' }),
+      accIssueRead: () => ({ description: '问题', issue_type: '交付件问题' }),
+      document: { getElementById: () => ({ value: '1' }) },
+      confirm: () => { confirms++; return accepted; },
+      apiPut: async () => { puts++; },
+      closeModal: () => {}, accRefresh: () => {},
+    });
+    vm.runInContext(extractFn(SRC, 'function accCloseConfirmText('), box);
+    vm.runInContext(extractFn(SRC, 'async function submitAccEditIssue('), box);
+    await vm.runInContext('submitAccEditIssue("i1")', box);
+    return { puts, confirms };
+  };
+  assert.deepEqual(await run(false), { puts: 0, confirms: 1 });
+  assert.deepEqual(await run(true), { puts: 1, confirms: 1 });
+});
+
+test('API 401 错误保留状态码，导出预检不会误报已下载', async () => {
+  const box = makeSandbox({
+    me: { username: 'admin' },
+    fetch: async () => ({ status: 401, ok: false, json: async () => ({}) }),
+    showLogin: () => {},
+  });
+  await vm.runInContext('__f.api("/x").catch((e) => { globalThis._err = e; })', box);
+  assert.equal(vm.runInContext('_err.status', box), 401);
+  assert.equal(vm.runInContext('me', box), null);
+});
+
+test('更新验收情况：此前验收人与当前操作人不一致时增强提醒', () => {
+  const box = makeSandbox({ me: { username: 'admin', name: '管理员' } });
+  vm.runInContext(extractFn(SRC, 'function accStatusConfirmText('), box);
+  const lib = { name: 'demo-lib', acc_status: '通过', accepted_by: 'test1' };
+  const text = vm.runInContext('accStatusConfirmText('+JSON.stringify(lib)+',"不通过")', box);
+  assert.ok(text.includes('从「通过」更新为「不通过」'));
+  assert.ok(text.includes('人员不一致提醒'));
+  assert.ok(text.includes('test1'));
+  assert.ok(text.includes('管理员'));
+  assert.ok(text.includes('避免误改他人的验收结论'));
+  assert.equal(vm.runInContext('accStatusConfirmText('+JSON.stringify(lib)+',"通过")', box), '', '状态未变化不提醒');
+  assert.equal(vm.runInContext('accStatusConfirmText({name:"x",acc_status:"通过",accepted_by:"admin"},"不通过")', box), '', '同人不提醒');
+  assert.equal(vm.runInContext('accStatusConfirmText({name:"x",acc_status:"未验收"},"通过")', box), '', '无此前验收人不提醒');
+  const submit = extractFn(SRC, 'async function submitAccStatus(');
+  assert.ok(submit.includes('if (warning && !confirm(warning)) return;'));
 });
 
 test('验收问题详情路由：#/acceptance/{lib}/issues/{issue} 进入新详情页', () => {

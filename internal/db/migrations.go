@@ -927,6 +927,29 @@ var migrations = []migration{
 			return nil
 		},
 	},
+	{
+		// 附件包首次下载后清除导航提醒，任务和文件仍保留至过期（2026-11-09）。
+		ID: "0039_export_task_downloaded",
+		Up: func(ctx context.Context, d *sql.DB) error {
+			if _, err := d.ExecContext(ctx, `ALTER TABLE export_tasks ADD COLUMN downloaded_at INTEGER`); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+				return err
+			}
+			// 0039 上线前的成功任务均按历史已读处理，避免部署后全部旧附件包集体亮提醒。
+			_, err := d.ExecContext(ctx, `UPDATE export_tasks SET downloaded_at=finished_at
+				WHERE status='succeeded' AND downloaded_at IS NULL`)
+			return err
+		},
+	},
+	{
+		// 导出任务支持含图片 Excel，历史任务默认 zip（2026-11-09）。
+		ID: "0040_export_task_output_type",
+		Up: func(ctx context.Context, d *sql.DB) error {
+			if _, err := d.ExecContext(ctx, `ALTER TABLE export_tasks ADD COLUMN output_type TEXT NOT NULL DEFAULT 'zip' CHECK (output_type IN ('zip','xlsx'))`); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+				return err
+			}
+			return nil
+		},
+	},
 }
 
 // runMigrations 按 schema_migrations 台账幂等重放未应用的迁移；迁移前对当前库做 VACUUM INTO 快照。

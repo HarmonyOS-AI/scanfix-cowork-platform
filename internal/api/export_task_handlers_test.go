@@ -83,9 +83,34 @@ func TestExportTaskHTTPFlowAndPermissions(t *testing.T) {
 		bytes.Contains(body, []byte("/exports/")) || bytes.Contains(body, []byte("filter_json")) || bytes.Contains(body, []byte("scope_json")) {
 		t.Fatalf("任务完成响应泄露路径/快照或状态错误: %+v body=%s", task, body)
 	}
+	// admin 先代下载不能清除创建人的未读提醒。
+	code, body = env.do(t, "GET", "/api/export-tasks/"+task.ID+"/file", admin, nil)
+	if code != 200 {
+		t.Fatalf("admin 代下载=%d", code)
+	}
+	ready, err := env.st.CountReadyExportTasks(ctx, "vadev")
+	if err != nil || ready != 1 {
+		t.Fatalf("admin 下载他人任务不应清除本人提醒: ready=%d err=%v", ready, err)
+	}
 	code, body = env.do(t, "GET", "/api/export-tasks/"+task.ID+"/file", vadev, nil)
 	if code != 200 || len(body) == 0 {
 		t.Fatalf("本人下载=%d bytes=%d", code, len(body))
+	}
+	got, _ := env.st.GetExportTask(ctx, task.ID)
+	if got.DownloadedAt == 0 || got.Status != "succeeded" {
+		t.Fatalf("首次下载应记已读但不改变可下载状态: %+v", got)
+	}
+	ready, err = env.st.CountReadyExportTasks(ctx, "vadev")
+	if err != nil || ready != 0 {
+		t.Fatalf("下载后提醒应清零: ready=%d err=%v", ready, err)
+	}
+	code, body = env.do(t, "GET", "/api/export-tasks/"+task.ID+"/file", vadev, nil)
+	if code != 200 {
+		t.Fatalf("已读不影响再次下载: %d", code)
+	}
+	again, _ := env.st.GetExportTask(ctx, task.ID)
+	if again.DownloadedAt != got.DownloadedAt {
+		t.Fatal("重复下载不应覆盖首次下载时间")
 	}
 	code, _ = env.do(t, "GET", "/api/export-tasks/"+task.ID+"/file", vadmin, nil)
 	if code != 404 {

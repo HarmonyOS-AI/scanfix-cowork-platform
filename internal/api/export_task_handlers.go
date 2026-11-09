@@ -22,10 +22,11 @@ func (s *Server) SetExportWorker(w *exporttask.Worker) { s.exporter = w }
 
 // exportTaskInput 与 GET 预检/Excel 使用相同筛选字段。
 type exportTaskInput struct {
-	Source    string `json:"source"`
-	BatchID   string `json:"batch_id"`
-	LibraryID string `json:"library_id"`
-	Vendor    string `json:"vendor"`
+	Source     string `json:"source"`
+	OutputType string `json:"output_type"` // zip=附件包（默认）；xlsx=含图片 Excel
+	BatchID    string `json:"batch_id"`
+	LibraryID  string `json:"library_id"`
+	Vendor     string `json:"vendor"`
 }
 
 func exportTaskInputFromQuery(r *http.Request) exportTaskInput {
@@ -125,6 +126,13 @@ func (s *Server) createExportTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "请求 JSON 无效")
 		return
 	}
+	if in.OutputType == "" {
+		in.OutputType = store.ExportOutputZIP
+	}
+	if in.OutputType != store.ExportOutputZIP && in.OutputType != store.ExportOutputXLSX {
+		writeErr(w, 400, "output_type 必须为 zip 或 xlsx")
+		return
+	}
 	f, p, name, err := s.prepareAttachmentExport(r, in)
 	if err != nil {
 		writeExportRequestError(w, err)
@@ -141,7 +149,10 @@ func (s *Server) createExportTask(w http.ResponseWriter, r *http.Request) {
 	fj, _ := json.Marshal(f)
 	sj, _ := json.Marshal(f.Scope)
 	id := auth.FromContext(r.Context())
-	t := &store.ExportTask{SourceType: in.Source, Name: name, FilterJSON: string(fj), ScopeJSON: string(sj),
+	if in.OutputType == store.ExportOutputXLSX {
+		name += "-含图片"
+	}
+	t := &store.ExportTask{SourceType: in.Source, OutputType: in.OutputType, Name: name, FilterJSON: string(fj), ScopeJSON: string(sj),
 		RequestedBy: id.Username, TotalFiles: p.Files, TotalBytes: p.Bytes}
 	if err := s.st.CreateExportTask(r.Context(), t); err != nil {
 		if errors.Is(err, store.ErrExportTaskLimit) {
@@ -152,7 +163,7 @@ func (s *Server) createExportTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.st.Audit(r.Context(), id.Username, "export_task_create", "export_task", t.ID,
-		map[string]any{"source": in.Source, "filter": f, "files": p.Files, "bytes": p.Bytes})
+		map[string]any{"source": in.Source, "output_type": in.OutputType, "filter": f, "files": p.Files, "bytes": p.Bytes})
 	s.exporter.Notify()
 	writeJSON(w, 202, t)
 }
@@ -254,8 +265,24 @@ func (s *Server) downloadExportTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, msg)
 		return
 	}
-	w.Header().Set("Content-Type", "application/zip")
-	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"scanfix-attachments.zip\"; filename*=UTF-8''%s", url.PathEscape(t.FileName)))
+	if _, err := os.Stat(t.FilePath); err != nil {
+		writeErr(w, 410, "附件文件不存在或已清理，请重新导出")
+		return
+	}
+	// 仅任务本人下载清除本人的提醒；admin 代下载不改变创建人的未读状态。
+	if id.Username == t.RequestedBy {
+		if err := s.st.MarkExportTaskDownloaded(r.Context(), t.ID); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
+	contentType, fallback := "application/zip", "scanfix-attachments.zip"
+	if t.OutputType == store.ExportOutputXLSX {
+		contentType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+		fallback = "scanfix-images.xlsx"
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"; filename*=UTF-8''%s", fallback, url.PathEscape(t.FileName)))
 	s.st.Audit(r.Context(), id.Username, "export_task_download", "export_task", t.ID, map[string]string{"file_name": t.FileName})
 	http.ServeFile(w, r, t.FilePath)
 }

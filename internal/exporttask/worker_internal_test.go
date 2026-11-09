@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -203,7 +204,7 @@ func TestWorkerBatchSourcesAndPhysicalExpiry(t *testing.T) {
 	if _, err := st.DB.ExecContext(ctx, `UPDATE export_tasks SET status='canceled' WHERE id=?`, first.ID); err != nil {
 		t.Fatal(err)
 	}
-	task := &store.ExportTask{SourceType: "batch", FilterJSON: first.FilterJSON, ScopeJSON: first.ScopeJSON, RequestedBy: "tester"}
+	task := &store.ExportTask{SourceType: "batch", Name: "批次全量-同名/库-br/a", FilterJSON: first.FilterJSON, ScopeJSON: first.ScopeJSON, RequestedBy: "tester"}
 	if err := st.CreateExportTask(ctx, task); err != nil {
 		t.Fatal(err)
 	}
@@ -214,6 +215,9 @@ func TestWorkerBatchSourcesAndPhysicalExpiry(t *testing.T) {
 	got, _ := st.GetExportTask(ctx, task.ID)
 	if got.Status != "succeeded" || got.TotalFiles != 3 {
 		t.Fatalf("批次源应包含黑盒/demo/灰盒三类: %+v", got)
+	}
+	if !strings.HasPrefix(got.FileName, "scanfix-批次全量-同名-库-br-a-") {
+		t.Fatalf("附件包命名应包含库名和批次: %q", got.FileName)
 	}
 	if _, err := st.DB.ExecContext(ctx, `UPDATE export_tasks SET expires_at=1 WHERE id=?`, task.ID); err != nil {
 		t.Fatal(err)
@@ -229,5 +233,28 @@ func TestWorkerBatchSourcesAndPhysicalExpiry(t *testing.T) {
 	ready, err := st.CountReadyExportTasks(ctx, "tester")
 	if err != nil || ready != 0 {
 		t.Fatalf("过期后角标应清零: %d %v", ready, err)
+	}
+}
+
+func TestXLSXTimeoutAndBuilderCancellation(t *testing.T) {
+	st, w := newInternalWorker(t)
+	task := seedInternalTask(t, st)
+	if _, err := st.DB.ExecContext(context.Background(), `UPDATE export_tasks SET output_type='xlsx' WHERE id=?`, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	w.timeout = time.Nanosecond
+	w.XLSXBuilder = func(ctx context.Context, dest, source string, f store.ExportFilter, attachments []store.ExportAttachment) (string, error) {
+		return "", ctx.Err() // 构建器应在 context 取消时停止，不能继续发布 xlsx。
+	}
+	done, err := w.RunOnce(context.Background())
+	if !done || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("xlsx 超时应返回 deadline: done=%v err=%v", done, err)
+	}
+	got, _ := st.GetExportTask(context.Background(), task.ID)
+	if got.Status != "failed" || got.FilePath != "" {
+		t.Fatalf("取消/超时不得发布 xlsx: %+v", got)
+	}
+	if _, statErr := os.Stat(filepath.Join(w.dir, task.ID+".xlsx")); !os.IsNotExist(statErr) {
+		t.Fatalf("取消后不应残留 xlsx: %v", statErr)
 	}
 }

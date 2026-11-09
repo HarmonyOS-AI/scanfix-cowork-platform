@@ -42,9 +42,19 @@ test('文件大小格式覆盖边界', () => {
 });
 
 test('预检降级矩阵：权限/参数错误阻断，服务故障与无图直下，有图弹框', () => {
-  for (const status of [400, 403, 404]) assert.equal(p.attachmentPrecheckPlan(status, 3), 'block');
+  for (const status of [400, 401, 403, 404]) assert.equal(p.attachmentPrecheckPlan(status, 3), 'block');
   assert.equal(p.attachmentPrecheckPlan(500, 3), 'excel');
   assert.equal(p.attachmentPrecheckPlan(undefined, 3), 'excel');
   assert.equal(p.attachmentPrecheckPlan(200, 0), 'excel');
   assert.equal(p.attachmentPrecheckPlan(200, 2), 'modal');
+});
+
+test('导出弹框提供纯表格、含图片 Excel、表格+ZIP 三种方式', () => {
+  const fs = require('node:fs');
+  const src = fs.readFileSync(require('node:path').join(__dirname, '..', 'web', 'js', 'export-tasks.js'), 'utf8');
+  assert.ok(src.includes('id="exportTableOnly"'));
+  assert.ok(src.includes('id="exportImageXlsx"'));
+  assert.ok(src.includes('id="exportTableAndZip"'));
+  assert.ok(src.includes("output_type: 'xlsx'"));
+  assert.ok(src.includes("t.output_type === 'xlsx' ? '下载 Excel' : '下载 ZIP'"));
 });

@@ -862,9 +862,9 @@ paths:
   /api/todos/count:
     get:
       tags: [待办]
-      summary: 本人 open 待办数与可下载附件包数（侧栏/顶栏气泡；读时重算本人待办，5 秒短缓存、写后失效）
+      summary: 本人 open 待办数与未下载附件包提醒数（侧栏/顶栏气泡；本人首次下载清提醒，admin 代下载不影响创建人提醒，任务和文件仍保留 7 天）
       responses:
-        '200': { description: '{count, export_ready}；export_ready 独立于业务待办' }
+        '200': { description: '{count, export_ready}；export_ready 独立于业务待办，仅统计 downloaded_at 为空的 succeeded 任务' }
   /api/todos:
     get:
       tags: [待办]
@@ -1090,7 +1090,7 @@ paths:
   /api/export-tasks:
     post:
       tags: [导出]
-      summary: 创建图片附件 ZIP 任务（全员本人任务；source + batch_id/library_id/vendor；同账号最多 3 个 queued/running）
+      summary: 创建附件 ZIP 或含图片 Excel 异步任务（全员本人任务；同账号最多 3 个 queued/running）
       requestBody:
         required: true
         content:
@@ -1100,6 +1100,7 @@ paths:
               required: [source]
               properties:
                 source: { type: string, enum: [batch, blackbox, demo, graybox] }
+                output_type: { type: string, enum: [zip, xlsx], default: zip, description: zip=附件压缩包；xlsx=含图片 Excel }
                 batch_id: { type: string }
                 library_id: { type: string }
                 vendor: { type: string }
@@ -1120,7 +1121,7 @@ paths:
       summary: 任务状态与进度（本人/admin）
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
       responses:
-        '200': { description: 'queued/running/succeeded/failed/expired/canceled；含 processed_files/total_files/result' }
+        '200': { description: 'queued/running/succeeded/failed/expired/canceled；含 processed_files/total_files/result/downloaded_at' }
         '404': { description: 不存在或非本人任务 }
     delete:
       tags: [导出]

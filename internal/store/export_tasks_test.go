@@ -288,3 +288,67 @@ func TestExportTaskOwnershipGuardsAndVendorPreflight(t *testing.T) {
 		t.Fatalf("admin 可重试他人失败任务: %v", err)
 	}
 }
+
+func TestExportTaskOutputType(t *testing.T) {
+	s, _, batchID, _ := newExportTaskStore(t)
+	ctx := context.Background()
+	task := taskForTest(t, s, "batch", "u1", store.ExportFilter{BatchID: batchID})
+	if task.OutputType != "" {
+		t.Fatal("测试前置应未指定输出类型")
+	}
+	if err := s.CreateExportTask(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := s.GetExportTask(ctx, task.ID)
+	if got.OutputType != store.ExportOutputZIP {
+		t.Fatalf("历史/默认任务应为 zip: %q", got.OutputType)
+	}
+	xlsx := taskForTest(t, s, "batch", "u2", store.ExportFilter{BatchID: batchID})
+	xlsx.OutputType = store.ExportOutputXLSX
+	if err := s.CreateExportTask(ctx, xlsx); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = s.GetExportTask(ctx, xlsx.ID)
+	if got.OutputType != store.ExportOutputXLSX {
+		t.Fatalf("含图片任务应保存 xlsx 输出类型: %q", got.OutputType)
+	}
+	bad := taskForTest(t, s, "batch", "u3", store.ExportFilter{BatchID: batchID})
+	bad.OutputType = "pdf"
+	if err := s.CreateExportTask(ctx, bad); err == nil {
+		t.Fatal("未知输出类型应拒绝")
+	}
+}
+
+func TestRetryExportTaskResetsDownloadReminder(t *testing.T) {
+	s, _, batchID, _ := newExportTaskStore(t)
+	ctx := context.Background()
+	task := taskForTest(t, s, "batch", "u1", store.ExportFilter{BatchID: batchID})
+	if err := s.CreateExportTask(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	claimed, _ := s.ClaimNextExportTask(ctx)
+	if err := s.FinishExportTask(ctx, claimed.ID, "succeeded", "/tmp/old.zip", "old.zip", 1, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkExportTaskDownloaded(ctx, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.ExecContext(ctx, `UPDATE export_tasks SET status='failed' WHERE id=?`, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RetryExportTask(ctx, task.ID, "u1", false); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := s.GetExportTask(ctx, task.ID)
+	if got.DownloadedAt != 0 {
+		t.Fatalf("重试必须重置旧下载已读状态: %+v", got)
+	}
+	claimed, _ = s.ClaimNextExportTask(ctx)
+	if err := s.FinishExportTask(ctx, claimed.ID, "succeeded", "/tmp/new.zip", "new.zip", 1, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	ready, err := s.CountReadyExportTasks(ctx, "u1")
+	if err != nil || ready != 1 {
+		t.Fatalf("重试生成新产物后应重新提醒: ready=%d err=%v", ready, err)
+	}
+}
