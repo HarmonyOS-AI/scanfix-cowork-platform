@@ -4629,7 +4629,7 @@ function renderAcceptance(_s) {
           <span class="mono" style="font-weight:400;font-size:12px;color:var(--sub)">默认筛选标签「第一批」，改筛选或清空可看全量</span></div>
         <div class="card-b" style="padding:0" id="accTableBox">
         ${tableHTML('accLib', isAdmin() ? [ACC_CHK, ...ACC_LIB_COLUMNS] : ACC_LIB_COLUMNS, pageRows, pf)}
-        <div style="padding:8px 12px;font-size:12px;color:var(--sub)">验收由平台方测试/管理员维护：点击库名进入库验收详情，可新建/编辑/闭环验收问题；详情页「更新验收情况」维护库验收状态。默认批次在「库与批次 · 同步」页的库编辑里确认。</div>
+        <div style="padding:8px 12px;font-size:12px;color:var(--sub)">验收由平台方测试/管理员维护：点击库名进入库验收详情，可新建/编辑/闭环验收问题；详情页「更新验收情况」维护库验收状态。默认批次在「库与批次」页的库编辑里确认。</div>
         </div>
         <div style="padding:2px 12px 10px" id="accPager">${pagerHTML(pf, sorted.length)}</div>
       </div>`);
@@ -5336,7 +5336,7 @@ LISTCOLS.admin_batches = { label: 'admin · 批次管理', columns: ADM_BATCH_CO
 // viewer 可看整页但只读（权限 G4）：写按钮全部隐藏（renderAdmin 内 ro 门）。
 async function pageAdmin() {
   const _s = PG._seq;
-  setNav('admin'); setCrumb('库与批次 · 同步');
+  setNav('admin'); setCrumb('库与批次');
   renderIntoS(_s, '<div class="empty">加载中…</div>');
   try {
     const [st, batches, groups, libs] = await Promise.all([
@@ -6201,7 +6201,7 @@ function pageGuide() {
   ${H('g-flow', '操作主流程（问题旅程）')}
     <table>
       <tr><th>步骤</th><th>谁</th><th>在哪操作</th><th>说明</th></tr>
-      <tr><td>1. 等数据</td><td>平台方</td><td>库与批次·同步</td><td>注册库与批次后平台定时拉取解析；新扫描分支自动注册+人工确认</td></tr>
+      <tr><td>1. 等数据</td><td>平台方</td><td>库与批次</td><td>注册库与批次后平台定时拉取解析；新扫描分支自动注册+人工确认</td></tr>
       <tr><td>2. 确认问题</td><td>开发</td><td>批次 → 白盒问题</td><td>逐条判定是/非问题，填类型/等级/根因/修复方案/相关资料（鸿蒙官方文档等证据）</td></tr>
       <tr><td>3. 执行用例</td><td>测试→开发</td><td>批次 → 白盒Demo/黑盒/灰盒</td><td>测试填执行结果与现象（可传图片）；开发确认「库问题/用例问题/非问题」；不通过可转出/关联问题</td></tr>
       <tr><td>4. 修复</td><td>开发</td><td>详情页 → 修复轮次</td><td>每轮修复登记方案/结果/关联 issue 与 PR 链接；修复分支推扫描仓后平台聚合修复组</td></tr>

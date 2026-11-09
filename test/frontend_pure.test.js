@@ -1216,3 +1216,14 @@ test('导航：修复确认/PR 评审与待办统一红色数字气泡', () => {
   assert.ok(!badgeFn.includes('待确认`'));
   assert.ok(!badgeFn.includes('待评审`'));
 });
+
+test('导航：侧栏适度收窄，管理入口统一命名为库与批次', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, '..', 'web', 'css', 'app.css'), 'utf8');
+  assert.ok(css.includes('.side{width:184px;'));
+  assert.ok(html.includes('title="库与批次"'));
+  assert.ok(!html.includes('库与批次 · 同步'));
+  assert.ok(SRC.includes("setCrumb('库与批次')"));
+  assert.ok(!SRC.includes('库与批次 · 同步'));
+  assert.ok(!SRC.includes('库与批次·同步'));
+});
