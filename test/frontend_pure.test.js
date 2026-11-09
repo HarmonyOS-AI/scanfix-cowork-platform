@@ -1227,3 +1227,11 @@ test('导航：侧栏适度收窄，管理入口统一命名为库与批次', ()
   assert.ok(!SRC.includes('库与批次 · 同步'));
   assert.ok(!SRC.includes('库与批次·同步'));
 });
+
+test('PR 评审页：会话首次进入默认筛选评审中，待办口径和清空逻辑不受影响', () => {
+  assert.ok(SRC.includes("PG.prFilter = PG.prFilter || { library_id: '', lib_type: '', vendor: '', tags: [], status: ['评审中'], result: [], branch: '', q: '', reviewer: '', sort: 'submitted_at', desc: true };"));
+  const box = makeSandbox();
+  vm.runInContext(extractFn(SRC, 'function prQueryFilter('), box);
+  const out = vm.runInContext('prQueryFilter("", {status:["评审中"]}, "tester")', box);
+  assert.deepEqual(Array.from(out.status), [], '显式空 hash 仍按原逻辑清空状态');
+});

@@ -4186,7 +4186,7 @@ function renderTestSuites(_s) {
 }
 
 // ==================== 9. 目标库 PR #/prs ====================
-PG.prFilter = PG.prFilter || { library_id: '', lib_type: '', vendor: '', tags: [], status: [], result: [], branch: '', q: '', reviewer: '', sort: 'submitted_at', desc: true };
+PG.prFilter = PG.prFilter || { library_id: '', lib_type: '', vendor: '', tags: [], status: ['评审中'], result: [], branch: '', q: '', reviewer: '', sort: 'submitted_at', desc: true };
 // PR_COLUMNS 目标库 PR 列定义
 const PR_COLUMNS = [
   { key: 'title', label: 'PR', sortable: true, thStyle: 'min-width:306px', sortVal: (p) => p.pr_title || p.pr_url, cls: 'desc-cell', title: (p) => p.pr_title || p.pr_url, render: (p) => `<div class="clamp2"><b>${esc(p.pr_title || p.pr_url)}</b></div><div class="mono" style="font-size:11px;word-break:break-all">${safeUrl(p.pr_url) ? `<a href="${esc(p.pr_url)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">${esc(p.pr_url.replace(/^https?:\/\//, ''))}</a>` : esc(p.pr_url)}</div>` },
