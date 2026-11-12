@@ -3,16 +3,18 @@ package gitfetch
 
 import "testing"
 
-// TestFilterDatedBranches 只保留结尾带合法 MMDD 的分支（分隔符 _/-/空格）。
+// TestFilterDatedBranches 只保留结尾带合法 MMDD 的分支（分隔符 _/-/空格），并排除 APP_ 应用工程分支。
 func TestFilterDatedBranches(t *testing.T) {
 	in := []string{"br_rnoh0.72_0824", "master_0908", "br_3.27-0909", "master", "fix_0.72",
-		"br_x_1332",  // 13 月非法
-		"br_x_0230",  // 合法
-		"br_x_0231x", // 日期段后还有字符，不匹配结尾
-		"0824",       // 纯数字无分隔符，不匹配
+		"APP_demo_0101",   // APP_ 是应用工程分支，不是三方库扫描批次
+		"myAPP_demo_0101", // 仅排除开头 APP_，不误伤中间包含该文本的库分支
+		"br_x_1332",       // 13 月非法
+		"br_x_0230",       // 合法
+		"br_x_0231x",      // 日期段后还有字符，不匹配结尾
+		"0824",            // 纯数字无分隔符，不匹配
 	}
 	got := filterDatedBranches(in)
-	want := map[string]bool{"br_rnoh0.72_0824": true, "master_0908": true, "br_3.27-0909": true, "br_x_0230": true}
+	want := map[string]bool{"br_rnoh0.72_0824": true, "master_0908": true, "br_3.27-0909": true, "myAPP_demo_0101": true, "br_x_0230": true}
 	if len(got) != len(want) {
 		t.Fatalf("应留 %d 条，实际 %v", len(want), got)
 	}

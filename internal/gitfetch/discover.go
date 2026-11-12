@@ -46,8 +46,8 @@ var bareVerRe = regexp.MustCompile(`^(?:br_)?(\d+\.\d+(?:\.\d+)?)[-_]`)
 
 // treeProbe 仓结构探测接口（新仓走 GitCode contents API，已登记库走本地 mirror）。
 type treeProbe struct {
-	dirs    func(branch string) []string      // 包目录候选（全路径，如 packages/share_plus 或 GSYVideoPlayer）
-	hasScan func(branch, dir string) bool     // 该分支上 dir/.ohos-scan 是否有内容
+	dirs    func(branch string) []string  // 包目录候选（全路径，如 packages/share_plus 或 GSYVideoPlayer）
+	hasScan func(branch, dir string) bool // 该分支上 dir/.ohos-scan 是否有内容
 }
 
 // matchPkgBranch 结构驱动的多包识别：分支名（去日期段）含某包目录的 basename token，
@@ -280,10 +280,13 @@ func Discover(ctx context.Context, st *store.Store, gm *Manager, token, org, exc
 	return newLibs, newBatches, nil
 }
 
-// filterDatedBranches 过滤出结尾带合法 MMDD 日期的分支。
+// filterDatedBranches 过滤出结尾带合法 MMDD 日期的三方库扫描分支；APP_ 应用工程分支不登记为批次。
 func filterDatedBranches(branches []string) []string {
 	out := []string{}
 	for _, br := range branches {
+		if strings.HasPrefix(br, "APP_") {
+			continue
+		}
 		if mm := datedBranchRe.FindStringSubmatch(br); mm != nil && validMMDD(mm[1]) {
 			out = append(out, br)
 		}
