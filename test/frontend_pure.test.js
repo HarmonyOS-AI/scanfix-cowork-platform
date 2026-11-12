@@ -77,6 +77,7 @@ const code = [
   extractFn(SRC, 'function todoAge('),
   extractFn(SRC, 'function todoRoleOf('),
   extractFn(SRC, 'function todoGroupCollapsed('),
+  extractFn(SRC, 'async function pageTodos('),
   extractFn(SRC, 'function prQueryFilter('),
   extractFn(SRC, 'function caseNumColor('),
   extractFn(SRC, 'function ownerCell('),
@@ -114,7 +115,7 @@ function makeSandbox(overrides = {}) {
     ...overrides,
   });
   vm.runInContext(
-    code + '\nglobalThis.__f = { api, apiTodo, invalidateTodoCache, esc, jsStr, ptypeOptions, ptypeLabel, ptypeSelectHTML, addPtypeQuick, aliasName, batchLabelsText, dashAgg, tabDataKey, batchTabCount, pageSlice, fgCandItemsHTML, fmtTime, sha8, safeUrl, issueGroupBodyHTML, prAuthorCell, mbrColsFor, MBR_COLSETS, linkTargetRoute, goBack, scrollRestore, fgLinkTip, fmtTodoCount, todoAge, todoRoleOf, todoGroupCollapsed, prQueryFilter, caseNumColor, caseFullColor, ownerCell, statsQuery, loadMemberStats, pickAccBatch, accLibIssueStat, accLibLatestAt, accOwnerOptions, accDefaultFilter, accLibFilterMatch, accIssueTypeTag, accCaseLine, accDemoTab, accCustomOpts, accAccByCell, accFieldVal, accCaseDatalist, canAccEdit, accStatusTag, tag };',
+    code + '\nglobalThis.__f = { api, apiTodo, invalidateTodoCache, esc, jsStr, ptypeOptions, ptypeLabel, ptypeSelectHTML, addPtypeQuick, aliasName, batchLabelsText, dashAgg, tabDataKey, batchTabCount, pageSlice, fgCandItemsHTML, fmtTime, sha8, safeUrl, issueGroupBodyHTML, prAuthorCell, mbrColsFor, MBR_COLSETS, linkTargetRoute, goBack, scrollRestore, fgLinkTip, fmtTodoCount, todoAge, todoRoleOf, todoGroupCollapsed, pageTodos, prQueryFilter, caseNumColor, caseFullColor, ownerCell, statsQuery, loadMemberStats, pickAccBatch, accLibIssueStat, accLibLatestAt, accOwnerOptions, accDefaultFilter, accLibFilterMatch, accIssueTypeTag, accCaseLine, accDemoTab, accCustomOpts, accAccByCell, accFieldVal, accCaseDatalist, canAccEdit, accStatusTag, tag };',
     ctx,
   );
   return ctx;
@@ -665,6 +666,40 @@ test('todoGroupCollapsed：默认首组展开其余收起，记忆值优先', ()
   assert.equal(todoGroupCollapsed(undefined, 5), true);
   assert.equal(todoGroupCollapsed(false, 3), false, '记忆展开优先于默认收起');
   assert.equal(todoGroupCollapsed(true, 0), true, '记忆收起优先于默认展开');
+});
+
+test('待办按类型真实渲染项目验收分组，并以页面 force 同步刷新角标', async () => {
+  const ctx = makeSandbox({
+    PG: { _seq: 1, todoGroup: 'type' },
+    setNav: () => {}, setCrumb: () => {}, isAdmin: () => false,
+    fItem: (label, control) => `${label}${control}`,
+    pageError: (err) => { throw err; },
+  });
+  const items = [
+    { type: 'F1', title: '验收反馈待复核', link: '#/acceptance/L1', library_id: 'L1', library_name: '库一', first_seen_at: 100 },
+    { type: 'F2', title: '验收反馈待补充', link: '#/acceptance/L1', library_id: 'L1', library_name: '库一', first_seen_at: 200 },
+  ];
+  ctx.apiTodo = async (path) => {
+    if (path.startsWith('/api/todos/summary')) return {
+      summary: { by_type: { F1: 1, F2: 1 }, open_total: 2, today_new: 0, today_done: 0 },
+      type_names: { F1: '验收反馈待复核', F2: '验收反馈待补充' },
+    };
+    if (path.includes('status=resolved')) return { items: [], total: 0 };
+    if (path.startsWith('/api/todos?x=1')) return { items, total: 2 };
+    throw new Error('未预期的待办请求：' + path);
+  };
+  ctx.api = async () => [{ id: 'L1', name: '库一' }];
+  const badgeForce = [];
+  ctx.refreshTodoBadge = async (force) => { badgeForce.push(force); };
+  let html = '';
+  ctx.renderIntoS = (_seq, value) => { html = value; };
+
+  await ctx.__f.pageTodos(true);
+  assert.ok(html.includes('验收反馈待复核') && html.includes('验收反馈待补充'), 'F1/F2 分组与条目必须真实渲染');
+  assert.deepEqual(badgeForce, [true], '手动刷新应把 force=true 传给角标');
+
+  await ctx.__f.pageTodos();
+  assert.deepEqual(badgeForce, [true, false], '普通进入待办页也应刷新角标且不绕过短缓存');
 });
 
 test('prQueryFilter：库+评审人=我+状态 应用；先清旧筛选（保留排序），空查询也复位', () => {

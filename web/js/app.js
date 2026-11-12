@@ -1022,6 +1022,7 @@ async function pageTodos(force = false) {
       apiTodo('/api/todos?x=1' + qs, force),
       apiTodo('/api/todos?status=resolved&page_size=500', force),
       api('/api/libraries').catch(() => []),
+      refreshTodoBadge(force), // 页面实时重算后同步侧栏/铃铛，避免验收等待办已出现但角标仍是旧值
     ]);
     const sm = smD.summary, typeNames = smD.type_names || {};
     PG.todoGroup = PG.todoGroup || 'type';
@@ -1039,7 +1040,7 @@ async function pageTodos(force = false) {
     // 分组：type=按类型（D5/D6 回退置顶）；lib=按库；day=按首次欠账日期（前端本地时区，与 by_day 服务端时区脱钩）
     let groups = [];
     if (group === 'type') {
-      const order = ['D5','D6','D2','D4','D3','T2','T1','R1','R2'];
+      const order = ['D5','D6','D2','D4','D3','T2','T1','R1','R2','F1','F2'];
       groups = order.filter((t) => (sm.by_type || {})[t]).map((t) => [
         typeNames[t] || t, items.filter((it) => it.type === t)]);
     } else if (group === 'lib') {
