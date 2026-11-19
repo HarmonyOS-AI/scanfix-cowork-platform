@@ -867,6 +867,42 @@ test('统计请求竞态：旧成员响应不得覆盖新筛选，漏斗/矩阵�
 
 // ---------- 项目验收（#/acceptance）----------
 
+test('项目验收开发责任人：只显示平台姓名，不附带 GitCode 账户名', () => {
+  const box = aliasSandbox();
+  vm.runInContext(extractFn(SRC, 'function accDevOwnerName('), box);
+  assert.equal(vm.runInContext("accDevOwnerName('demo_gitcode')", box), '张示例');
+  assert.equal(vm.runInContext("accDevOwnerName('Zhang San')", box), '张三');
+  assert.equal(vm.runInContext("accDevOwnerName('张示例')", box), '张示例');
+  assert.equal(vm.runInContext("accDevOwnerName('nobody')", box), 'nobody');
+  assert.equal(vm.runInContext("accDevOwnerName('')", box), '—');
+  const vendor = aliasSandbox({ username: 'v1', role: 'dev', org: 'vendor', vendor_id: 'vend-a' });
+  vm.runInContext(extractFn(SRC, 'function accDevOwnerName('), vendor);
+  assert.equal(vm.runInContext("accDevOwnerName('demo_gitcode')", vendor), 'demo_gitcode', '供应商视角仍遵循全站原始账户名规则');
+});
+
+test('项目验收更新按钮：列表与详情均简称为「更新」', () => {
+  const start = SRC.indexOf('const ACC_LIB_COLUMNS =');
+  const columns = SRC.slice(start, SRC.indexOf('LISTCOLS.accLib', start));
+  const detail = extractFn(SRC, 'function accDetailPanel(');
+  const list = extractFn(SRC, 'function renderAcceptance(');
+  assert.ok(columns.includes('>更新</button>') && !columns.includes('>更新验收情况</button>'));
+  assert.ok(detail.includes('>更新</button>') && !detail.includes('>更新验收情况</button>'));
+  assert.ok(list.includes('详情页「更新」维护库验收状态'));
+});
+
+test('项目验收库名与默认批次：当前页内容撑宽，剩余空间不分配给两列', () => {
+  const start = SRC.indexOf('const ACC_LIB_COLUMNS =');
+  const columns = SRC.slice(start, SRC.indexOf('LISTCOLS.accLib', start));
+  const name = columns.split('\n').find((line) => line.includes("key: 'name'"));
+  const batch = columns.split('\n').find((line) => line.includes("key: 'batch'"));
+  assert.ok(name.includes("cls: 'lib-col'") && name.includes("thStyle: 'width:1%'"), name);
+  assert.ok(name.includes('style="white-space:nowrap"'), '库名应完整展示，避免 1% 宽度退成逐字换行');
+  assert.ok(batch.includes("thStyle: 'width:1%'"), batch);
+  const cell = extractFn(SRC, 'function accBatchCell(');
+  assert.ok(cell.includes('class="btag"') && cell.includes('width:max-content'), '批次应按当前页最长内容撑宽');
+  assert.ok(cell.includes('max-width:256px') && cell.includes('white-space:normal'), '批次含内边距总宽不得超过 280px，超出应折行');
+});
+
 test('pickAccBatch：库属性 default_batch_id 优先；未设置按 确认多>日期新>四类完整>创建新 挑显示候选', () => {
   const { pickAccBatch } = makeSandbox().__f;
   const bs = [

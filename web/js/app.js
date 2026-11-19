@@ -431,6 +431,13 @@ function aliasName(name) {
   const lg = PG.aliasByUser && PG.aliasByUser[k];
   return lg ? `${name}（${lg}）` : name;
 }
+// accDevOwnerName：项目验收的开发责任人只显示平台姓名，不附带 GitCode 账户名。
+function accDevOwnerName(name) {
+  if (!name) return '—';
+  if (isVendor()) return name;
+  const k = name.toLowerCase();
+  return (PG.aliasByLogin && PG.aliasByLogin[k]) || (PG.aliasByGit && PG.aliasByGit[k]) || name;
+}
 
 // FW_VERSIONS 框架版本候选（按库类型；分支命名不统一，datalist 仅作候选可自由输入）
 const FW_VERSIONS = {
@@ -4513,7 +4520,7 @@ function accBatchCell(l) {
   const set = (l.batches || []).find((b) => b.id === l.default_batch_id);
   const picked = set || pickAccBatch(l);
   const txt = picked ? esc(picked.branch_name) : '<span class="mono">—</span>';
-  return `<div style="min-width:0;font-size:12px">${txt}</div>`;
+  return `<div class="btag" style="min-width:0;width:max-content;max-width:256px;font-size:12px;white-space:normal">${txt}</div>`;
 }
 // accBatchPanelCell 库验收详情右栏「默认批次」（拍板 #21）：批次名可点击直达该库批次工作台 #/batch/{id}
 // （默认未设置时点击跳自动挑选的显示候选）；下方「切换批次」可搜索下拉列出该库全部批次，选中即跳转。
@@ -4552,16 +4559,16 @@ const ACC_COLUMNS = [
 LISTCOLS.acc = { label: '项目验收·问题', columns: ACC_COLUMNS.filter((c) => c.key !== '_act') };
 // ACC_LIB_COLUMNS 主列表列定义（库为行，问题聚合为计数列渐进披露；库名 .link 钻取详情——表格行本身不可点）。
 const ACC_LIB_COLUMNS = [
-  { key: 'name', label: '库名', sortable: true, sortVal: (l) => l.name, thStyle: 'width:200px', render: (l) => `<a class="link" href="javascript:void(0)" onclick="navGuard('#/acceptance/${l.id}')">${esc(l.name)}</a>` },
+  { key: 'name', label: '库名', sortable: true, sortVal: (l) => l.name, cls: 'lib-col', thStyle: 'width:1%', render: (l) => `<a class="link" style="white-space:nowrap" href="javascript:void(0)" onclick="navGuard('#/acceptance/${l.id}')">${esc(l.name)}</a>` },
   { key: 'ptype', label: '类型', sortable: true, sortVal: (l) => l.project_type || '', thStyle: 'width:70px', render: (l) => libTypeTag(l.project_type) },
   { key: 'tags', label: '标签', thStyle: 'width:130px', render: (l) => tagsHTML(l.tags) },
-  { key: 'batch', label: '默认批次', thStyle: 'width:180px', render: (l) => accBatchCell(l) },
-  { key: 'dev', label: '开发责任人', sortable: true, sortVal: (l) => l.dev_owner || '', thStyle: 'width:100px', render: (l) => l.dev_owner ? esc(aliasName(l.dev_owner)) : '<span class="mono">—</span>' },
+  { key: 'batch', label: '默认批次', thStyle: 'width:1%', render: (l) => accBatchCell(l) },
+  { key: 'dev', label: '开发责任人', sortable: true, sortVal: (l) => l.dev_owner || '', thStyle: 'width:100px', render: (l) => l.dev_owner ? esc(accDevOwnerName(l.dev_owner)) : '<span class="mono">—</span>' },
   { key: 'status', label: '验收状态', sortable: true, sortVal: (l) => ACC_STATUSES.indexOf(l.acc_status || '未验收'), thStyle: 'width:90px', render: (l) => accStatusTag(l.acc_status) },
   { key: 'accby', label: '测试验收人', sortable: true, sortVal: (l) => l.acc_by || '', thStyle: 'width:110px', render: (l) => accAccByCell(l) },
   { key: 'issues', label: '问题(未闭环/总)', sortable: true, sortVal: (l) => accLibIssueStat(l).total, thStyle: 'width:110px', render: (l) => { const s = accLibIssueStat(l); return s.total ? `<span ${s.open ? 'style="color:var(--bad);font-weight:600"' : 'class="mono"'}>${s.open}</span><span class="mono">/${s.total}</span>` : '<span class="mono">—</span>'; } },
   { key: 'updated', label: '更新时间', sortable: true, sortVal: (l) => accLibLatestAt(l), thStyle: 'width:120px', cls: 'mono muted', render: (l) => { const at = accLibLatestAt(l); return at ? fmtTime(at) : '<span class="mono">—</span>'; } },
-  { key: '_act', label: '', always: true, render: (l) => canAccEdit() ? `<button class="btn btn-sm" onclick="openAccStatus('${l.id}')">更新验收情况</button>` : '' },
+  { key: '_act', label: '', always: true, render: (l) => canAccEdit() ? `<button class="btn btn-sm" onclick="openAccStatus('${l.id}')">更新</button>` : '' },
 ];
 LISTCOLS.accLib = { label: '项目验收·库', columns: ACC_LIB_COLUMNS.filter((c) => c.key !== '_act') };
 // ACC_CHK 勾选列（仅 admin 拼入列首；批量指派测试验收人用，拍板 #18；表头全选框=勾选当前筛选结果全部行，同工作台 DASH_CHK）。
@@ -4630,7 +4637,7 @@ function renderAcceptance(_s) {
           <span class="mono" style="font-weight:400;font-size:12px;color:var(--sub)">默认筛选标签「第一批」，改筛选或清空可看全量</span></div>
         <div class="card-b" style="padding:0" id="accTableBox">
         ${tableHTML('accLib', isAdmin() ? [ACC_CHK, ...ACC_LIB_COLUMNS] : ACC_LIB_COLUMNS, pageRows, pf)}
-        <div style="padding:8px 12px;font-size:12px;color:var(--sub)">验收由平台方测试/管理员维护：点击库名进入库验收详情，可新建/编辑/闭环验收问题；详情页「更新验收情况」维护库验收状态。默认批次在「库与批次」页的库编辑里确认。</div>
+        <div style="padding:8px 12px;font-size:12px;color:var(--sub)">验收由平台方测试/管理员维护：点击库名进入库验收详情，可新建/编辑/闭环验收问题；详情页「更新」维护库验收状态。默认批次在「库与批次」页的库编辑里确认。</div>
         </div>
         <div style="padding:2px 12px 10px" id="accPager">${pagerHTML(pf, sorted.length)}</div>
       </div>`);
@@ -4718,7 +4725,7 @@ function accDetailPanel(l) {
       ${kvRow('库名', `<b>${esc(l.name)}</b>`)}
       ${kvRow('类型', libTypeTag(l.project_type))}
       ${kvRow('标签', tagsHTML(l.tags))}
-      ${kvRow('开发责任人', l.dev_owner ? esc(aliasName(l.dev_owner)) : '<span class="mono">—</span>')}
+      ${kvRow('开发责任人', l.dev_owner ? esc(accDevOwnerName(l.dev_owner)) : '<span class="mono">—</span>')}
       ${kvRow('测试责任人', l.test_owner ? esc(aliasName(l.test_owner)) : '<span class="mono">—</span>')}
       ${kvRow('默认批次', accBatchPanelCell(l))}
       ${kvRow('验收状态', accStatusTag(l.acc_status))}
@@ -4728,7 +4735,7 @@ function accDetailPanel(l) {
     </div>
     ${canAccEdit()
       ? `<div style="margin-top:12px;display:flex;gap:8px">
-          <button class="btn btn-pri btn-sm" onclick="openAccStatus('${l.id}')">更新验收情况</button>
+          <button class="btn btn-pri btn-sm" onclick="openAccStatus('${l.id}')">更新</button>
           <button class="btn btn-sm" onclick="openAccNewIssue('${l.id}')">+ 新建验收问题</button></div>`
       : `<div class="hint" style="margin-top:12px">验收由平台方测试/管理员维护，当前账号只读。</div>`}
     </div></div>`;
