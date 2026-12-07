@@ -1,6 +1,6 @@
 // 白盒问题解析：review 优先（review/current/manifest.json → runs/<id>/stages/review-findings.json
-// 索引 → stages/findings/review-finding-*.json 单条），crash/malfunction 各 run 的
-// stages/findings/index.json 兜底（多 run 取目录名排序最后者；crash 与 malfunction 都取，按 id 去重）。
+// 索引 → stages/findings/review-finding-*.json 单条），crash/malfunction/fault-analysis 各 run 的
+// stages/findings/index.json 兜底（多 run 取目录名排序最后者；各扫描器按 id 去重）。
 // manifest 里 run_path 是扫描机绝对路径，一律只用 review_run_id 拼相对路径。
 package parser
 
@@ -19,7 +19,7 @@ type reviewManifest struct {
 	ReviewRunID string `json:"review_run_id"`
 }
 
-// reviewIndex review-findings.json / crash|malfunction findings index.json 的索引结构。
+// reviewIndex review-findings.json / crash|malfunction|fault-analysis findings index.json 的索引结构。
 type reviewIndex struct {
 	Findings []struct {
 		ID          string `json:"id"`
@@ -29,13 +29,15 @@ type reviewIndex struct {
 	} `json:"findings"`
 }
 
-// findingDoc 单条 Finding JSON（review 单条与 crash/malfunction 单条同构，后者少 _review）。
+// findingDoc 单条 Finding JSON（review 单条与 crash/malfunction/fault-analysis 单条同构，后者少 _review）。
 type findingDoc struct {
 	ID                string `json:"id"`
 	Title             string `json:"title"`
 	Description       string `json:"description"`
+	ActualBehavior    string `json:"actual_behavior"`
 	ProblemType       string `json:"problem_type"`
 	ChecklistCategory string `json:"checklist_category"`
+	FaultPattern      string `json:"fault_pattern"`
 	PrimaryLocation   struct {
 		File   string `json:"file"`
 		Line   int    `json:"line"`
@@ -100,11 +102,11 @@ func parseReview(r *reader) ([]store.FindingIngest, bool, error) {
 	return items, true, nil
 }
 
-// parseScanFallback 兜底：crash/ 与 malfunction/ 下各取目录名排序最后的 run 的 findings/index.json。
+// parseScanFallback 兜底：crash/、malfunction/ 与 fault-analysis/ 下各取目录名排序最后的 run 的 findings/index.json。
 func parseScanFallback(r *reader) ([]store.FindingIngest, error) {
 	seen := map[string]bool{}
 	out := []store.FindingIngest{}
-	for _, scanner := range []string{"crash", "malfunction"} {
+	for _, scanner := range []string{"crash", "malfunction", "fault-analysis"} {
 		files, err := r.ls(".ohos-scan/" + scanner)
 		if err != nil {
 			return nil, err
@@ -148,7 +150,8 @@ func parseScanFallback(r *reader) ([]store.FindingIngest, error) {
 			seen[e.ID] = true
 			it := store.FindingIngest{FindingKey: e.ID, Title: e.Title, ProblemType: normProblemType(e.ProblemType)}
 			if it.ProblemType == "" {
-				it.ProblemType = scanner
+				// fault-analysis 同时包含 crash/malfunction，目录名不能作为缺省问题类型。
+				it.ProblemType = normProblemType(scanner)
 			}
 			if e.File != "" {
 				// 清单式 file 通常是裸文件名（相对 stages/findings/），带路径的按相对 stages/ 兜底
@@ -194,10 +197,16 @@ func mergeFindingDoc(it *store.FindingIngest, docRaw []byte) {
 		it.ProblemType = pt
 	}
 	it.ChecklistCategory = doc.ChecklistCategory
+	if it.ChecklistCategory == "" {
+		it.ChecklistCategory = doc.FaultPattern
+	}
 	it.File = doc.PrimaryLocation.File
 	it.Line = doc.PrimaryLocation.Line
 	it.Symbol = doc.PrimaryLocation.Symbol
 	it.Description = doc.Description
+	if it.Description == "" {
+		it.Description = doc.ActualBehavior
+	}
 	it.Raw = string(docRaw)
 }
 

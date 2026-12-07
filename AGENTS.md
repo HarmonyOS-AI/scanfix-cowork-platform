@@ -162,7 +162,7 @@ export_tasks / ai_merge_verdicts / audit_log / schema_migrations
 
 主要输入：
 
-- **白盒问题**：优先 `.ohos-scan/review/current/manifest.json`，只用其中 `review_run_id` 拼相对路径 `review/runs/<id>/`，再读 `stages/review-findings.json` 和 `stages/findings/review-finding-*.json`；crash/malfunction 的 findings index 作兜底。扫描机绝对路径不能直接使用。
+- **白盒问题**：优先 `.ohos-scan/review/current/manifest.json`，只用其中 `review_run_id` 拼相对路径 `review/runs/<id>/`，再读 `stages/review-findings.json` 和 `stages/findings/review-finding-*.json`；crash/malfunction/fault-analysis 的 findings index 作兜底（每个扫描器取最新 run、按 id 去重）。fault-analysis 单条的 `fault_pattern` 回填问题类别、`actual_behavior` 回填描述；缺失 `problem_type` 时不得把目录名写成非法枚举。扫描机绝对路径不能直接使用。
 - Finding 单条含 `defect_kind`、`checklist_category`、`primary_location`、症状/预期/实际、`root_cause+call_chain`、`verification`、`fix_plan`；复核后的 `evidence_level` 在 `_review` 子对象。Finding id 两位/三位编号混用，不要自行规整。
 - **白盒 Demo**：仓库根 `bug_demo/`，兼容 `bug-demo-cases/index.json + items/*.json`、`data/testCases.ts + chunk_*.ts`、单文件 `data/cases.ts`、`src/whiteboxCases.ts`、`src/cases/caseMeta.ts`。key 为 `BUG-DEMO-{problem_type}-{finding_id}`。HAP 可在 `bug_demo/` 或 `outputs/`，排除 `.bug_demo.building-*`。
 - **黑盒**：`.ohos-scan/test-cases.json`（suite→modules→test_cases）和 `demo-gen.json`。`statistics.wiredCases` 是计数，不是列表。

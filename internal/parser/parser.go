@@ -89,7 +89,7 @@ func ParseBatch(ctx context.Context, st *store.Store, gm *gitfetch.Manager, m *g
 		}
 	}
 
-	// 1. 白盒问题（review 优先，crash/malfunction 兜底）；解析成功即入库（含空集）——空集也要触发收敛软删，保证只留当前产物有效集
+	// 1. 白盒问题（review 优先，crash/malfunction/fault-analysis 兜底）；解析成功即入库（含空集）——空集也要触发收敛软删，保证只留当前产物有效集
 	findings, err := ParseWhitebox(r)
 	if err != nil {
 		fail("whitebox", err)
