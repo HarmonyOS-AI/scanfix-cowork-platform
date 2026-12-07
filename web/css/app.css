@@ -59,6 +59,12 @@ tr:hover td{background:#fafbfc}
 .t-indigo{background:#e0e7ff;color:#4f46e5}
 .t-pri{background:var(--pri-bg);color:var(--pri)}.t-purple{background:var(--purple-bg);color:var(--purple)}
 .t-teal{background:#ccfbf1;color:#0f766e}
+/* 非语义标签配色盘（2026-12-01 标签多样化，app.js TAG_PALETTE 哈希取色）：
+   避开蓝（链接）/框架色（RN青 t-teal、Flutter紫 t-purple、SDK靛蓝 t-indigo）/语义色（高橙 t-warn、第一批绿 t-ok、第二批蓝灰 t-slate）/错误红 t-bad */
+.t-rose{background:#ffe4e6;color:#be123c}
+.t-pink{background:#fce7f3;color:#be185d}
+.t-lime{background:#ecfccb;color:#4d7c0f}
+.t-sand{background:#f0e6d2;color:#7a5c3e}
 .btn{border:1px solid var(--line);background:#fff;border-radius:6px;padding:5px 14px;cursor:pointer;font-size:13px}
 .btn:hover{border-color:var(--pri);color:var(--pri)}
 .btn-pri{background:var(--pri);color:#fff;border-color:var(--pri)}

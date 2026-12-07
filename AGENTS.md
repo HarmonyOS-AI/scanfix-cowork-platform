@@ -304,6 +304,20 @@ SCANFIX_BASE=http://localhost:8082 python3 test-report/e2e.py
 ./build-linux.sh --push-config --regen-cert --restart  # 换 IP/证书 SAN 后重签
 ```
 
+GitHub 推送固定使用本机凭据和既有代理，不要改成直连或切换 HTTP 版本；凭据不得打印、写入 remote URL 或保存到仓库：
+
+```bash
+CRED=$(printf 'protocol=https\nhost=github.com\n\n' | git credential fill 2>/dev/null) || exit 1
+USERNAME=$(printf '%s\n' "$CRED" | sed -n 's/^username=//p')
+PASSWORD=$(printf '%s\n' "$CRED" | sed -n 's/^password=//p')
+if [ -z "$USERNAME" ] || [ -z "$PASSWORD" ]; then echo 'GitHub 凭据不可用'; exit 1; fi
+AUTH=$(printf '%s' "$USERNAME:$PASSWORD" | base64 | tr -d '\n')
+GIT_TERMINAL_PROMPT=0 git -c credential.helper= \
+  -c http.https://github.com/.proxy=http://127.0.0.1:7897 \
+  -c https.https://github.com/.proxy=http://127.0.0.1:7897 \
+  -c http.extraHeader="Authorization: Basic $AUTH" push origin main
+```
+
 - 默认生产机为 **203.0.113.10**，老机 `203.0.113.11` 已停用。远端目录 `/opt/scanfix/`，systemd 服务 `scanfix`，运行用户 `admin`，服务端口 `:8081`。
 - **生产部署以 `build-linux.sh` 为准**。`build-linux.ps1` 仍保留旧服务器默认值和不同的本地配置/私钥路径；Windows 使用时必须显式核对并覆盖参数，不能直接沿用其默认值。
 - 部署私钥和生产配置默认在本机 `.codebuddy/scanfix/`，均不得提交。`--push` 前迁移门禁只读取远端 `schema_migrations` 台账并预告待应用迁移；`--skip-migration-gate` 仅用于明确需要跳过的场景。

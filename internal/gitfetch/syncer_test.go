@@ -205,3 +205,49 @@ func TestMirrorDir(t *testing.T) {
 		t.Errorf("mirrorDir = %q", got)
 	}
 }
+
+// TestRunLibraryAsyncMutexAndTimeout 手动单库任务：同库不可重入，超时向工作函数传取消，结束后允许再次触发。
+func TestRunLibraryAsyncMutexAndTimeout(t *testing.T) {
+	s := NewSyncer(nil, nil, 0, 40*time.Millisecond, 1, "", "", "", false, false)
+	started := make(chan struct{})
+	done := make(chan error, 1)
+	run := func(ctx context.Context, lib store.Library) error {
+		close(started)
+		<-ctx.Done()
+		done <- ctx.Err()
+		return ctx.Err()
+	}
+	lib := store.Library{ID: "lib1", Name: "demo"}
+	if !s.runLibraryAsync(lib, run) {
+		t.Fatal("首次单库同步应启动成功")
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("单库同步未启动")
+	}
+	if s.runLibraryAsync(lib, run) {
+		t.Fatal("同库已有任务时不得重复启动")
+	}
+	select {
+	case err := <-done:
+		if err != context.DeadlineExceeded {
+			t.Fatalf("任务应在统一超时后取消，实际 %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("任务未按 roundTimeout 超时取消")
+	}
+	deadline := time.Now().Add(time.Second)
+	for {
+		if _, running := s.libRunning.Load(lib.ID); !running {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("任务结束后未释放单库锁")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if !s.runLibraryAsync(lib, func(context.Context, store.Library) error { return nil }) {
+		t.Fatal("锁释放后应允许再次同步")
+	}
+}

@@ -40,11 +40,12 @@ type Syncer struct {
 	// AfterSync 全量同步末尾钩子（PR 自动拉取等），nil 跳过。
 	AfterSync func(ctx context.Context)
 
-	running   atomic.Bool
-	mu        sync.Mutex
-	lastRunAt int64
-	lastErr   string
-	dailyTime string // 每天定点调度（HH:MM；非空取代 interval 周期）
+	running    atomic.Bool
+	libRunning sync.Map // library_id → struct{}：手动单库任务互斥，完成/超时后释放
+	mu         sync.Mutex
+	lastRunAt  int64
+	lastErr    string
+	dailyTime  string // 每天定点调度（HH:MM；非空取代 interval 周期）
 }
 
 // NewSyncer 创建同步调度器。roundTimeout<=0 时默认 2 小时（300+ 库全量一轮远超原 30min）。
@@ -167,6 +168,27 @@ func (s *Syncer) RunAsync() bool {
 	return true
 }
 
+// RunLibraryAsync 异步触发手动单库同步；同库已有手动任务时返回 false。
+// 与全量同步共用 roundTimeout，避免 goroutine 与批次 syncing 状态永久悬挂。
+func (s *Syncer) RunLibraryAsync(lib store.Library) bool {
+	return s.runLibraryAsync(lib, s.SyncLibrary)
+}
+
+func (s *Syncer) runLibraryAsync(lib store.Library, run func(context.Context, store.Library) error) bool {
+	if _, loaded := s.libRunning.LoadOrStore(lib.ID, struct{}{}); loaded {
+		return false
+	}
+	go func() {
+		defer s.libRunning.Delete(lib.ID)
+		ctx, cancel := context.WithTimeout(context.Background(), s.roundTimeout)
+		defer cancel()
+		if err := run(ctx, lib); err != nil {
+			slog.Error("单库同步失败", "library", lib.Name, "err", err.Error())
+		}
+	}()
+	return true
+}
+
 // RunOnce 同步全部库（并发上限内并行，库内批次串行）。
 func (s *Syncer) RunOnce(ctx context.Context) error {
 	libs, err := s.st.ListLibraries(ctx, store.LibScope{})
@@ -223,7 +245,7 @@ func (s *Syncer) effectiveAuthorWhitelist(ctx context.Context, lib store.Library
 }
 
 // SyncLibrary 手动单库同步（API 触发）：force=true——即使 head 未变也强制重解析产物
-//（解析器升级/数据修复后需要全量重刷的场景走这里）。
+// （解析器升级/数据修复后需要全量重刷的场景走这里）。
 func (s *Syncer) SyncLibrary(ctx context.Context, lib store.Library) error {
 	return s.syncLibrary(ctx, lib, true)
 }

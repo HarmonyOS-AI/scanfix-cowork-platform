@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"log/slog"
 	"net/http"
 
@@ -106,11 +105,10 @@ func (s *Server) syncLibrary(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "库不存在")
 		return
 	}
-	go func() {
-		if err := s.sync.SyncLibrary(context.Background(), *lib); err != nil {
-			slog.Error("单库同步失败", "library", lib.Name, "err", err.Error())
-		}
-	}()
+	if !s.sync.RunLibraryAsync(*lib) {
+		writeErr(w, 409, "该库同步正在进行中")
+		return
+	}
 	s.st.Audit(r.Context(), auth.FromContext(r.Context()).Username, "sync_library", "library", lib.ID, nil)
 	writeJSON(w, 202, map[string]string{"status": "started"})
 }

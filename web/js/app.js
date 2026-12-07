@@ -460,10 +460,20 @@ function libTypeTag(t) {
   const cls = { rn: 't-teal', flutter: 't-purple', sdk: 't-indigo' }[t] || 't-gray';
   return tag(cls, (t || '').toUpperCase());
 }
+// TAG_PALETTE 非语义标签配色盘（2026-12-01 标签多样化）：按标签名哈希稳定取色，同名标签全站同色。
+// 选色避开：蓝色（链接/t-pri）、框架类型色（RN=t-teal 青 / Flutter=t-purple 紫 / SDK=t-indigo 靛蓝）、
+// 既有语义色（高=t-warn 橙 / 第一批=t-ok 绿 / 第二批=t-slate 蓝灰）与错误红（t-bad）。
+const TAG_PALETTE = ['t-rose', 't-pink', 't-lime', 't-sand'];
+// tagColorCls 字符串哈希（×31 累加，>>>0 保无符号）→ 配色盘取模；纯函数，供前端测试抽取。
+function tagColorCls(t) {
+  let h = 0;
+  for (let i = 0; i < t.length; i++) h = (h * 31 + t.charCodeAt(i)) >>> 0;
+  return TAG_PALETTE[h % TAG_PALETTE.length];
+}
 function tagsHTML(tags) {
   const arr = (tags || '').split(',').map((t) => t.trim()).filter(Boolean);
-  // 语义色（2026-10-23 颜色区分）：优先级（含「高」）=橙、第一批=绿、第二批=蓝灰、其他=灰；窄容器长组合自动换行
-  const cls = (t) => t.includes('高') ? 't-warn' : t.includes('一批') ? 't-ok' : t.includes('二批') ? 't-slate' : 't-gray';
+  // 语义色（2026-10-23 颜色区分）：优先级（含「高」）=橙、第一批=绿、第二批=蓝灰；其余按哈希取配色盘色（2026-12-01）；窄容器长组合自动换行
+  const cls = (t) => t.includes('高') ? 't-warn' : t.includes('一批') ? 't-ok' : t.includes('二批') ? 't-slate' : tagColorCls(t);
   return arr.length ? `<div class="btags" style="max-width:110px">${arr.map((t) => `<span class="tag ${cls(t)}">${esc(t)}</span>`).join('')}</div>` : '<span class="mono">—</span>';
 }
 // ---- 归属方（库的供应商归属；一等属性：所有按库展示的列表统一有「归属方」列 + 筛选） ----
@@ -4062,9 +4072,9 @@ async function pageAllFindings() {
 
 // ==================== 8. 验证测试集 #/testsuites ====================
 PG.tsBatch = PG.tsBatch || '';
-async function allBatches() {
-  // 全部批次：服务端一次聚合返回（含 library_name/library_type）
-  return await api('/api/batches');
+async function allBatches(libID) {
+  // 默认取全部批次；单库同步轮询只取当前库，避免反复传输全量批次。
+  return await api(libID ? '/api/libraries/' + encodeURIComponent(libID) + '/batches' : '/api/batches');
 }
 // TS_COLUMNS 验证测试集用例列定义（行内编辑器 colspan 取可见列数）
 const TS_COLUMNS = [
@@ -5317,6 +5327,7 @@ const ADM_COLUMNS = [
     ? `<span class="mono">${l._bs.length} 批</span> ${l._failed ? tag('t-bad', `失败 ${l._failed}/${l._bs.length}`) : syncStatusTag(l._sync)}` : '<span class="mono">无批次</span>' },
   { key: 'last_sync', label: '上次同步', sortable: true, sortVal: (l) => l._lastSync || 0, cls: 'mono muted', render: (l) => fmtTime(l._lastSync) },
   { key: '_act', label: '', always: true, render: (l) => isViewer() ? '' : `
+    <button class="btn btn-sm" title="${l._bs.length ? '同步该库全部批次并强制重解析产物' : '该库暂无批次'}" ${!l._bs.length || (PG.admSyncJobs && PG.admSyncJobs[l.id]) || l._bs.some((b) => b.sync_status === 'syncing') ? 'disabled' : ''} onclick="event.stopPropagation();runLibSync('${l.id}',this)">${(PG.admSyncJobs && PG.admSyncJobs[l.id]) || l._bs.some((b) => b.sync_status === 'syncing') ? '同步中' : '同步'}</button>
     <button class="btn btn-sm" onclick="event.stopPropagation();openAddBatch('${l.id}')">+ 批次</button>
     <button class="btn btn-sm" onclick="event.stopPropagation();openEditLib('${l.id}')">编辑</button>
     <button class="btn btn-sm" onclick="event.stopPropagation();delLib('${l.id}','${jsStr(l.name)}')">删除</button>` },
@@ -6113,6 +6124,48 @@ async function retryAllPrecheck() {
     setBtn(`预审中（共 ${r.count} 组）…`, true);
   } catch (err) {
     setBtn('重试失败，点击再试', false);
+    alert(err.message);
+  }
+}
+// runLibSync 单库强制同步：任务级防重入；只轮询当前库，完成/失败/离页/超时均清理定时器。
+async function runLibSync(libID, btn) {
+  const jobs = PG.admSyncJobs || (PG.admSyncJobs = {});
+  if (jobs[libID]) return;
+  const lib = (PG.admLibs || []).find((x) => x.id === libID);
+  const before = lib ? (lib._lastSync || 0) : 0;
+  const deadline = Date.now() + 10 * 60 * 1000;
+  const job = { timer: null };
+  jobs[libID] = job;
+  const onAdmin = () => (location.hash || '').startsWith('#/admin');
+  const stop = (refresh) => {
+    if (!jobs[libID]) return;
+    if (job.timer !== null) clearInterval(job.timer);
+    delete jobs[libID];
+    if (refresh && onAdmin()) pageAdmin();
+  };
+  if (btn) { btn.disabled = true; btn.textContent = '同步中…'; }
+  try {
+    await apiPost('/api/libraries/' + encodeURIComponent(libID) + '/sync');
+    let sawSyncing = false;
+    job.timer = setInterval(async () => {
+      if (!onAdmin()) { stop(false); return; }
+      if (Date.now() >= deadline) {
+        stop(false);
+        alert('单库同步等待超时，请稍后刷新查看结果');
+        pageAdmin();
+        return;
+      }
+      try {
+        const bs = (await allBatches(libID)).filter((b) => b.library_id === libID);
+        const running = bs.some((b) => b.sync_status === 'syncing');
+        sawSyncing = sawSyncing || running;
+        const latest = Math.max(before, ...bs.map((b) => b.last_synced_at || 0));
+        if (!running && (sawSyncing || latest > before)) stop(true);
+      } catch { stop(true); }
+    }, 3000);
+  } catch (err) {
+    delete jobs[libID];
+    if (btn) { btn.disabled = false; btn.textContent = '同步'; }
     alert(err.message);
   }
 }

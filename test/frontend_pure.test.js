@@ -46,6 +46,9 @@ const code = [
   extractFn(SRC, 'function apiTodo('),
   extractFn(SRC, 'async function api('),
   extractFn(SRC, 'function esc('),
+  extractLine(SRC, 'const TAG_PALETTE ='),
+  extractFn(SRC, 'function tagColorCls('),
+  extractFn(SRC, 'function tagsHTML('),
   extractLine(SRC, 'const jsStr ='),
   extractLine(SRC, 'const canDev ='),
   extractLine(SRC, 'const isVendor ='),
@@ -79,6 +82,7 @@ const code = [
   extractFn(SRC, 'function todoGroupCollapsed('),
   extractFn(SRC, 'async function pageTodos('),
   extractFn(SRC, 'function prQueryFilter('),
+  extractFn(SRC, 'async function runLibSync('),
   extractFn(SRC, 'function caseNumColor('),
   extractFn(SRC, 'function ownerCell('),
   extractFn(SRC, 'function caseFullColor('),
@@ -1305,4 +1309,197 @@ test('PR 评审页：会话首次进入默认筛选评审中，待办口径和�
   vm.runInContext(extractFn(SRC, 'function prQueryFilter('), box);
   const out = vm.runInContext('prQueryFilter("", {status:["评审中"]}, "tester")', box);
   assert.deepEqual(Array.from(out.status), [], '显式空 hash 仍按原逻辑清空状态');
+});
+
+// ---- 标签多样化配色（2026-12-01）：语义色保留，其余按哈希稳定取色，避开蓝/框架色 ----
+test('tagColorCls：非语义标签哈希取色稳定，配色盘避开蓝与框架类型色', () => {
+  const box = makeSandbox();
+  const palette = vm.runInContext('TAG_PALETTE', box);
+  assert.ok(Array.isArray(palette) && palette.length >= 3, '配色盘至少 3 色才谈得上多样化');
+  // 禁用色：蓝（链接 t-pri）、框架色（RN t-teal / Flutter t-purple / SDK t-indigo）、
+  // 语义色（高 t-warn / 第一批 t-ok / 第二批 t-slate）、错误红 t-bad、默认灰 t-gray
+  const banned = ['t-pri', 't-teal', 't-purple', 't-indigo', 't-warn', 't-ok', 't-slate', 't-bad', 't-gray'];
+  for (const c of palette) assert.ok(!banned.includes(c), `配色盘不得含禁用色 ${c}`);
+  const samples = ['1201-vodscan召回率', '1123高优', '回归', '长稳', '安全专项', 'P0', 'demo', '第三批', '性能', '兼容性'];
+  const colors = new Set();
+  for (const t of samples) {
+    const c1 = vm.runInContext(`tagColorCls(${JSON.stringify(t)})`, box);
+    const c2 = vm.runInContext(`tagColorCls(${JSON.stringify(t)})`, box);
+    assert.equal(c1, c2, `同一标签必须稳定同色: ${t}`);
+    assert.ok(palette.includes(c1), `${t} 取色必须落在配色盘内`);
+    colors.add(c1);
+  }
+  assert.ok(colors.size >= 3, `10 个样例标签至少散到 3 种颜色，实际 ${colors.size}`);
+});
+
+test('tagsHTML：语义色规则保留，非语义标签走配色盘且全站同色', () => {
+  const box = makeSandbox();
+  const html = vm.runInContext('tagsHTML("高1,第一批,第二批,1201-vodscan召回率")', box);
+  assert.ok(html.includes('tag t-warn">高1'), '含「高」仍为橙');
+  assert.ok(html.includes('tag t-ok">第一批'), '第一批仍为绿');
+  assert.ok(html.includes('tag t-slate">第二批'), '第二批仍为蓝灰');
+  const recallCls = vm.runInContext('tagColorCls("1201-vodscan召回率")', box);
+  assert.ok(html.includes(`tag ${recallCls}">1201-vodscan召回率`), '召回率标签用配色盘色');
+  assert.ok(!html.includes('t-gray'), '非语义标签不再一律浅灰');
+  // 空/纯空白输入仍回退占位符
+  assert.ok(vm.runInContext('tagsHTML("")', box).includes('—'));
+  assert.ok(vm.runInContext('tagsHTML(" , ")', box).includes('—'));
+  // XSS：标签文本必须转义
+  const xss = vm.runInContext('tagsHTML("<img src=x onerror=alert(1)>")', box);
+  assert.ok(!xss.includes('<img'), '标签文本必须 esc 转义');
+});
+
+test('标签配色盘 CSS 类齐全（app.css 与 TAG_PALETTE 契约）', () => {
+  const css = fs.readFileSync(path.join(__dirname, '..', 'web', 'css', 'app.css'), 'utf8');
+  const box = makeSandbox();
+  const palette = vm.runInContext('TAG_PALETTE', box);
+  for (const c of palette) assert.ok(css.includes(`.${c}{`), `app.css 缺少配色类 .${c}`);
+});
+
+
+// ---- 库与批次：单库同步入口 ----
+test('单库同步按钮：走单库接口、阻止展开行，同步期间禁用', async () => {
+  assert.ok(SRC.includes('event.stopPropagation();runLibSync'), '按钮点击不得触发展开批次行');
+  assert.ok(SRC.includes('!l._bs.length || (PG.admSyncJobs && PG.admSyncJobs[l.id])'), '无批次或本地任务进行中必须禁用');
+  assert.ok(SRC.includes("l._bs.some((b) => b.sync_status === 'syncing')"), '任一批次同步中必须禁用（不能受 failed 聚合优先级影响）');
+  let posted = '', tick, cleared = 0, refreshed = 0;
+  let batches = [{ library_id: 'lib/1', sync_status: 'syncing', last_synced_at: 100 }];
+  const btn = { disabled: false, textContent: '同步' };
+  const box = makeSandbox({
+    PG: { admLibs: [{ id: 'lib/1', _lastSync: 100 }] },
+    libID: 'lib/1', btn,
+    apiPost: async (p) => { posted = p; return { status: 'started' }; },
+    setInterval: (fn, ms) => { tick = fn; assert.equal(ms, 3000); return 7; },
+    clearInterval: (id) => { assert.equal(id, 7); cleared++; },
+    allBatches: async () => batches,
+    pageAdmin: () => { refreshed++; },
+    location: { hash: '#/admin' },
+  });
+  await vm.runInContext('runLibSync(libID, btn)', box);
+  assert.equal(posted, '/api/libraries/lib%2F1/sync');
+  assert.equal(btn.disabled, true);
+  assert.equal(btn.textContent, '同步中…');
+  await tick(); // 先观察到 syncing：即使 last_synced_at 尚未前进也不能提前结束
+  assert.equal(cleared, 0);
+  assert.equal(refreshed, 0);
+  batches = [{ library_id: 'lib/1', sync_status: 'ok', last_synced_at: 101 }];
+  await tick();
+  assert.equal(cleared, 1);
+  assert.equal(refreshed, 1);
+});
+
+test('单库同步：快速完成未观察到 syncing 时，按同步时间前进刷新', async () => {
+  let tick, cleared = 0, refreshed = 0;
+  const box = makeSandbox({
+    PG: { admLibs: [{ id: 'lib1', _lastSync: 100 }] },
+    libID: 'lib1', btn: null,
+    apiPost: async () => ({ status: 'started' }),
+    setInterval: (fn) => { tick = fn; return 9; },
+    clearInterval: () => { cleared++; },
+    allBatches: async () => [{ library_id: 'lib1', sync_status: 'ok', last_synced_at: 101 }],
+    pageAdmin: () => { refreshed++; },
+    location: { hash: '#/admin' },
+  });
+  await vm.runInContext('runLibSync(libID, btn)', box);
+  await tick();
+  assert.equal(cleared, 1);
+  assert.equal(refreshed, 1);
+});
+
+test('单库同步：接口失败恢复按钮并提示，不启动轮询', async () => {
+  let timerStarted = false, message = '';
+  const btn = { disabled: false, textContent: '同步' };
+  const box = makeSandbox({
+    PG: { admLibs: [{ id: 'lib1', _lastSync: 100 }] },
+    libID: 'lib1', btn,
+    apiPost: async () => { throw new Error('同步器未启用'); },
+    setInterval: () => { timerStarted = true; },
+    alert: (s) => { message = s; },
+  });
+  await vm.runInContext('runLibSync(libID, btn)', box);
+  assert.equal(timerStarted, false);
+  assert.equal(btn.disabled, false);
+  assert.equal(btn.textContent, '同步');
+  assert.equal(message, '同步器未启用');
+});
+
+test('单库同步：轮询失败停止等待并刷新，离开页面后不强制跳回', async () => {
+  let tick, cleared = 0, refreshed = 0;
+  const box = makeSandbox({
+    PG: { admLibs: [{ id: 'lib1', _lastSync: 100 }] },
+    libID: 'lib1', btn: null,
+    apiPost: async () => ({ status: 'started' }),
+    setInterval: (fn) => { tick = fn; return 11; },
+    clearInterval: () => { cleared++; },
+    allBatches: async () => { throw new Error('网络错误'); },
+    pageAdmin: () => { refreshed++; },
+    location: { hash: '#/dashboard' },
+  });
+  await vm.runInContext('runLibSync(libID, btn)', box);
+  await tick();
+  assert.equal(cleared, 1);
+  assert.equal(refreshed, 0, '离开 admin 页后不得强制跳回');
+});
+
+
+test('单库同步：轮询只请求当前库，并在页面重渲后保持防重入', async () => {
+  let posts = 0, tick, requested = '', refreshed = 0;
+  const box = makeSandbox({
+    PG: { admLibs: [{ id: 'lib1', _lastSync: 100 }] },
+    libID: 'lib1', btn: null,
+    apiPost: async () => { posts++; return { status: 'started' }; },
+    setInterval: (fn) => { tick = fn; return 1; },
+    clearInterval: () => {},
+    allBatches: async (id) => {
+      requested = id;
+      return [{ library_id: 'lib1', sync_status: 'ok', last_synced_at: 101 }];
+    },
+    pageAdmin: () => { refreshed++; },
+    location: { hash: '#/admin' },
+  });
+  await vm.runInContext('runLibSync(libID, btn)', box);
+  await vm.runInContext('runLibSync(libID, btn)', box);
+  assert.equal(posts, 1, '重渲或重复点击不得再次触发后端任务');
+  await tick();
+  assert.equal(requested, 'lib1', '轮询必须走单库批次接口');
+  assert.equal(refreshed, 1);
+});
+
+test('单库同步：等待超过 10 分钟停止轮询并刷新提示', async () => {
+  let now = 0, tick, cleared = 0, refreshed = 0, message = '';
+  const box = makeSandbox({
+    PG: { admLibs: [{ id: 'lib1', _lastSync: 100 }] },
+    libID: 'lib1', btn: null,
+    Date: { now: () => now },
+    apiPost: async () => ({ status: 'started' }),
+    setInterval: (fn) => { tick = fn; return 2; },
+    clearInterval: () => { cleared++; },
+    allBatches: async () => [{ library_id: 'lib1', sync_status: 'syncing', last_synced_at: 100 }],
+    pageAdmin: () => { refreshed++; },
+    alert: (s) => { message = s; },
+    location: { hash: '#/admin' },
+  });
+  await vm.runInContext('runLibSync(libID, btn)', box);
+  now = 10 * 60 * 1000;
+  await tick();
+  assert.equal(cleared, 1);
+  assert.equal(refreshed, 1);
+  assert.match(message, /超时/);
+});
+
+test('单库同步：离开 admin 页立即停止轮询且不再请求', async () => {
+  let tick, cleared = 0, reads = 0;
+  const box = makeSandbox({
+    PG: { admLibs: [{ id: 'lib1', _lastSync: 100 }] },
+    libID: 'lib1', btn: null,
+    apiPost: async () => ({ status: 'started' }),
+    setInterval: (fn) => { tick = fn; return 3; },
+    clearInterval: () => { cleared++; },
+    allBatches: async () => { reads++; return []; },
+    location: { hash: '#/dashboard' },
+  });
+  await vm.runInContext('runLibSync(libID, btn)', box);
+  await tick();
+  assert.equal(cleared, 1);
+  assert.equal(reads, 0);
 });
