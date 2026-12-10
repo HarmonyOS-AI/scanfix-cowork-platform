@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"scanfix/internal/db"
 	"scanfix/internal/store"
 )
 
@@ -249,5 +250,127 @@ func TestRunLibraryAsyncMutexAndTimeout(t *testing.T) {
 	}
 	if !s.runLibraryAsync(lib, func(context.Context, store.Library) error { return nil }) {
 		t.Fatal("锁释放后应允许再次同步")
+	}
+}
+
+func newSyncTaskSyncer(t *testing.T) *Syncer {
+	t.Helper()
+	d, err := db.Open(":memory:", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+	return NewSyncer(store.New(d), nil, time.Minute, time.Second, 1, "", "", "", false, false)
+}
+
+func TestSyncRejectsLibraryDuringFullSync(t *testing.T) {
+	s := newSyncTaskSyncer(t)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
+	s.AfterSync = func(context.Context) { close(started); <-release }
+	if !s.RunAsync() {
+		t.Fatal("空闲时应允许全量同步")
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("全量同步未启动")
+	}
+	if s.runLibraryAsync(store.Library{ID: "lib1", Name: "demo"}, func(context.Context, store.Library) error { return nil }) {
+		t.Error("全量同步期间不得启动单库同步")
+	}
+	close(release)
+	deadline := time.Now().Add(time.Second)
+	for s.running.Load() && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if s.running.Load() {
+		t.Fatal("全量同步结束后未释放运行状态")
+	}
+}
+
+func TestSyncRejectsFullDuringLibrarySync(t *testing.T) {
+	s := newSyncTaskSyncer(t)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
+	lib := store.Library{ID: "lib1", Name: "demo"}
+	if !s.runLibraryAsync(lib, func(context.Context, store.Library) error {
+		close(started)
+		<-release
+		return nil
+	}) {
+		t.Fatal("空闲时应允许单库同步")
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("单库同步未启动")
+	}
+	if s.RunAsync() {
+		t.Error("单库同步期间不得启动全量同步")
+	}
+	close(release)
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if _, running := s.libRunning.Load(lib.ID); !running {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("单库同步结束后未释放运行状态")
+}
+
+func TestSyncRejectsSecondLibraryDuringLibrarySync(t *testing.T) {
+	s := newSyncTaskSyncer(t)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
+	first := store.Library{ID: "lib1", Name: "first"}
+	second := store.Library{ID: "lib2", Name: "second"}
+	if !s.runLibraryAsync(first, func(context.Context, store.Library) error {
+		close(started)
+		<-release
+		return nil
+	}) {
+		t.Fatal("空闲时应允许首个单库同步")
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("首个单库同步未启动")
+	}
+	if s.runLibraryAsync(second, func(context.Context, store.Library) error { return nil }) {
+		t.Error("任一单库同步期间不得启动第二个单库同步")
+	}
+	close(release)
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if _, running := s.libRunning.Load(first.ID); !running {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if !s.runLibraryAsync(second, func(context.Context, store.Library) error { return nil }) {
+		t.Fatal("首个单库同步结束后应允许后续单库同步")
 	}
 }

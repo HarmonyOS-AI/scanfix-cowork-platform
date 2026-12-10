@@ -5327,7 +5327,7 @@ const ADM_COLUMNS = [
     ? `<span class="mono">${l._bs.length} 批</span> ${l._failed ? tag('t-bad', `失败 ${l._failed}/${l._bs.length}`) : syncStatusTag(l._sync)}` : '<span class="mono">无批次</span>' },
   { key: 'last_sync', label: '上次同步', sortable: true, sortVal: (l) => l._lastSync || 0, cls: 'mono muted', render: (l) => fmtTime(l._lastSync) },
   { key: '_act', label: '', always: true, render: (l) => isViewer() ? '' : `
-    <button class="btn btn-sm" title="${l._bs.length ? '同步该库全部批次并强制重解析产物' : '该库暂无批次'}" ${!l._bs.length || (PG.admSyncJobs && PG.admSyncJobs[l.id]) || l._bs.some((b) => b.sync_status === 'syncing') ? 'disabled' : ''} onclick="event.stopPropagation();runLibSync('${l.id}',this)">${(PG.admSyncJobs && PG.admSyncJobs[l.id]) || l._bs.some((b) => b.sync_status === 'syncing') ? '同步中' : '同步'}</button>
+    <button class="btn btn-sm" title="${l._bs.length ? '同步该库全部批次并强制重解析产物' : '该库暂无批次'}" ${syncTaskBusy() || !l._bs.length || l._bs.some((b) => b.sync_status === 'syncing') ? 'disabled' : ''} onclick="event.stopPropagation();runLibSync('${l.id}',this)">${syncTaskBusy() || l._bs.some((b) => b.sync_status === 'syncing') ? '同步中' : '同步'}</button>
     <button class="btn btn-sm" onclick="event.stopPropagation();openAddBatch('${l.id}')">+ 批次</button>
     <button class="btn btn-sm" onclick="event.stopPropagation();openEditLib('${l.id}')">编辑</button>
     <button class="btn btn-sm" onclick="event.stopPropagation();delLib('${l.id}','${jsStr(l.name)}')">删除</button>` },
@@ -5452,7 +5452,7 @@ function renderAdmin(_s) {
           <span class="mono" style="font-weight:400">${st.running ? '同步中…' : '空闲'} · 间隔 ${esc(st.interval || '')} · 上次 ${fmtTime(st.last_run_at)} · ${viewLibs.length} / ${libs.length} 库</span>
           <div class="spacer"></div>
           ${ro ? '' : `<button class="btn btn-sm" onclick="openAddLib()">+ 注册库</button>
-          <button class="btn btn-sm btn-pri" onclick="runSync()">立即同步</button>`}
+          <button class="btn btn-sm btn-pri" ${syncTaskBusy() ? 'disabled' : ''} onclick="runSync()">${syncTaskBusy() ? '同步中' : '立即同步'}</button>`}
         </div>
         ${PG.admCards.libs ? `<div class="card-b" style="padding:0">
           <div style="padding:10px 12px 0">
@@ -6129,6 +6129,7 @@ async function retryAllPrecheck() {
 }
 // runLibSync 单库强制同步：任务级防重入；只轮询当前库，完成/失败/离页/超时均清理定时器。
 async function runLibSync(libID, btn) {
+  if (syncTaskBusy()) { alert('全量同步或其他单库同步正在进行中，请等待完成'); return; }
   const jobs = PG.admSyncJobs || (PG.admSyncJobs = {});
   if (jobs[libID]) return;
   const lib = (PG.admLibs || []).find((x) => x.id === libID);
@@ -6169,7 +6170,12 @@ async function runLibSync(libID, btn) {
     alert(err.message);
   }
 }
+function syncTaskBusy() {
+  return !!(PG.admSt && PG.admSt.running) || Object.keys(PG.admSyncJobs || {}).length > 0;
+}
 async function runSync() {
+  if (syncTaskBusy()) { alert('已有同步任务进行中，请等待完成'); return; }
+  if (!confirm('确定开始全量同步？将拉取全部库的最新产物并同步增量数据，期间不能发起单库同步，可能耗时较长。')) return;
   try {
     await apiPost('/api/sync/run');
     if ((location.hash || '').startsWith('#/admin')) pageAdmin(); // 已跳页不盖新页

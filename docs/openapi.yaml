@@ -426,10 +426,11 @@ paths:
   /api/libraries/{id}/sync:
     post:
       tags: [同步]
-      summary: 单库同步（admin；异步。mirror 拉取 + 逐批次解析，不等全量同步）
+      summary: 单库同步（admin；异步。mirror 拉取 + 逐批次解析，不等全量同步；全量或任一单库任务进行中返回 409）
       responses:
         '202': { description: 已开始 }
         '404': { description: 库不存在 }
+        '409': { description: 全量或其他单库同步进行中 }
   /api/batches/{id}/reset-baseline:
     post:
       tags: [库与批次]

@@ -41,7 +41,8 @@ type Syncer struct {
 	AfterSync func(ctx context.Context)
 
 	running    atomic.Bool
-	libRunning sync.Map // library_id → struct{}：手动单库任务互斥，完成/超时后释放
+	taskMu     sync.Mutex // 全量与单库任务的启动门：两类任务不能并发启动
+	libRunning sync.Map   // library_id → struct{}：手动单库任务互斥，完成/超时后释放
 	mu         sync.Mutex
 	lastRunAt  int64
 	lastErr    string
@@ -146,9 +147,11 @@ func (s *Syncer) dailyLoop(ctx context.Context, hh, mm int) {
 	}
 }
 
-// RunAsync 异步触发一轮全量同步；已在跑时返回 false。
+// RunAsync 异步触发一轮全量同步；全量或任一手动单库任务在跑时返回 false。
 func (s *Syncer) RunAsync() bool {
-	if !s.running.CompareAndSwap(false, true) {
+	s.taskMu.Lock()
+	defer s.taskMu.Unlock()
+	if s.librarySyncRunning() || !s.running.CompareAndSwap(false, true) {
 		return false
 	}
 	go func() {
@@ -168,13 +171,29 @@ func (s *Syncer) RunAsync() bool {
 	return true
 }
 
-// RunLibraryAsync 异步触发手动单库同步；同库已有手动任务时返回 false。
+// librarySyncRunning 是否有手动单库任务；调用方持 taskMu 时与其他启动路径互斥。
+func (s *Syncer) librarySyncRunning() bool {
+	running := false
+	s.libRunning.Range(func(_, _ any) bool {
+		running = true
+		return false
+	})
+	return running
+}
+
+// RunLibraryAsync 异步触发手动单库同步；全量或任一手动单库任务在跑时返回 false。
+// 手动单库全局串行，避免多个 force 重解析任务把 SQLite 单写连接打满（生产曾因此阻塞业务写入）。
 // 与全量同步共用 roundTimeout，避免 goroutine 与批次 syncing 状态永久悬挂。
 func (s *Syncer) RunLibraryAsync(lib store.Library) bool {
 	return s.runLibraryAsync(lib, s.SyncLibrary)
 }
 
 func (s *Syncer) runLibraryAsync(lib store.Library, run func(context.Context, store.Library) error) bool {
+	s.taskMu.Lock()
+	defer s.taskMu.Unlock()
+	if s.running.Load() || s.librarySyncRunning() {
+		return false
+	}
 	if _, loaded := s.libRunning.LoadOrStore(lib.ID, struct{}{}); loaded {
 		return false
 	}

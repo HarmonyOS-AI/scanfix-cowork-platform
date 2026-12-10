@@ -106,7 +106,7 @@ func (s *Server) syncLibrary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.sync.RunLibraryAsync(*lib) {
-		writeErr(w, 409, "该库同步正在进行中")
+		writeErr(w, 409, "全量或其他单库同步正在进行中")
 		return
 	}
 	s.st.Audit(r.Context(), auth.FromContext(r.Context()).Username, "sync_library", "library", lib.ID, nil)

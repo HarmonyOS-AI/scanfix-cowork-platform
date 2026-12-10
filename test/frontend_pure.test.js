@@ -83,6 +83,8 @@ const code = [
   extractFn(SRC, 'async function pageTodos('),
   extractFn(SRC, 'function prQueryFilter('),
   extractFn(SRC, 'async function runLibSync('),
+  extractFn(SRC, 'function syncTaskBusy('),
+  extractFn(SRC, 'async function runSync('),
   extractFn(SRC, 'function caseNumColor('),
   extractFn(SRC, 'function ownerCell('),
   extractFn(SRC, 'function caseFullColor('),
@@ -1360,7 +1362,7 @@ test('标签配色盘 CSS 类齐全（app.css 与 TAG_PALETTE 契约）', () => 
 // ---- 库与批次：单库同步入口 ----
 test('单库同步按钮：走单库接口、阻止展开行，同步期间禁用', async () => {
   assert.ok(SRC.includes('event.stopPropagation();runLibSync'), '按钮点击不得触发展开批次行');
-  assert.ok(SRC.includes('!l._bs.length || (PG.admSyncJobs && PG.admSyncJobs[l.id])'), '无批次或本地任务进行中必须禁用');
+  assert.ok(SRC.includes('syncTaskBusy() || !l._bs.length'), '无批次或本地任务进行中必须禁用');
   assert.ok(SRC.includes("l._bs.some((b) => b.sync_status === 'syncing')"), '任一批次同步中必须禁用（不能受 failed 聚合优先级影响）');
   let posted = '', tick, cleared = 0, refreshed = 0;
   let batches = [{ library_id: 'lib/1', sync_status: 'syncing', last_synced_at: 100 }];
@@ -1502,4 +1504,78 @@ test('单库同步：离开 admin 页立即停止轮询且不再请求', async (
   await tick();
   assert.equal(cleared, 1);
   assert.equal(reads, 0);
+});
+
+
+// ---- 库与批次：全量同步确认及全量/单库互斥 ----
+test('全量立即同步：取消二次确认时不发请求', async () => {
+  let posts = 0, confirms = 0;
+  const box = makeSandbox({
+    PG: { admSt: { running: false }, admSyncJobs: {} },
+    confirm: (msg) => { confirms++; assert.match(msg, /全量同步/); return false; },
+    apiPost: async () => { posts++; return {}; },
+    pageAdmin: () => {},
+    setInterval: () => 1,
+  });
+  await vm.runInContext('runSync()', box);
+  assert.equal(confirms, 1);
+  assert.equal(posts, 0);
+});
+
+test('全量立即同步：确认后调用全量接口，忙碌时不重复触发', async () => {
+  let posts = 0, confirms = 0;
+  const box = makeSandbox({
+    PG: { admSt: { running: false }, admSyncJobs: {} },
+    confirm: () => { confirms++; return true; },
+    apiPost: async (url) => { posts++; assert.equal(url, '/api/sync/run'); return {}; },
+    pageAdmin: () => {},
+    setInterval: () => 1,
+    alert: () => {},
+  });
+  await vm.runInContext('runSync()', box);
+  assert.equal(posts, 1);
+  assert.equal(confirms, 1);
+  box.PG.admSt.running = true;
+  await vm.runInContext('runSync()', box);
+  assert.equal(posts, 1, '全量运行中不得重复触发');
+  assert.equal(confirms, 1, '忙碌时应先拦截，不再弹确认');
+  box.PG.admSt.running = false;
+  box.PG.admSyncJobs = { lib1: {} };
+  await vm.runInContext('runSync()', box);
+  assert.equal(posts, 1, '单库运行中不得启动全量同步');
+  assert.equal(confirms, 1);
+});
+
+test('单库同步：全量运行中不发单库请求', async () => {
+  let posts = 0, message = '';
+  const box = makeSandbox({
+    PG: { admSt: { running: true }, admLibs: [{ id: 'lib1', _lastSync: 100 }] },
+    libID: 'lib1', btn: null,
+    apiPost: async () => { posts++; return {}; },
+    alert: (s) => { message = s; },
+  });
+  await vm.runInContext('runLibSync(libID, btn)', box);
+  assert.equal(posts, 0);
+  assert.match(message, /全量同步/);
+});
+
+test('同步按钮：全量或单库任务运行时禁用', () => {
+  assert.ok(SRC.includes('function syncTaskBusy()'), '应有统一的全量忙碌状态判断');
+  assert.ok(SRC.includes("${syncTaskBusy() ? 'disabled' : ''}"), '全量按钮应跟随忙碌状态禁用');
+  assert.ok(SRC.includes('syncTaskBusy() || !l._bs.length'), '单库按钮在全量或任一单库运行中必须禁用');
+});
+
+
+test('单库同步：其他单库运行中不发请求', async () => {
+  let posts = 0, message = '';
+  const box = makeSandbox({
+    PG: { admSt: { running: false }, admSyncJobs: { other: {} }, admLibs: [{ id: 'lib1', _lastSync: 100 }] },
+    libID: 'lib1', btn: null,
+    apiPost: async () => { posts++; return {}; },
+    setInterval: () => 1,
+    alert: (s) => { message = s; },
+  });
+  await vm.runInContext('runLibSync(libID, btn)', box);
+  assert.equal(posts, 0);
+  assert.match(message, /单库|全量/);
 });

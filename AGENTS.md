@@ -150,6 +150,7 @@ export_tasks / ai_merge_verdicts / audit_log / schema_migrations
 - partial clone 默认不落地大于 1M 的 blob，读取时按需回源；存量全量 mirror 可自动重克隆迁移。Git 凭证和 URL 日志必须 redact。
 - commit 识别包括产物基线、作者黑/白名单、message 前缀黑名单、纯产物目录/元文件排除、`--no-merges`；非 ASCII 路径必须经 `unquoteGitPath` 解码。
 - `sync.all_branches` 默认开，收集登记扫描分支之外的增量修复，SHA 全库去重；`sync.daily_time` 非空时替代周期 interval，手动同步不受影响。
+- 手动全量「立即同步」必须二次确认；全量与任一手动单库任务启动互斥，**手动单库也全局串行**（409，不排队），防止多个 force 重解析任务打满 SQLite 写锁。前端按钮仅做状态提示，互斥以 `Syncer.taskMu` 为准。
 - commit 修复组默认同作者、72h 窗口，标题包含/编辑距离相似度 ≥0.7 或文件 Jaccard ≥0.5；已完成组不再聚合。
 - pi 预审异步执行，全局串行、同库 debounce；输出容错解析为 `fix_links source=ai`。失败/超时/登录过期必须降级为人工确认，不能阻塞同步。
 - AI 同修复并组处理未完成 PR 组；判定缓存按组 id 字典序归一，`pair_state` 由双方 `updated_at` 组成，判否也缓存。手动端点和同步末尾自动任务共用互斥。
