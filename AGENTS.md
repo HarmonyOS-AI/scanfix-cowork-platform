@@ -6,7 +6,7 @@
 > - 业务设计基线为 `docs/scanfix-design.md`；权限见 `docs/permissions-design.md`，PR 驱动修复组见 `docs/pr-driven-fixgroups.md`。新功能的细化决策也可能记录在本机 `todo/`。
 > - 前端视觉/交互基准为 `docs/scanfix-prototype.html`，可直接用浏览器打开。
 > - `README.md` 的快速开始仍可用，但其中“问题族、三角色、迁移 0003”等历史进度描述已过期；`HANDOVER.md` 是 2026-08 的一次性交接文档，其“未实现/待办”和旧环境信息同样不能当作现状。
-> - `.codebuddy/` 与 `todo/` 是被 git 忽略的本机资料，可能含长期记忆、设计拍板或生产凭证；不是全新克隆仓库的必需依赖，凭证绝不可提交或写入日志。
+> - `.codebuddy/`、`todo/` 与 `work/` 是被 git 忽略的本机资料，可能含长期记忆、设计拍板、业务清单或生产凭证；不是全新克隆仓库的必需依赖，凭证和业务数据绝不可提交或写入日志。
 > - API 以 `internal/api/server.go` 路由表和 `docs/openapi.yaml` 为准，在线文档为 `/api/docs`。不要另维护容易漂移的手工端点清单。
 
 ## 1. 项目定位
@@ -19,7 +19,7 @@ scanfix 是 VOD-SCAN 扫描修复协作平台，把以下流程搬到线上：
 
 - 原始仓 **A**：如 `gitcode.com/EXAMPLE-RN/...`，最终接收修复 PR。
 - 备份私仓 **B**：`gitcode.com/example-scan` 组织下的扫描输入，含扫描产物和开发修复 commit；平台只主动 mirror/fetch B，对 A 的 PR 通过 GitCode API 拉取。
-- 自动发现当前按项目约定把 `upstream_repo_url` 登记为扫描仓地址，fork 父仓只辅助推断类型；存量 A 地址备份见本机 `<removed-business-file>`。不要擅自改回旧推导规则。
+- 自动发现当前按项目约定把 `upstream_repo_url` 登记为扫描仓地址，fork 父仓只辅助推断类型；存量 A 地址备份不随公开仓库发布。不要擅自改回旧推导规则。
 - VOD-SCAN：本机通常位于 `/Users/maintainer/Documents/GitHub/VOD-SCAN/`，是产物生产工具；对本项目是**只读外部依赖，不要修改它**。
 - 技术底座来自姊妹工程 `../sister-platform`，但业务模型和权限已经独立演进，不要直接照搬旧代码。
 
@@ -142,7 +142,7 @@ export_tasks / ai_merge_verdicts / audit_log / schema_migrations
 - 统计归因存业务表 `*_by/*_at`，不能依赖可清理的审计表；自动拉取 PR 的“录入产出”归 PR 作者；成员统计支持开发/测试/双角色视图。统计页四个漏斗、成员产出、按库矩阵共用归属方/类型/标签/开发/测试责任人筛选，后端与原可见库求交集，空匹配返回零统计；Excel 导出仍只按原归属方口径。工作台进度用条件聚合（问题一次、每类用例一次）。进度/概览/漏斗/成员统计有 API 5 秒短缓存（scope+筛选为 key），业务写后主动失效，后台直写最多延迟 5 秒；改统计逻辑时注意缓存语义。
 - 待办中心（`internal/store/todo.go`，迁移 0033）：状态驱动，**无定时任务、读时重算**，失败降级读物化 `todo_items` 表；任何业务写后主动失效（处理完刷新即消，后台直写最多延迟 5 秒）。**归属=库开发/测试责任人，未指派或无法匹配活跃账号的库完全不产生普通待办（不兜底）**。生效类型 D2 修复未启动 / D3 用例开发确认 / D4 修复组待确认 / D5 复核失败 / D6 原库回退 / T1 用例待执行 / T2 轮次待复核 / R1 PR 待评审（reviewer 未指派归 admin）/ R2 账号申请，以及反馈 F1/F2；D1/T3/R3/A1 已裁剪、存量自动消除，勿重新引入。读端点强制本人；admin 可调 `/api/admin/todos/run` 手动全量补算。
 - 项目验收（`internal/store/acceptance.go`，迁移 0034+0035+0036，设计见本机 `todo/20261104-acceptance.md`）：库验收状态（`library_acceptances` 1:1，三态 未验收/通过/不通过）与验收问题（`acceptance_issues`）均挂**库**不挂批次。**编辑=admin/我方 test（`canManageAcceptance`，不走 CanWriteLibrary）；vendor_admin 本方库只读；vendor dev/test 也只读本方库并可导出，无编辑按钮、写仍 403**。置「通过」自动记验收人/时间，改回其他态清空；已通过的库仍可记录问题或打回。问题闭环不单独记人/时间（闭环变化即刷 updated_at/updated_by）。问题带 `issue_type`（交付件问题/用例问题）；用例问题另带分支/demo/用例编号，均存文本，批次删除不影响历史，最终类型非用例问题时后端自动清空三者。admin 可批量指派测试验收人（`assignee`），指派独立于验收动作；「验收人」统一口径为指派优先、回退实际验收人。默认验收批次属库元数据，在「库与批次」页人工确认；未设置时前端按 确认数>批次日期>四类完整 挑显示候选并提示未确认。验收页主列表库为行，钻取 `#/acceptance/{libId}`，首次进入默认筛选标签「第一批」；导出行=库×问题，无问题库补空行。
-- 验收反馈与复核（`internal/store/feedback.go`，迁移 0037，设计见本机 `<removed-design-note>`）：统一叫「反馈」，对象为库/验收问题；库级列表只含未关联问题的综合反馈，问题关联反馈只在对应问题详情展示。主题按最新更新时间降序，`feedback_no` 为库内创建序号。供应商对应责任人、vendor_admin 可提交和回复，admin/我方 test 可要求补充和完成复核。状态仅 待复核/待供应商反馈/已复核，消息只追加不可编辑删除，复核不自动改验收问题闭环或库验收状态。验收问题详情路由 `#/acceptance/{libId}/issues/{issueId}`；反馈图片用 `owner_type='feedback_message'`。F1=待复核（仅 admin/平台 test，动态读 指派的平台验收人→实际平台验收人→admin，历史反馈随改派迁移，**禁止回退供应商 test_owner**）；F2=待供应商补充（最近供应商作者→按作者角色回退库 dev/test 责任人→本方管理员）。创建/回复/复核审计必须带正文与关联对象。
+- 验收反馈与复核（`internal/store/feedback.go`，迁移 0037，设计文档不随公开仓库发布）：统一叫「反馈」，对象为库/验收问题；库级列表只含未关联问题的综合反馈，问题关联反馈只在对应问题详情展示。主题按最新更新时间降序，`feedback_no` 为库内创建序号。供应商对应责任人、vendor_admin 可提交和回复，admin/我方 test 可要求补充和完成复核。状态仅 待复核/待供应商反馈/已复核，消息只追加不可编辑删除，复核不自动改验收问题闭环或库验收状态。验收问题详情路由 `#/acceptance/{libId}/issues/{issueId}`；反馈图片用 `owner_type='feedback_message'`。F1=待复核（仅 admin/平台 test，动态读 指派的平台验收人→实际平台验收人→admin，历史反馈随改派迁移，**禁止回退供应商 test_owner**）；F2=待供应商补充（最近供应商作者→按作者角色回退库 dev/test 责任人→本方管理员）。创建/回复/复核审计必须带正文与关联对象。
 
 ## 5. 同步、修复组与 AI
 
@@ -318,7 +318,7 @@ GIT_TERMINAL_PROMPT=0 git -c credential.helper= \
   -c http.extraHeader="Authorization: Basic $AUTH" push origin main
 ```
 
-- 默认生产机为 **203.0.113.10**，老机 `203.0.113.11` 已停用。远端目录 `/opt/scanfix/`，systemd 服务 `scanfix`，运行用户 `admin`，服务端口 `:8081`。
+- 公开仓库使用 RFC 5737 文档保留地址 `203.0.113.10/11` 代替真实服务器；实际部署必须通过 `SERVER` 显式指定。远端目录 `/opt/scanfix/`，systemd 服务 `scanfix`，运行用户 `admin`，服务端口 `:8081`。
 - **生产部署以 `build-linux.sh` 为准**。`build-linux.ps1` 仍保留旧服务器默认值和不同的本地配置/私钥路径；Windows 使用时必须显式核对并覆盖参数，不能直接沿用其默认值。
 - 部署私钥和生产配置默认在本机 `.codebuddy/scanfix/`，均不得提交。`--push` 前迁移门禁只读取远端 `schema_migrations` 台账并预告待应用迁移；`--skip-migration-gate` 仅用于明确需要跳过的场景。
 - `--restart` 在纯代码部署中隐含 `--push`；二进制先上传 `.new` 再原子 rename。scp 后必须对齐 admin 属主，否则 SQLite WAL 可能报 readonly。

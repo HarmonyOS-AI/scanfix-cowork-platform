@@ -637,7 +637,7 @@ CREATE TRIGGER IF NOT EXISTS trg_acceptance_issues_updated AFTER UPDATE ON accep
   FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
   BEGIN UPDATE acceptance_issues SET updated_at = strftime('%s','now') WHERE id = NEW.id; END;
 
--- ============ 验收反馈与复核（迁移 0037，<removed-design-note>） ============
+-- ============ 验收反馈与复核（迁移 0037，本机私有设计文档） ============
 CREATE TABLE IF NOT EXISTS feedback_threads (
   id                   TEXT PRIMARY KEY,
   library_id           TEXT NOT NULL REFERENCES libraries(id),
