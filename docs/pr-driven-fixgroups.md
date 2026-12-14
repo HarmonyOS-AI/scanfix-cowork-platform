@@ -1,176 +1,163 @@
-# PR 驱动修复组 · 需求与设计方案
+# PR 驱动修复组设计
 
-> 状态：草案（2026-09-09 与用户对齐方向后编写，待评审）
-> 关联：`scanfix-design.md` 为主设计文档，本文是「修复组来源改造」专题 spec；落地后回写主文档。
-> 前置共识（用户原话）：「以后的整体流程：问题确认 → 转出问题 + AI 分析生成问题族 → 提 PR 的修复组用 AI 预审关联或创建修复组 → 关联到问题族」
-> **修订注记（2026-09-24）**：问题族实体已拍板删除（见 `scanfix-design.md` 第 11 节废弃说明、todo/20260924.md M4）。本文中所有「先选族再选条目」的两级关联描述随之失效：AI 预审已退化为**纯四类条目关联**（输入不再有候选问题族，输出契约去掉 `family_id`/`new_family_title`），跨版本折叠职责归修复组本身（`fix_links` M:N）。下文中族相关段落保留作历史存档，标注删除线。
+> 状态：已实现并作为当前默认修复来源。本文描述当前行为；老 B 仓 commit 聚合保留用于历史数据和兼容场景。主流程见 `docs/scanfix-design.md`，实现以 `internal/prsync/`、`internal/precheck/` 和 `internal/store/` 为准。
 
-## 1. 背景与问题
+## 1. 背景
 
-现状：修复组 = 同步器扫**私仓 B**（example-scan 组织 fork）各分支上产物基线之后的新 commit，按「同作者 + 72h 窗口 + 标题/文件相似」聚合。
+早期修复组来自 B 仓产物基线之后的新 commit，存在三个问题：
 
-痛点（生产已暴露）：
+- A 仓上游提交随 fork 同步进入 B，产生非修复噪声。
+- 开发实际在 A 仓建修复分支和 PR，B 仓同步可能滞后或缺失。
+- 单纯 commit 标题和 diff 的预审上下文弱于 PR 标题、描述和文件清单。
 
-- **上游噪声混入**：B 是 A 的备份 fork，A 的上游提交（`docs: update README`、`chore: bump version` 等）随同步进入 B，被扫进修复池，靠作者白名单压制仍不干净；
-- **与开发真实流程错位**：开发的修复分支建在**目标仓 A**、PR 也发在 A 上；扫 B 依赖 B 被同步，漏或慢一拍；
-- **AI 预审输入弱**：commit 粒度信息少（标题+diff），关联靠猜。
+当前默认流程改为：
 
-新流程（目标态）：
-
-```
-扫描产物入库 → 双角色确认问题（含转出 case_found）
-     → ~~AI 归族/人工挂族（问题族 = 跨版本共性锚点）~~（已随删族移除，2026-09-24）
-     → 开发在目标仓 A 建修复分支、提 PR
-     → 平台拉取白名单 PR → 自动生成/并入修复组
-     → AI 预审：~~在问题族上下文里建议关联（族 → 族内条目）~~纯四类条目关联建议，人工确认
-     → PR 合入 → 组自动「修复完成」→ 验证测试集人工验证 → 闭环
+```text
+扫描产物入库 → 开发确认问题/用例关联
+  → 开发在 A 仓提交 PR
+  → 平台定时拉取白名单 PR并建组/并组
+  → pi agent 预审四类条目关联 → 开发人工确认
+  → PR 合入、关闭、删除和原库测试按规则联动
+  → 修复轮次与测试复核完成闭环
 ```
 
-## 2. 目标 / 非目标
+问题族已删除，AI 和人工关联都直接面向四类条目，不再经过“族 → 条目”两级选择。
 
-**目标**
+## 2. 目标与非目标
 
-1. 修复组来源从「扫 B 仓 commit」改为「目标仓 A 的白名单 PR」（open / merged / 滚动窗口内 closed）
-2. 组级状态与 PR 状态自动联动（merged → 修复完成）
-3. ~~AI 预审升级为「PR → 问题族 → 族内条目」两级关联建议，支持建议新建族~~（2026-09-24 修订：删族后退化为纯四类条目关联建议）
-4. 上游噪声从数据源消除（非白名单作者的 PR 不进组）
+### 目标
 
-**非目标**
+1. PR 成为主要修复组来源，支持跨目标分支的同修复并组。
+2. PR 状态与修复组状态联动。
+3. 使用 PR 标题、描述、commit 文件和 patch 提升预审质量。
+4. 保留人工录入、人工校正关联、并组、拆组和重开能力。
+5. 不修改 GitCode PR，不执行平台侧评论或审批写操作。
 
-- 产物解析（五类解析器）仍只走私仓 B，不动（设计决策 1 不变）
-- 验证测试集、双角色确认、导出等流程不变
-- 存量「扫描组」数据不动、不迁移，只读保留
-- 不做 PR 评论/审批等写操作
+### 非目标
 
-## 3. 关键设计决策（本次新增，待用户确认后并入主文档 12 项）
+- 产物解析仍只读 B 仓，不改为从 A 仓获取扫描产物。
+- PR commits 不强制落入 `fix_commits`，避免虚构批次归属。
+- 存量 commit 组不迁移、不删除。
 
-| # | 决策 | 说明 |
-|---|---|---|
-| D1 | 1 PR 优先 1 组；同作者+标题相似的跨目标分支 PR 自动并组（2026-09-10 起相似度用 `aggregate.TitleSimilar` 编辑距离≥0.7，跨版本后缀可并） | 对应跨版本（0.72/0.77/0.82/master）同修复多 PR 场景；复用 `aggregate.NormalizeTitle` |
-| D2 | PR commits 明细不入 `fix_commits` 表 | 该表 `batch_id NOT NULL` 绑扫描批次，PR commit 无批次归属；组上存 `pr_commit_count`，详情页 commit 清单由后端代理实时拉 GitCode（带 5 min 缓存） |
-| D3 | sha 去重（**仅过渡期**）：PR 的 commit sha 命中存量扫描组 → 不新建组，PR 直接挂该组 | sha 依赖 B 仓 mirror 覆盖度，`commit_scan` 关闭后新修复不再进 B，长期靠 pr_url 唯一索引去重 |
-| D4 | 老 B 仓 commit 扫描加总开关 `sync.commit_scan`（默认 false） | 存量组保留；关闭后修复池不再增量 |
-| D5 | PR 关闭未合入（closed）→ 组回「修复中」并提示；重发 PR 标题相似自动挂回同组 | closed 多为重发替代（既有口径，坑点已记录） |
-| D6 | AI 预审输入 = PR 标题/描述/commit 文件清单 + ~~候选问题族（族标题+成员编号+缺陷类别）~~四类条目候选清单；输出 = ~~建议族 + 族内~~四类条目 links ~~+ 可建议新建族~~（2026-09-24 修订：删族后无族上下文，输出契约去掉 family_id/new_family_title） | 失败降级人工全选（既有策略不变） |
+## 3. 当前关键决策
 
-## 4. 详细设计
+| 决策 | 当前规则 |
+|---|---|
+| 建组 | 优先一 PR 一组；同作者、标题相似的跨目标分支 PR 可并入同组 |
+| PR commits | 组上保存 `pr_commit_count`，详情可由后端代理 GitCode 获取并短期缓存 |
+| 老扫描开关 | `sync.commit_scan` 默认 false，老 B 仓 commit 不再作为主要增量来源 |
+| PR 建组开关 | `sync.pr_grouping` 默认 true；关闭时只收 PR，不自动建组 |
+| 状态联动 | merged 可完成组，closed 回修复中，原库测试不通过回退 |
+| AI 输入 | PR 标题、描述、commits 文件和 patch + 四类条目候选 |
+| AI 输出 | 四类条目 links，作为人工预选，不直接成为正式关联 |
+| 空 commit 组 | PR 组天然可以没有 `fix_commits`，详情展示 PR 卡，不视为异常空组 |
 
-### 4.1 数据模型（迁移 0005，加列型，不重建表）
+## 4. 数据模型
 
-`fix_groups` 追加：
+`fix_groups` 使用以下字段表达 PR 来源：
 
-```sql
-ALTER TABLE fix_groups ADD COLUMN source TEXT NOT NULL DEFAULT 'commit'
-  CHECK (source IN ('commit','pr'));        -- commit=老扫描组 pr=PR 驱动组
-ALTER TABLE fix_groups ADD COLUMN pr_url TEXT;          -- 来源 PR（1 PR 1 组时）
-ALTER TABLE fix_groups ADD COLUMN pr_number INTEGER;
-ALTER TABLE fix_groups ADD COLUMN pr_base_branch TEXT;  -- 目标分支（0.72/master…）
-ALTER TABLE fix_groups ADD COLUMN pr_commit_count INTEGER NOT NULL DEFAULT 0;
--- 部分唯一索引：PR 组按 (library_id, pr_url) 去重
-CREATE UNIQUE INDEX uq_fix_groups_pr ON fix_groups(library_id, pr_url)
-  WHERE deleted_at IS NULL AND pr_url IS NOT NULL;
-```
+- `source=commit|pr`
+- `pr_url`
+- `pr_number`
+- `pr_base_branch`
+- `pr_commit_count`
+- `status`
+- `ai_precheck_status/result/at`
 
-`upstream_prs.fix_group_id` 沿用：PR 建组后回写，双向可查。
+`upstream_prs.fix_group_id` 关联 PR 与修复组。组级条目关系仍使用 `fix_links`；commit 级覆盖主要服务老扫描组，PR 组使用组级关联。
 
-### 4.2 prsync 改造（`internal/prsync`）
+PR URL 的 `/pulls/` 与 `/merge_requests/` 形态必须归一，避免同一 PR 重复入库。PR 组可以为空 commit 组，清理空组时必须排除仍存活的 PR 驱动组。
 
-现有流程已做到：白名单作者过滤、滚动窗口降噪、状态映射（open→评审中 / merged→已合入 / closed→已关闭）、标题匹配挂组。
+## 5. 拉取与调度
 
-新增（`syncLibrary` 内，PR 入库成功后）：
+PR 拉取支持两条触发路径：
 
-1. `st.UpsertPRGroup(lib, pr)`：
-   - PR 的 commit sha 集合（`pulls/{n}/commits` API，详见 4.3）与存量扫描组求交 → 命中则只回写 `upstream_prs.fix_group_id`，结束；
-   - 无交集 → 找同库未删除的 PR 组做标题相似并组（`NormalizeTitle` 互相包含，阈值沿用 matchGroup 的 ≥6 字）；命中则把该 PR 并进此组（组上 pr_url 记最新 open 的一条，组内 PR 列表经 `upstream_prs.fix_group_id` 反查）；
-   - 都不中 → 新建组（`source='pr'`，title=PR 标题，status='待确认'）；
-   - 回写 `pr_commit_count`、`pr_base_branch`；
-   - **并组/换组时同步更新 `upstream_prs.fix_group_id`**（`UpsertPRAuto` 只在组为空时写组 id，PR 被并到别的组后不会自动跟新，必须由 `UpsertPRGroup` 显式回写）。
-2. 状态联动（既有 `updatePR` 的人工语义之外，自动侧补规则）：
-   - PR merged → 组 status='修复完成'（若组原状态非关闭口径）；
-   - PR closed（未合入）→ 组 status='修复中' + 组 `ai_precheck_result` 不动，列表页打「PR 已关闭」提示 tag；
-   - PR open → 组保持/回到「待确认」。
+1. 全量同步末尾执行；
+2. `sync.pr_pull_times` 按独立 HH:MM 时点执行，与产物全量同步解耦。
 
-### 4.3 PR commits 拉取（不入库）
-
-- 同步时：`GET /api/v5/repos/{owner}/{repo}/pulls/{number}/commits`（已实测：返回 sha/message/author/html_url）只取 sha 集合做去重 + 计数，落 `pr_commit_count`；
-- 预审 diff 输入：`GET .../pulls/{number}/files`（已实测：返回 filename + patch + additions/deletions），patch 按既有 `precheck.diffKB` 上限截断；
-- 详情页展示 commit 清单：后端加 `GET /api/fix-groups/{id}/pr-commits`（走既有 auth 中间件），代理 GitCode 拉取并做内存缓存（5 分钟 TTL，键=pr_url），返回 sha/message/author/date/html_url；失败时降级展示 PR 链接引导跳转；
-- PR 详情 `body` 字段（已实测存在）作为预审描述输入；`html_url` 为 `/merge_requests/` 形式，展示链接直接用。
-
-### 4.4 AI 预审升级（`internal/precheck`）
-
-- 输入构造（PR 组）：PR 标题 + 描述 + commits 文件清单（`pr-commits` 代理取）+ ~~候选问题族清单（本库全部族：族标题、cross_versions、成员 finding_key + defect_kind + 标题）；无族时退化为~~四类条目候选清单（2026-09-24 修订：删族后恒为纯条目清单）；
-- 输出契约（JSON，容错解析沿用现状；2026-09-24 修订：已去掉 `family_id`/`new_family_title` 两字段）：
-  ```json
-  {"links": [{"target_type":"whitebox_finding","target_key":"C03-…","confidence":0.9}], "reason": "…"}
-  ```
-- 执行：~~family_id 命中 → 族内成员 links 落预选态；new_family_title 非空 → 仅提示建议，不自动建族；~~links 一律落**预选态**（预选四下拉，人工确认页复核后才生效，与现有人工确认语义一致）；
-- 触发链路改造：`precheck.Enqueue(lib, batchID, groupID)` 现依赖 batchID 用 `git show` 取 diff；PR 组无批次，需扩签名/新入口（PR 组 diff 改走 4.3 的 files API patch），同步器在建组/PR 更新后触发预审。
-
-### 4.5 关联与展示
-
-- 组↔条目关联模型不动（`fix_links` 组级 + commit 级 override 仅对扫描组有意义，PR 组只走组级）；
-- ~~组详情「涉及问题族」= 组 links 的 finding 成员的族聚合（查询期计算，不落库）；~~（已随删族移除，2026-09-24）
-- ~~问题族卡片加「关联修复组」行（反查成员 finding 的组级 links）。~~（已随删族移除，2026-09-24）
-
-### 4.6 前端改动
-
-- 修复组列表：新增「来源」列（`PR` / `扫描` tag）+ 来源筛选；PR 组行内 PR 状态 tag 与直达链接；
-- 修复组详情（PR 组）：头部 PR 卡片（状态/源→目标分支/作者/commits 数/直达链接）+ commit 清单（`pr-commits` 代理）；确认区不变；
-- ~~问题族卡片：加关联修复组行；~~（已随删族移除，2026-09-24）
-- 列配置注册表同步新增列。
-
-### 4.7 配置项
+配置示例：
 
 ```json
-"sync": {
-  "commit_scan": false,        // D4：老 B 仓 commit 扫描总开关（默认关）
-  "pr_auto_pull": true,         // 既有
-  "pr_grouping": true           // PR 驱动建组开关（默认开；关=只收 PR 不建组，纯观察）
+{
+  "sync": {
+    "commit_scan": false,
+    "pr_auto_pull": true,
+    "pr_grouping": true,
+    "pr_pull_times": ["08:05", "09:05", "10:05"]
+  }
 }
 ```
 
-### 4.8 状态机对齐（设计 6.2 不变，仅补充组状态来源）
+实际生产时点以私有 config 为准，公开示例不构成完整调度清单。
 
-| 事件 | 组状态 | 条目综合状态推导 |
-|---|---|---|
-| PR 组自动创建 | 待确认 | 不变 |
-| dev 确认组级关联 | 修复中 | 待修复→修复中 |
-| PR merged（自动） | 修复完成（即使组尚未人工确认也推进——既成事实） | 修复中→修复完成；**条目关联 links 仍以人工确认为准，不自动生效** |
-| PR closed 未合入（自动） | 修复中（回退） | 回退修复中 |
-| 验证测试集通过（人工） | 不变 | 验证通过 |
-| 原库测试通过（人工/录入） | 不变 | 原库测试通过（闭环） |
+拉取规则：
 
-## 5. 边界与异常
+- 支持作者白名单和滚动天数，非白名单作者的自动 PR 不收。
+- 人工录入通道保留，标题或目标分支留空时可从 GitCode 补全。
+- 滚动窗口不能冻结已入库 PR 的状态更新。
+- GitCode API 失败时保留既有数据并记录错误，不阻断产物解析。
 
-- PR 改标题：同步时按 pr_url 更新组标题（若组为 1 PR 组且未被人工改名——加 `title_locked` 暂不做，一期允许覆盖并记审计）；
-- PR 从一个组移到另一个组（人工）：既有「移出/并组」能力沿用（限 PR 组间）；
-- 多 PR 同组合入顺序：任一 open PR 存在 → 组不高于「修复中」；全部 merged → 「修复完成」；
-- GitCode API 失败：本库本轮跳过，记 `sync_error` 不影响产物解析；
-- PR 列表拉取上限 150 条（3 页×50，`listPRs` 现状）：活跃库老 PR 可能漏收，滚动窗口（`sinceDays`）已缓解；确需全量回填时手工调大页数。
-- 白名单为空：退化为分支白名单兜底（既有逻辑），建组同理；
-- 已删除 PR（GitCode 侧 force 删除）：平台侧不删组，打「PR 不可达」提示。
+## 6. 建组、并组与状态联动
 
-## 6. 里程碑
+### 6.1 建组与并组
 
-| 里程碑 | 内容 | 验收 |
-|---|---|---|
-| M1 数据与建组（✅ 2026-09-09 完成） | 迁移 0005 + prsync 建组/并组/去重 + 状态联动 + `commit_scan` 开关 | 真实数据实测：白名单 PR 自动生成 32 个 PR 组，merged 组自动「修复完成」，sha 去重/标题并组生效 |
-| M2 预审升级（✅ 2026-09-09 完成；族上下文已于 2026-09-24 随删族移除） | ~~族上下文 prompt~~纯条目 prompt + 新输出契约 + 建议落预选 | 真实预审跑通：PR#37（MMKV）输出 7 条 links（含 crash/malfunction 跨线同缺陷双关联）+ fix_status_hint |
-| M3 前端（✅ 2026-09-09 完成） | 来源列/筛选、PR 组详情（commit 清单代理 `GET /api/fix-groups/{id}/pr-commits`，5min 缓存）、~~族卡片关联组行~~（已随删族移除） | Playwright 走查通过：PR 组筛选 32/66、详情 PR 卡+清单、族卡片端到端挂链验证 |
-| M4 灰度 | 生产开 `commit_scan=false` + 单库试点一周 | 无上游噪声组新增；存量组确认流程不受影响 |
+- PR 入库后按 URL 去重，再与同库可合并的 PR 组匹配。
+- 同作者、标题相似的跨版本 PR 可聚合，便于一次确认多个分支的同类修复。
+- 同轮新组要进入后续匹配快照，避免同批 PR 被重复拆组。
+- PR 改组时必须同步更新 `upstream_prs.fix_group_id`。
+- 人工可以并组、移出、重开和修改正式条目关联。
 
-## 7. 风险
+### 6.2 状态规则
 
-- **GitCode commits API 限流**：25 库 × PR 数，同步串行 + 30s 超时 + 失败跳过，可控；
-- **并组误判**：标题相似阈值沿用现状（保守），误判可人工拆组（既有能力）；
-- **开发不提 PR**：该修复对平台不可见——已与用户确认为可接受取舍（流程要求先建 PR）；
-- **files patch 超大**：单文件 patch 可能远超 diffKB，截断后预审只能看到部分 diff——复用现有截断策略，预审理由中注明截断。
+| 事件 | 修复组行为 |
+|---|---|
+| 新 PR 组创建 | 待确认 |
+| 开发确认组级关联 | 修复中或修复完成 |
+| PR merged | 可推动组修复完成，即使已有真实合入事实也不替开发确认条目关联 |
+| PR closed 未合入 | 回退修复中 |
+| 原库测试不通过 | 问题和关联组回退修复中 |
+| 删除 PR，且组内无其他存活 PR | 未确认组连组软删；已确认组回退修复中并记审计 |
 
-## 8. 实测备注（M1，2026-09-09）
+多 PR 组需要结合组内存活 PR 的实际状态判断，不能只依据组上一条代表 URL。
 
-- 白名单作者的 docs/release 类 PR（如 README 更新）也会成组，属预期内噪声，人工确认时删除组即可；后续可在建组前加标题前缀黑名单（复用 `exclude_prefixes` 口径）再收敛。
-- 迁移教训：新增「列 + 引用该列的索引」时，索引只能放迁移里建（老库启动时 schema.sql 先于迁移执行，列不存在会炸）；schema.sql 只建表列。
-- M3 实测（2026-09-09）：修复组详情 `editable` 原来要求组内有 commit——PR 组没有，会连确认按钮都不显示，已放行（`source='pr'` 即可确认/预审）；PR 组的「覆盖批次」列改显 `pr_base_branch`、commit 列显 `pr_commit_count`。
-- M2 实测（2026-09-09）：GitCode files API 的 `patch` 字段**两种形态**（直接字符串 / `{"diff": "..."}` 对象，二进制文件 diff 为提示文案），解析用 `json.RawMessage` + 双形态提取（`PRFile.PatchText()`）；预审接口（单组重试/批量重试）已兼容无 commit 的 PR 组（`source='pr'` 放行、`batchID` 传空）。
-- M1 补录（2026-09-15）：滚动窗口 `pr_since_days` 只挡「新入库」的历史 PR；**已入库 PR 不受窗口冻结**（否则创建早、近期才合入/关闭的 PR 状态永不更新、永不建组——生产曾冻住 24 条）。同轮同步新建组即时加入标题匹配快照，跨分支同标题 PR 同轮并成 1 组。`MergeGroupInto` 先软删 source 再刷 target 代表 pr_url（否则撞 `(library_id, pr_url)` 部分唯一索引）。
+## 7. PR commits、文件与预审
+
+- PR commits 通过 GitCode API 获取，组上记录数量；详情代理接口带短期缓存。
+- 预审 diff 使用 PR files patch，按配置上限截断。
+- patch 兼容字符串和对象两种形态，二进制文件没有文本 patch 时容错。
+- 预审输入为 PR 标题、描述、文件清单、patch 和候选四类条目。
+- 输出 `links` 落 `fix_links source=ai` 的预选语义，开发确认后才作为正式关联。
+- 单组重试和批量重试均允许 PR 组没有 commit，`batchID` 可为空。
+- AI 同修复并组处理未完成 PR 组，按组 ID 归一和双方 `updated_at` 缓存判定结果；判否也缓存。
+- AI 失败、超时或登录过期降级人工处理，不阻塞 PR 同步。
+
+## 8. 前端与权限
+
+- 修复确认页展示来源、PR 状态、目标分支、commits 数和 GitCode 链接。
+- PR 组详情展示 PR 卡和 commit 清单，不显示误导性的“空组无 commit”错误。
+- 组级确认、预审和人工并组走开发侧权限及库归属校验。
+- PR commits 代理必须校验当前用户对组所属库的可见范围，校验先于缓存读取。
+- 供应商只能查看和操作本方库的 PR 与修复组。
+
+## 9. 边界与异常
+
+- **开发不提 PR**：默认路径无法发现该修复，这是当前流程的明确取舍。
+- **PR 重发**：新 PR 可按 URL 和相似规则挂回同组，closed 状态不永久锁死修复。
+- **PR 删除**：按第 6.2 节处理组状态，不直接抹掉已确认历史。
+- **大 patch**：截断后预审只能看到部分内容，需保留人工校正。
+- **API 限流或失败**：跳过本轮并保留旧数据，不能把失败误判为 PR 删除。
+- **空 commit PR 组**：允许确认和预审，不能使用“组内必须有 commit”的旧守卫。
+- **历史扫描组**：保留 commit 级覆盖语义，不要求迁移成 PR 组。
+
+## 10. 验证要求
+
+- PR 自动拉取、人工录入、URL 归一和状态 upsert。
+- 同轮/跨轮并组、改组回写、跨库隔离和供应商零库。
+- merged/closed/删除/原库测试不通过的组状态联动。
+- 空 commit PR 组的详情、预审、确认和清理。
+- AI 输出容错、缓存命中、失败降级和人工覆盖。
+- PR commits 代理越权、缓存隔离和 GitCode 失败降级。
+
+## 11. 实施沿革
+
+M1 数据与建组、M2 预审升级、M3 前端均已完成。当前默认配置已采用 `commit_scan=false`、`pr_grouping=true` 的 PR 驱动方式，早期“草案/待评审”和单库灰度描述不再代表当前状态。问题族相关输入输出已删除，不再作为后续扩展方向。

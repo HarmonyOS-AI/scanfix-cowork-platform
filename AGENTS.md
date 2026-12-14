@@ -3,9 +3,9 @@
 > 供首次接手本仓库的 AI 编码代理阅读。本文描述当前代码的开发与运维方式；**文档、注释和面向用户的文案使用中文**。
 >
 > - 事实入口：业务代码优先，其次是 `config.example.json`、`internal/db/schema.sql`、`internal/db/migrations.go`、CI 工作流和部署脚本。
-> - 业务设计基线为 `docs/scanfix-design.md`；权限见 `docs/permissions-design.md`，PR 驱动修复组见 `docs/pr-driven-fixgroups.md`。新功能的细化决策也可能记录在本机 `todo/`。
-> - 前端视觉/交互基准为 `docs/scanfix-prototype.html`，可直接用浏览器打开。
-> - `README.md` 的快速开始仍可用，但其中“问题族、三角色、迁移 0003”等历史进度描述已过期；`HANDOVER.md` 是 2026-08 的一次性交接文档，其“未实现/待办”和旧环境信息同样不能当作现状。
+> - 当前接手先读 `docs/current-status.md`；业务设计基线为 `docs/scanfix-design.md`，权限见 `docs/permissions-design.md`，PR 驱动修复组见 `docs/pr-driven-fixgroups.md`。新功能的细化决策也可能记录在本机 `todo/`。
+> - `docs/scanfix-prototype.html` 仅是早期核心流程的视觉参考，不代表当前完整页面、功能清单或交互契约；当前行为以源码和主设计为准。
+> - `README.md` 提供当前快速开始和架构概览；`HANDOVER.md` 是 2026-08 的一次性历史交接，其“未实现/待办”和旧环境信息不能当作现状。
 > - `.codebuddy/`、`todo/` 与 `work/` 是被 git 忽略的本机资料，可能含长期记忆、设计拍板、业务清单或生产凭证；不是全新克隆仓库的必需依赖，凭证和业务数据绝不可提交或写入日志。
 > - API 以 `internal/api/server.go` 路由表和 `docs/openapi.yaml` 为准，在线文档为 `/api/docs`。不要另维护容易漂移的手工端点清单。
 
