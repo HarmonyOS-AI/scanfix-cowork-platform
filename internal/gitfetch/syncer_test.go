@@ -374,3 +374,96 @@ func TestSyncRejectsSecondLibraryDuringLibrarySync(t *testing.T) {
 		t.Fatal("首个单库同步结束后应允许后续单库同步")
 	}
 }
+
+// TestRunLibrariesAsyncSerialStatusAndMutex 批量手动同步：一次任务内逐库串行，失败继续，
+// 状态可查询；全量/单库/另一个批量任务均互斥，完成后释放所有库锁。
+func TestRunLibrariesAsyncSerialStatusAndMutex(t *testing.T) {
+	s := NewSyncer(nil, nil, 0, time.Second, 1, "", "", "", false, false)
+	firstStarted := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	secondStarted := make(chan struct{})
+	defer func() {
+		select {
+		case <-releaseFirst:
+		default:
+			close(releaseFirst)
+		}
+	}()
+	libs := []store.Library{{ID: "lib1", Name: "first"}, {ID: "lib2", Name: "second"}}
+	var mu sync.Mutex
+	order := []string{}
+	run := func(ctx context.Context, lib store.Library) error {
+		mu.Lock()
+		order = append(order, lib.ID)
+		mu.Unlock()
+		switch lib.ID {
+		case "lib1":
+			close(firstStarted)
+			<-releaseFirst
+			return nil
+		case "lib2":
+			close(secondStarted)
+			return context.Canceled // 单库失败不中断后续，结果中记 failed
+		}
+		return nil
+	}
+	if !s.runLibrariesAsync(libs, run) {
+		t.Fatal("空闲时批量同步应启动成功")
+	}
+	select {
+	case <-firstStarted:
+	case <-time.After(time.Second):
+		t.Fatal("批量首库未启动")
+	}
+	if s.RunAsync() {
+		t.Error("批量同步期间不得启动全量同步")
+	}
+	if s.runLibraryAsync(libs[1], func(context.Context, store.Library) error { return nil }) {
+		t.Error("批量同步期间不得启动单库同步")
+	}
+	if s.runLibrariesAsync(libs, run) {
+		t.Error("批量同步期间不得重复启动另一个批量任务")
+	}
+	st := s.LibraryBatchStatus()
+	if !st.Running || st.Total != 2 || st.Completed != 0 || st.CurrentLibrary != "first" {
+		t.Fatalf("批量进行状态不符: %+v", st)
+	}
+	close(releaseFirst)
+	select {
+	case <-secondStarted:
+	case <-time.After(time.Second):
+		t.Fatal("首库完成后未继续第二库")
+	}
+	deadline := time.Now().Add(time.Second)
+	for s.LibraryBatchStatus().Running && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	st = s.LibraryBatchStatus()
+	if st.Running || st.Completed != 2 || st.Succeeded != 1 || st.Failed != 1 {
+		t.Fatalf("批量完成状态不符: %+v", st)
+	}
+	mu.Lock()
+	gotOrder := append([]string(nil), order...)
+	mu.Unlock()
+	if len(gotOrder) != 2 || gotOrder[0] != "lib1" || gotOrder[1] != "lib2" {
+		t.Fatalf("批量必须逐库串行，实际顺序 %v", gotOrder)
+	}
+	if len(st.Results) != 2 || st.Results[0].Status != "ok" || st.Results[1].Status != "failed" {
+		t.Fatalf("逐库结果不符: %+v", st.Results)
+	}
+	for _, lib := range libs {
+		if _, running := s.libRunning.Load(lib.ID); running {
+			t.Errorf("完成后未释放 %s 的库锁", lib.ID)
+		}
+	}
+	if !s.runLibraryAsync(libs[1], func(context.Context, store.Library) error { return nil }) {
+		t.Fatal("批量完成后应允许新的单库同步")
+	}
+}
+
+func TestRunLibrariesAsyncRejectsEmpty(t *testing.T) {
+	s := NewSyncer(nil, nil, 0, time.Second, 1, "", "", "", false, false)
+	if s.runLibrariesAsync(nil, func(context.Context, store.Library) error { return nil }) {
+		t.Fatal("空库列表不得启动批量任务")
+	}
+}

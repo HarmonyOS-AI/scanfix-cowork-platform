@@ -14,7 +14,7 @@ import (
 	"scanfix/internal/store"
 )
 
-// Syncer 同步调度器。单库串行、多库并行（并发上限可配）。
+// Syncer 同步调度器。全量可按并发上限多库并行；手动单库和多选批量任务全局串行。
 type Syncer struct {
 	st              *store.Store
 	gm              *Manager
@@ -40,13 +40,14 @@ type Syncer struct {
 	// AfterSync 全量同步末尾钩子（PR 自动拉取等），nil 跳过。
 	AfterSync func(ctx context.Context)
 
-	running    atomic.Bool
-	taskMu     sync.Mutex // 全量与单库任务的启动门：两类任务不能并发启动
-	libRunning sync.Map   // library_id → struct{}：手动单库任务互斥，完成/超时后释放
-	mu         sync.Mutex
-	lastRunAt  int64
-	lastErr    string
-	dailyTime  string // 每天定点调度（HH:MM；非空取代 interval 周期）
+	running      atomic.Bool
+	taskMu       sync.Mutex // 全量与单库任务的启动门：两类任务不能并发启动
+	libRunning   sync.Map   // library_id → struct{}：手动单库任务互斥，完成/超时后释放
+	mu           sync.Mutex
+	lastRunAt    int64
+	lastErr      string
+	dailyTime    string // 每天定点调度（HH:MM；非空取代 interval 周期）
+	libraryBatch *LibraryBatchStatus
 }
 
 // NewSyncer 创建同步调度器。roundTimeout<=0 时默认 2 小时（300+ 库全量一轮远超原 30min）。
@@ -87,11 +88,42 @@ type Status struct {
 	LastError string `json:"last_error"`
 }
 
+// LibraryBatchResult 一次批量手动同步中单个库的结果。
+type LibraryBatchResult struct {
+	LibraryID string `json:"library_id"`
+	Name      string `json:"name"`
+	Status    string `json:"status"` // ok / failed
+	Error     string `json:"error,omitempty"`
+}
+
+// LibraryBatchStatus 批量手动同步的进度；任务结束后保留最近一次结果供页面刷新读取。
+type LibraryBatchStatus struct {
+	Running        bool                 `json:"running"`
+	Total          int                  `json:"total"`
+	Completed      int                  `json:"completed"`
+	Succeeded      int                  `json:"succeeded"`
+	Failed         int                  `json:"failed"`
+	CurrentLibrary string               `json:"current_library,omitempty"`
+	Results        []LibraryBatchResult `json:"results,omitempty"`
+}
+
 // Status 当前状态快照。
 func (s *Syncer) Status() Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return Status{Running: s.running.Load(), Interval: s.interval.String(), LastRunAt: s.lastRunAt, LastError: s.lastErr}
+}
+
+// LibraryBatchStatus 当前或最近一次批量手动同步的快照，结果切片复制避免并发读写。
+func (s *Syncer) LibraryBatchStatus() LibraryBatchStatus {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.libraryBatch == nil {
+		return LibraryBatchStatus{}
+	}
+	out := *s.libraryBatch
+	out.Results = append([]LibraryBatchResult(nil), s.libraryBatch.Results...)
+	return out
 }
 
 // PurgeMirror 删除库的 mirror 物理目录（admin 删库时调用，凭证卫生的一部分）。
@@ -204,6 +236,78 @@ func (s *Syncer) runLibraryAsync(lib store.Library, run func(context.Context, st
 		if err := run(ctx, lib); err != nil {
 			slog.Error("单库同步失败", "library", lib.Name, "err", err.Error())
 		}
+	}()
+	return true
+}
+
+// RunLibrariesAsync 异步触发多选库批量同步：同一任务内逐库串行，单库失败继续后续。
+// 全量、单库和其他批量任务均互斥，避免前端并发触发多个 force 重解析打满 SQLite 写锁。
+func (s *Syncer) RunLibrariesAsync(libs []store.Library) bool {
+	return s.runLibrariesAsync(libs, s.SyncLibrary)
+}
+
+func (s *Syncer) runLibrariesAsync(libs []store.Library, run func(context.Context, store.Library) error) bool {
+	if len(libs) == 0 {
+		return false
+	}
+	// 调用方和这里都去重：API 去重决定 total，底层去重保证互斥锁和任务数一致。
+	uniq := make([]store.Library, 0, len(libs))
+	seen := map[string]bool{}
+	for _, lib := range libs {
+		if lib.ID == "" || seen[lib.ID] {
+			continue
+		}
+		seen[lib.ID] = true
+		uniq = append(uniq, lib)
+	}
+	if len(uniq) == 0 {
+		return false
+	}
+	s.taskMu.Lock()
+	defer s.taskMu.Unlock()
+	if s.running.Load() || s.librarySyncRunning() {
+		return false
+	}
+	for _, lib := range uniq {
+		s.libRunning.Store(lib.ID, struct{}{})
+	}
+	st := &LibraryBatchStatus{Running: true, Total: len(uniq), Results: make([]LibraryBatchResult, 0, len(uniq))}
+	s.mu.Lock()
+	s.libraryBatch = st
+	s.mu.Unlock()
+	go func() {
+		defer func() {
+			for _, lib := range uniq {
+				s.libRunning.Delete(lib.ID)
+			}
+		}()
+		for _, lib := range uniq {
+			s.mu.Lock()
+			st.CurrentLibrary = lib.Name
+			s.mu.Unlock()
+			ctx, cancel := context.WithTimeout(context.Background(), s.roundTimeout)
+			err := run(ctx, lib)
+			cancel()
+			res := LibraryBatchResult{LibraryID: lib.ID, Name: lib.Name, Status: "ok"}
+			if err != nil {
+				res.Status = "failed"
+				res.Error = err.Error()
+				slog.Error("批量同步单库失败", "library", lib.Name, "err", err.Error())
+			}
+			s.mu.Lock()
+			st.Results = append(st.Results, res)
+			st.Completed++
+			if res.Status == "ok" {
+				st.Succeeded++
+			} else {
+				st.Failed++
+			}
+			s.mu.Unlock()
+		}
+		s.mu.Lock()
+		st.Running = false
+		st.CurrentLibrary = ""
+		s.mu.Unlock()
 	}()
 	return true
 }

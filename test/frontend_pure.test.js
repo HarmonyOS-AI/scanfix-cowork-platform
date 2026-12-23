@@ -1579,3 +1579,94 @@ test('单库同步：其他单库运行中不发请求', async () => {
   assert.equal(posts, 0);
   assert.match(message, /单库|全量/);
 });
+
+
+// ---- 库与批次：多选库批量同步 ----
+test('批量同步：库行复选、全选筛选、确认按钮与批量接口存在', () => {
+  assert.ok(SRC.includes("key: '_sel'"), '库列表必须有选择列');
+  const css = fs.readFileSync(path.join(__dirname, '..', 'web', 'css', 'app.css'), 'utf8');
+  assert.ok(css.includes('#admLibBox>table{min-width:1180px}'), '多选列加入后窄视口必须走横向滚动而非逐字换行');
+  assert.ok(SRC.includes('admSyncToggleFiltered(true)'), '必须支持全选当前筛选');
+  assert.ok(SRC.includes('runSelectedLibSync()'), '必须有批量同步入口');
+  assert.ok(SRC.includes("'/api/libraries/sync'"), '批量入口必须走后端批量接口');
+  assert.ok(!SRC.includes("Promise.all(ids.map"), '不得并发触发多个单库强制同步');
+});
+
+test('批量选择：清理已删除库、单选切换、全选/清空当前筛选', () => {
+  const box = makeSandbox({
+    PG: {
+      admLibs: [{ id: 'a' }, { id: 'b' }, { id: 'c' }],
+      admSyncSelected: new Set(['a', 'ghost']),
+      admViewLibIDs: ['b', 'c'],
+    },
+  });
+  vm.runInContext([
+    extractFn(SRC, 'function admSyncSelection('),
+    extractFn(SRC, 'function admSyncSelectedIDs('),
+    extractFn(SRC, 'function admSyncToggle('),
+    extractFn(SRC, 'function admSyncToggleFiltered('),
+  ].join('\n'), box);
+  const selectedJSON = () => JSON.stringify(vm.runInContext('admSyncSelectedIDs()', box));
+  assert.equal(selectedJSON(), '["a"]', '已删除库不得进入批量请求');
+  vm.runInContext("admSyncToggle('b', true)", box);
+  assert.equal(selectedJSON(), '["a","b"]');
+  vm.runInContext('admSyncToggleFiltered(true)', box);
+  assert.equal(selectedJSON(), '["a","b","c"]');
+  vm.runInContext('admSyncToggleFiltered(false)', box);
+  assert.equal(selectedJSON(), '["a"]');
+});
+
+test('批量同步：忙碌状态包含后端批量任务', () => {
+  const box = makeSandbox({ PG: { admSt: { running: false, library_batch: { running: true } }, admSyncJobs: {} } });
+  assert.equal(vm.runInContext('syncTaskBusy()', box), true);
+  box.PG.admSt.library_batch.running = false;
+  assert.equal(vm.runInContext('syncTaskBusy()', box), false);
+});
+
+test('批量同步：去重选择只发一个请求，轮询完成展示成功和失败数', async () => {
+  let path = '', body, tick, cleared = 0, refreshed = 0, message = '';
+  const box = makeSandbox({
+    PG: {
+      admLibs: [{ id: 'a' }, { id: 'b' }],
+      admSyncSelected: new Set(['b', 'a']),
+      admSt: {}, admSyncJobs: {},
+    },
+    confirm: (s) => { assert.match(s, /2 个库/); return true; },
+    apiPost: async (p, b) => { path = p; body = b; return { status: 'started', total: 2 }; },
+    fetch: async () => ({ ok: true, json: async () => ({ running: false, library_batch: { running: false, total: 2, completed: 2, succeeded: 1, failed: 1 } }) }),
+    setInterval: (fn) => { tick = fn; return 11; },
+    clearInterval: (id) => { assert.equal(id, 11); cleared++; },
+    pageAdmin: () => { refreshed++; },
+    alert: (s) => { message = s; },
+    location: { hash: '#/admin' },
+  });
+  vm.runInContext([
+    extractFn(SRC, 'function admSyncSelection('),
+    extractFn(SRC, 'function admSyncSelectedIDs('),
+    extractFn(SRC, 'async function runSelectedLibSync('),
+  ].join('\n'), box);
+  await vm.runInContext('runSelectedLibSync()', box);
+  assert.equal(path, '/api/libraries/sync');
+  assert.equal(JSON.stringify(body), '{"library_ids":["b","a"]}');
+  await tick();
+  assert.equal(cleared, 1);
+  assert.equal(refreshed, 2, '启动和完成均应刷新页面');
+  assert.match(message, /成功 1.*失败 1/);
+  assert.equal(vm.runInContext('syncTaskBusy()', box), false, '完成后必须清理本地批量任务');
+});
+
+test('批量同步：取消确认不发请求', async () => {
+  let posts = 0;
+  const box = makeSandbox({
+    PG: { admLibs: [{ id: 'a' }], admSyncSelected: new Set(['a']), admSt: {}, admSyncJobs: {} },
+    confirm: () => false,
+    apiPost: async () => { posts++; },
+  });
+  vm.runInContext([
+    extractFn(SRC, 'function admSyncSelection('),
+    extractFn(SRC, 'function admSyncSelectedIDs('),
+    extractFn(SRC, 'async function runSelectedLibSync('),
+  ].join('\n'), box);
+  await vm.runInContext('runSelectedLibSync()', box);
+  assert.equal(posts, 0);
+});

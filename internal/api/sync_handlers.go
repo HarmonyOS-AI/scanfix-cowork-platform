@@ -3,6 +3,7 @@ package api
 import (
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"scanfix/internal/auth"
 	"scanfix/internal/store"
@@ -37,11 +38,12 @@ func (s *Server) syncStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{
-		"enabled":     true,
-		"running":     st.Running,
-		"interval":    st.Interval,
-		"last_run_at": st.LastRunAt,
-		"last_error":  st.LastError,
+		"enabled":       true,
+		"running":       st.Running,
+		"interval":      st.Interval,
+		"last_run_at":   st.LastRunAt,
+		"last_error":    st.LastError,
+		"library_batch": s.sync.LibraryBatchStatus(),
 	})
 }
 
@@ -106,11 +108,56 @@ func (s *Server) syncLibrary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.sync.RunLibraryAsync(*lib) {
-		writeErr(w, 409, "全量或其他单库同步正在进行中")
+		writeErr(w, 409, "全量或其他单库/批量同步正在进行中")
 		return
 	}
 	s.st.Audit(r.Context(), auth.FromContext(r.Context()).Username, "sync_library", "library", lib.ID, nil)
 	writeJSON(w, 202, map[string]string{"status": "started"})
+}
+
+// syncLibraries POST /api/libraries/sync（admin）：多选库批量同步，单任务内逐库串行。
+// 与全量、单库和其他批量任务互斥；单库失败不中断后续，进度经 /api/sync/status 查询。
+func (s *Server) syncLibraries(w http.ResponseWriter, r *http.Request) {
+	if s.sync == nil {
+		writeErr(w, 503, "同步器未启用")
+		return
+	}
+	var in struct {
+		LibraryIDs []string `json:"library_ids"`
+	}
+	if err := decode(r, &in); err != nil {
+		writeErr(w, 400, "请求 JSON 无效")
+		return
+	}
+	ids := make([]string, 0, len(in.LibraryIDs))
+	seen := map[string]bool{}
+	for _, id := range in.LibraryIDs {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		writeErr(w, 400, "请选择要同步的库")
+		return
+	}
+	libs := make([]store.Library, 0, len(ids))
+	for _, id := range ids {
+		lib, err := s.st.GetLibrary(r.Context(), id)
+		if err != nil || lib == nil {
+			writeErr(w, 404, "库不存在: "+id)
+			return
+		}
+		libs = append(libs, *lib)
+	}
+	if !s.sync.RunLibrariesAsync(libs) {
+		writeErr(w, 409, "全量或其他单库/批量同步正在进行中")
+		return
+	}
+	s.st.Audit(r.Context(), auth.FromContext(r.Context()).Username, "sync_libraries", "library", "", map[string]any{"library_ids": ids})
+	writeJSON(w, 202, map[string]any{"status": "started", "total": len(libs)})
 }
 
 // aiMergeGroups POST /api/admin/ai-merge-groups（admin）：异步跑一轮 AI 同修复并组（PR 组语义合并）。

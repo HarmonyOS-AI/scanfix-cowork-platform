@@ -423,6 +423,27 @@ paths:
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
       responses:
         '200': { description: 已删除 }
+  /api/libraries/sync:
+    post:
+      tags: [同步]
+      summary: 多选库批量同步（admin；单任务内逐库串行，失败继续后续；与全量/单库/其他批量任务互斥）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [library_ids]
+              properties:
+                library_ids:
+                  type: array
+                  items: { type: string }
+                  description: 待同步库 ID，空串和重复 ID 自动去除
+      responses:
+        '202': { description: 已开始（返回 {status, total}；进度经 /api/sync/status 的 library_batch 查询） }
+        '400': { description: 请求 JSON 无效或未选择库 }
+        '404': { description: 任一库不存在 }
+        '409': { description: 全量或其他单库/批量同步进行中 }
   /api/libraries/{id}/sync:
     post:
       tags: [同步]
@@ -737,7 +758,7 @@ paths:
   /api/sync/status:
     get:
       tags: [同步]
-      summary: 同步器状态（running/last_run_at/last_error）
+      summary: 同步器状态（running/last_run_at/last_error + library_batch 多选批量同步进度）
       responses:
         '200': { description: 状态 }
   /api/admin/problem-types:

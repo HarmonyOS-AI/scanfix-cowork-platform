@@ -91,6 +91,7 @@ func (s *Server) Handler() http.Handler {
 	// 库
 	mux.HandleFunc("GET /api/libraries", s.auth(s.listLibraries, false))
 	mux.HandleFunc("POST /api/libraries", s.auth(s.createLibrary, true))
+	mux.HandleFunc("POST /api/libraries/sync", s.auth(s.syncLibraries, true))          // 多选库批量同步（admin，任务内逐库串行）
 	mux.HandleFunc("POST /api/libraries/assign-owners", s.auth(s.assignOwners, false)) // G3 降权：handler 内 admin 全库 / vendor_admin 本方
 	mux.HandleFunc("PUT /api/libraries/assign-vendor", s.auth(s.assignVendor, true))   // G2 批量分配/收回/改派
 	mux.HandleFunc("GET /api/vendors", s.auth(s.listVendorsPublic, false))             // 供应商下拉（登录即可）

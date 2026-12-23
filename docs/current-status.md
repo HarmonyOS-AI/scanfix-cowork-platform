@@ -18,7 +18,7 @@ scanfix 使用 Go + SQLite + 原生 SPA，以单二进制运行。平台只主�
 
 ## 2. 当前主要能力
 
-- **同步与解析**：仓库 URL slug 共享 mirror、partial clone、多包 `product_path`、自动发现、单库/全量同步互斥。
+- **同步与解析**：仓库 URL slug 共享 mirror、partial clone、多包 `product_path`、自动发现、多选库批量同步、单库/批量/全量同步互斥。
 - **问题与用例**：四类条目、确认问题、M:N 用例关联、修复轮次、图片附件、复核台账和报告。
 - **修复与 PR**：commit/PR 两类修复组，PR 驱动为默认路径；pi agent 多后端预审、AI 同修复并组、PR 状态联动。
 - **组织与权限**：我方 admin/viewer/dev/test，供应商 vendor_admin/dev/test；供应商库级隔离、人员别名、账号申请与首登改密。

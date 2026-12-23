@@ -5316,6 +5316,7 @@ function syncStatusTag(s, err) {
 PG.admExpand = PG.admExpand || {};
 // ADM_COLUMNS 库管理合并表（库行可展开批次子表；原同步状态表/库管理表合并为一个）
 const ADM_COLUMNS = [
+  { key: '_sel', label: '', always: true, thStyle: 'width:32px', render: (l) => isViewer() ? '' : `<input type="checkbox" aria-label="选择 ${esc(l.name)}" ${admSyncSelection().has(l.id) ? 'checked' : ''} ${!l._bs.length || syncTaskBusy() ? 'disabled' : ''} onclick="event.stopPropagation()" onchange="admSyncToggle('${l.id}',this.checked);renderAdmin()">` },
   { key: '_exp', label: '', always: true, thStyle: 'width:28px', render: (l) => `<span style="cursor:pointer;color:var(--sub)">${PG.admExpand[l.id] ? '▾' : '▸'}</span>` },
   { key: 'name', label: '库', sortable: true, sortVal: (l) => l.name, cls: 'lib-col', render: (l) => `<b>${esc(l.name)}</b> ${l.auto_registered ? tag('t-warn', '自动发现·待确认') : ''}<div class="mono" style="font-size:11px">${esc((l.private_repo_url || '').replace(/^https?:\/\//, ''))}</div>` },
   { key: 'vendor', label: '归属方', sortable: true, sortVal: (l) => l.vendor_name || '', render: (l) => l.vendor_name ? tag('t-purple', l.vendor_name) : tag('t-gray', '平台方') },
@@ -5411,6 +5412,10 @@ function renderAdmin(_s) {
       (!alf.auto || (alf.auto === 'yes' ? !!l.auto_registered : !l.auto_registered)) &&
       (!alf.q || (l.name + ' ' + (l.private_repo_url || '') + ' ' + (l.dev_owner || '') + ' ' + (l.test_owner || '') + ' ' + (l.reviewer || '') +
         ' ' + l._bs.map((b) => b.branch_name).join(' ')).toLowerCase().includes(alf.q.toLowerCase())));
+    PG.admViewLibIDs = viewLibs.filter((l) => l._bs.length).map((l) => l.id);
+    const selectedCount = admSyncSelectedIDs().length;
+    const libraryBatch = st.library_batch || {};
+    const syncText = st.running ? '全量同步中…' : libraryBatch.running ? `批量 ${libraryBatch.completed || 0}/${libraryBatch.total || 0} · ${libraryBatch.current_library || ''}` : '空闲';
     // 库行渲染（含展开批次子行）
     const cols = arrangedCols('admin_libs', ADM_COLUMNS);
     const thRow = cols.map((c) => {
@@ -5447,12 +5452,16 @@ function renderAdmin(_s) {
       ${st.last_error ? errHint('上次同步错误：' + st.last_error) : ''}
       ${precheckFailed.length && !ro ? `<div class="hint" style="display:flex;align-items:center">⚠ AI 预审 ${precheckFailed.length} 组失败（${precheckFailed.map((g) => esc(g.title)).join('、')}）：可批量重试或逐组在详情页重试。
         <div class="spacer"></div><button class="btn btn-sm btn-pri" onclick="retryAllPrecheck()">重试全部失败预审</button></div>` : ''}
+      ${libraryBatch.completed ? `<div class="hint">最近批量同步：成功 ${libraryBatch.succeeded || 0} · 失败 ${libraryBatch.failed || 0} · 共 ${libraryBatch.total || 0} 库</div>` : ''}
       <div class="card">
         <div class="card-h">${cardToggle('libs')}<b>库管理</b>
-          <span class="mono" style="font-weight:400">${st.running ? '同步中…' : '空闲'} · 间隔 ${esc(st.interval || '')} · 上次 ${fmtTime(st.last_run_at)} · ${viewLibs.length} / ${libs.length} 库</span>
+          <span class="mono" style="font-weight:400">${syncText} · 已选 ${selectedCount} · 间隔 ${esc(st.interval || '')} · 上次 ${fmtTime(st.last_run_at)} · ${viewLibs.length} / ${libs.length} 库</span>
           <div class="spacer"></div>
-          ${ro ? '' : `<button class="btn btn-sm" onclick="openAddLib()">+ 注册库</button>
-          <button class="btn btn-sm btn-pri" ${syncTaskBusy() ? 'disabled' : ''} onclick="runSync()">${syncTaskBusy() ? '同步中' : '立即同步'}</button>`}
+          ${ro ? '' : `<button class="btn btn-sm" ${syncTaskBusy() || !PG.admViewLibIDs.length ? 'disabled' : ''} onclick="admSyncToggleFiltered(true);renderAdmin()">全选筛选</button>
+          <button class="btn btn-sm" ${syncTaskBusy() || !selectedCount ? 'disabled' : ''} onclick="admSyncToggleFiltered(false);renderAdmin()">清空选择</button>
+          <button class="btn btn-sm btn-pri" ${syncTaskBusy() || !selectedCount ? 'disabled' : ''} onclick="runSelectedLibSync()">同步选中（${selectedCount}）</button>
+          <button class="btn btn-sm" onclick="openAddLib()">+ 注册库</button>
+          <button class="btn btn-sm" ${syncTaskBusy() ? 'disabled' : ''} onclick="runSync()">${syncTaskBusy() ? '同步中' : '立即同步'}</button>`}
         </div>
         ${PG.admCards.libs ? `<div class="card-b" style="padding:0">
           <div style="padding:10px 12px 0">
@@ -6170,8 +6179,61 @@ async function runLibSync(libID, btn) {
     alert(err.message);
   }
 }
+// 多选库同步选择状态：Set 保存在 PG，筛选/重渲不清空；请求前剔除已删除库。
+function admSyncSelection() {
+  return PG.admSyncSelected || (PG.admSyncSelected = new Set());
+}
+function admSyncSelectedIDs() {
+  const valid = new Set((PG.admLibs || []).map((l) => l.id));
+  return [...admSyncSelection()].filter((id) => valid.has(id));
+}
+function admSyncToggle(id, checked) {
+  if (checked) admSyncSelection().add(id); else admSyncSelection().delete(id);
+}
+function admSyncToggleFiltered(checked) {
+  (PG.admViewLibIDs || []).forEach((id) => {
+    if (checked) admSyncSelection().add(id); else admSyncSelection().delete(id);
+  });
+}
+// runSelectedLibSync 多选批量同步：一个后端任务逐库串行，不并发调用单库接口。
+async function runSelectedLibSync() {
+  if (syncTaskBusy()) { alert('全量或其他单库同步正在进行中，请等待完成'); return; }
+  const ids = admSyncSelectedIDs();
+  if (!ids.length) { alert('请先勾选要同步的库'); return; }
+  if (!confirm(`确定同步选中的 ${ids.length} 个库？将按顺序逐库强制重解析，期间不能发起其他同步。`)) return;
+  const jobs = PG.admSyncJobs || (PG.admSyncJobs = {});
+  if (jobs._bulk) return;
+  const job = { timer: null };
+  jobs._bulk = job;
+  const onAdmin = () => (location.hash || '').startsWith('#/admin');
+  const stop = (refresh) => {
+    if (!jobs._bulk) return;
+    if (job.timer !== null) clearInterval(job.timer);
+    delete jobs._bulk;
+    if (refresh && onAdmin()) pageAdmin();
+  };
+  try {
+    await apiPost('/api/libraries/sync', { library_ids: ids });
+    if (onAdmin()) pageAdmin();
+    job.timer = setInterval(async () => {
+      if (!onAdmin()) { stop(false); return; }
+      try {
+        const st = await api('/api/sync/status');
+        PG.admSt = st;
+        const batch = st.library_batch || {};
+        if (!batch.running) {
+          stop(true);
+          alert(`批量同步完成：成功 ${batch.succeeded || 0} 个库，失败 ${batch.failed || 0} 个库`);
+        }
+      } catch { stop(true); }
+    }, 3000);
+  } catch (err) {
+    stop(false);
+    alert(err.message);
+  }
+}
 function syncTaskBusy() {
-  return !!(PG.admSt && PG.admSt.running) || Object.keys(PG.admSyncJobs || {}).length > 0;
+  return !!(PG.admSt && (PG.admSt.running || (PG.admSt.library_batch && PG.admSt.library_batch.running))) || Object.keys(PG.admSyncJobs || {}).length > 0;
 }
 async function runSync() {
   if (syncTaskBusy()) { alert('已有同步任务进行中，请等待完成'); return; }

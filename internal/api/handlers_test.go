@@ -23,6 +23,7 @@ import (
 	"scanfix/internal/config"
 	"scanfix/internal/db"
 	"scanfix/internal/exporttask"
+	"scanfix/internal/gitfetch"
 	"scanfix/internal/store"
 )
 
@@ -141,7 +142,8 @@ func newHTTPEnv(t *testing.T) *httpEnv {
 	mustUser("vadev", "vendor", env.vendAID, "dev")
 	mustUser("vadmin", "vendor", env.vendAID, "vendor_admin")
 
-	srv := NewServer(st, auth.NewManager(cfg, st), nil, nil, nil, nil,
+	syncer := gitfetch.NewSyncer(st, nil, 0, 0, 1, "", "", "", false, false)
+	srv := NewServer(st, auth.NewManager(cfg, st), nil, syncer, nil, nil,
 		fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("<html>ok</html>")}}, nil)
 	env.exporter = exporttask.New(st, filepath.Join(t.TempDir(), "app.db"))
 	env.exporter.XLSXBuilder = srv.BuildImageXLSX
