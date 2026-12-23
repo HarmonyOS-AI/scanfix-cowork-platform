@@ -349,25 +349,24 @@ func TestRefreshUserTodosShortCache(t *testing.T) {
 	}
 }
 
-// TestRefreshUserTodosSharedCandidates 同一短窗口内，不同用户复用全库候选，不各自全量重算。
-func TestRefreshUserTodosSharedCandidates(t *testing.T) {
+// TestRefreshUserTodosPerUserCache 个人 5 秒短缓存削峰有效（缓存内本人重复读不立刻反映直插库变更，
+// 经 InvalidateTodoCache 后本人重算立即看到最新数据）。
+func TestRefreshUserTodosPerUserCache(t *testing.T) {
 	s := newTestStore(t)
 	libID, batchID := libAndBatch(t, s)
-	mustTodoUser(t, s, "devA", "ours", "dev", "")
 	mustTodoUser(t, s, "testA", "ours", "test", "")
-	if _, err := s.DB.Exec(`UPDATE libraries SET dev_owner='devA', test_owner='testA' WHERE id=?`, libID); err != nil {
+	if _, err := s.DB.Exec(`UPDATE libraries SET test_owner='testA' WHERE id=?`, libID); err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	fid := mustFinding(t, s, batchID, "C03-SHARED")
-	if _, err := s.DevConfirm(ctx, fid, "是问题", "崩溃", "L1", "", "", "", "", "", "", "", "devA"); err != nil {
-		t.Fatal(err)
-	}
 	mustDemoCase(t, s, batchID, "BUG-DEMO-SHARED-1")
-	if err := s.RefreshUserTodos(ctx, "devA"); err != nil {
+	if err := s.RefreshUserTodos(ctx, "testA"); err != nil {
 		t.Fatal(err)
 	}
-	// 候选缓存生成后新增一条用例：另一用户本窗口内仍复用首轮候选，失效后才看到新用例。
+	if got := todoCountOf(t, s, "testA", "T1"); got != 1 {
+		t.Fatalf("首轮 T1 应为 1，实际 %d", got)
+	}
+	// testA 本人 5 秒内重复读：命中个人缓存，直接插库的新用例不立即反映。
 	if _, err := s.DB.Exec(`INSERT INTO whitebox_demos(id,batch_id,case_key,title) VALUES('shared-2',?,'BUG-DEMO-SHARED-2','第二条')`, batchID); err != nil {
 		t.Fatal(err)
 	}
@@ -375,14 +374,15 @@ func TestRefreshUserTodosSharedCandidates(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := todoCountOf(t, s, "testA", "T1"); got != 1 {
-		t.Fatalf("不同用户应复用首轮候选，T1=1，实际 %d", got)
+		t.Fatalf("testA 个人 5s 短缓存内应复用本人首轮结果，T1 期望 1，实际 %d", got)
 	}
+	// 失效后重算立即看到 2。
 	s.InvalidateTodoCache()
 	if err := s.RefreshUserTodos(ctx, "testA"); err != nil {
 		t.Fatal(err)
 	}
 	if got := todoCountOf(t, s, "testA", "T1"); got != 2 {
-		t.Fatalf("失效后应重新生成候选，T1=2，实际 %d", got)
+		t.Fatalf("失效后 testA 应重新生成候选 T1=2，实际 %d", got)
 	}
 }
 

@@ -4,6 +4,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"strings"
 
@@ -33,12 +34,16 @@ func (s *Server) listAcceptance(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	rows, err := s.st.ListAcceptance(r.Context(), sc)
+	// 与 /stats、漏斗同源 5s 短缓存 + single-flight：前端轮询/多人并发打开不再每次重算全库批次聚合；
+	// 业务写后中间件统一失效（s.invalidateResponseCache），口径与统计接口一致。
+	out, err := s.cachedValue(r.Context(), "acceptance:"+scopeCacheKey(sc), statsCacheTTL, func(loadCtx context.Context) (any, error) {
+		return s.st.ListAcceptance(loadCtx, sc)
+	})
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, rows)
+	writeJSON(w, 200, out)
 }
 
 // exportAcceptance GET /api/acceptance/export：Excel 导出（筛选参数同前端筛选条；可见集过滤；导出属于查看，供应商 dev/test 同样可用）。

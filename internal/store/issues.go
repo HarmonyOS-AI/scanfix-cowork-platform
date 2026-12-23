@@ -179,10 +179,6 @@ func (s *Store) loadChainsBatch(ctx context.Context, findingIDs []string) (map[s
 	verifyFilter := ""
 	vargs := []any{}
 	if len(findingIDs) > 0 {
-		ph := ""
-		for range findingIDs {
-			ph += ",?"
-		}
 		verifyFilter = ` AND f.id IN (SELECT value FROM json_each(?))`
 		vargs = append(vargs, toJSON(findingIDs))
 	}
@@ -217,10 +213,14 @@ func (s *Store) loadChainsBatch(ctx context.Context, findingIDs []string) (map[s
 	if err != nil {
 		return nil, err
 	}
+	// 预建「组 → 最新 PR」索引（SQL 已按 created_at DESC 排序，每组只记首个出现的行），
+	// 避免后续按问题逐个遍历全部 PR 的 O(问题数 × PR数) 嵌套循环（生产 1.6万×3千 曾单次吃 1.5s CPU）。
 	type prRow struct {
-		gid, st, up string
+		st, up string
+		pos    int // 在原 PR 列表中的顺序位次（位次最小即最新），用于多组问题精确对齐原「首个命中」语义
 	}
-	prList := []prRow{} // 按 created_at DESC
+	prByGroup := map[string]prRow{}
+	pos := 0
 	for prrows.Next() {
 		var gid, st, up string
 		var cat int64
@@ -228,7 +228,10 @@ func (s *Store) loadChainsBatch(ctx context.Context, findingIDs []string) (map[s
 			prrows.Close()
 			return nil, err
 		}
-		prList = append(prList, prRow{gid, st, up})
+		if _, ok := prByGroup[gid]; !ok {
+			prByGroup[gid] = prRow{st: st, up: up, pos: pos}
+		}
+		pos++
 	}
 	prrows.Close()
 	// 组装
@@ -256,22 +259,20 @@ func (s *Store) loadChainsBatch(ctx context.Context, findingIDs []string) (map[s
 	}
 	for _, fid := range allIDs {
 		c := &findingChain{GroupStatuses: []string{}}
+		bestPos := -1
+		var bestPR prRow
 		for _, gid := range groupsByFinding[fid] {
 			c.GroupStatuses = append(c.GroupStatuses, groupStatus[gid])
+			if pr, ok := prByGroup[gid]; ok && (bestPos < 0 || pr.pos < bestPos) {
+				bestPos = pr.pos
+				bestPR = pr
+			}
 		}
 		if v, ok := verifyByFinding[fid]; ok {
 			c.VerifyTotal, c.VerifyPass = v[0], v[1]
 		}
-		// 最新 PR：按 created_at DESC 找首个属于本问题组集合的
-		gset := map[string]bool{}
-		for _, gid := range groupsByFinding[fid] {
-			gset[gid] = true
-		}
-		for _, pr := range prList {
-			if gset[pr.gid] {
-				c.LatestPRStatus, c.LatestUpstreamRes = pr.st, pr.up
-				break
-			}
+		if bestPos >= 0 {
+			c.LatestPRStatus, c.LatestUpstreamRes = bestPR.st, bestPR.up
 		}
 		c.LatestRound = rounds[fid]
 		out[fid] = c
