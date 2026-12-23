@@ -3,6 +3,7 @@ package prsync
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
 
 	"scanfix/internal/db"
@@ -11,7 +12,7 @@ import (
 
 func newTestStore(t *testing.T) (*store.Store, context.Context) {
 	t.Helper()
-	d, err := db.Open(":memory:", "")
+	d, err := db.Open(filepath.Join(t.TempDir(), "test.db"), "")
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}

@@ -154,7 +154,7 @@ func TestTodoHTTPSummaryAndRun(t *testing.T) {
 			t.Fatalf("%s 缺 type_names: %v", path, body)
 		}
 	}
-	// admin 全量补算：200 且返回各类型 [新增,仍存,消除] 计数
+	// admin 全量补算：200 且返回各类型 [新增,本次更新,消除] 计数
 	code, stats := env.doMap(t, "POST", "/api/admin/todos/run", admin, nil)
 	if code != 200 {
 		t.Fatalf("POST run = %d %v，期望 200", code, stats)

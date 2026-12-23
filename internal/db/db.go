@@ -29,7 +29,7 @@ func Open(dbPath, preMigrateBackupDir string) (*sql.DB, error) {
 	// busy_timeout 才会生效；否则「先读后写」的延迟事务升级时撞 SNAPSHOT 冲突，
 	// 直接报 SQLITE_BUSY 不重试（生产并发同步曾因此每 3 天约 1750 次批次入库失败）。
 	dsn := "file:" + dbPath + "?" + url.Values{
-		"_pragma": {"busy_timeout(120000)", "journal_mode(WAL)", "foreign_keys(1)"},
+		"_pragma": {"busy_timeout(10000)", "journal_mode(WAL)", "foreign_keys(1)"},
 		"_txlock": {"immediate"},
 	}.Encode()
 
@@ -39,7 +39,9 @@ func Open(dbPath, preMigrateBackupDir string) (*sql.DB, error) {
 	}
 	// 不设 MaxOpenConns(1)：代码库存在「rows 迭代中再查库」的读取模式（如导出循环内逐行查 PR），
 	// 单连接会自死锁造成全局 DB 排队、登录卡死（2026-10-20 生产实证）。
-	// 写竞争（SQLITE_BUSY）改靠 busy_timeout 放大到 120s 吸收（原 30s 在高 CPU 调度挤压下不足）。
+	// busy_timeout=10s：modernc 的 BeginTx（BEGIN IMMEDIATE）在等写锁期间不响应 ctx 取消，
+	// 原 120s 会让慢事务把所有排队请求各自卡满 120s 后集体报 SQLITE_BUSY（请求拖到 300s）。
+	// 收敛到 10s 快速失败并交 store.RetryBusy / 下轮同步重试；正常写事务经索引优化后仅毫秒级。
 	if err := d.Ping(); err != nil {
 		d.Close()
 		return nil, fmt.Errorf("连接数据库失败: %w", err)

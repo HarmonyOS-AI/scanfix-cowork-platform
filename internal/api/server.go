@@ -426,6 +426,13 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func writeErr(w http.ResponseWriter, status int, msg string) {
+	// SQLite 写锁超时（SQLITE_BUSY / database is locked）统一映射 503 与可读提示：
+	// 避免部分接口以 400 直接外抛原始锁错误，引导用户稍后重试而不是误以为参数错误。
+	if strings.Contains(msg, "database is locked (") || strings.Contains(msg, "(SQLITE_BUSY)") || strings.Contains(msg, "database table is locked") {
+		slog.Error("写锁超时返回 503", "orig_status", status, "err", msg)
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "数据库正忙，请稍后重试"})
+		return
+	}
 	if status >= 500 {
 		// 500 详情进日志（访问日志只有状态码，排障需要错误原文）
 		slog.Error("内部错误", "status", status, "err", msg)

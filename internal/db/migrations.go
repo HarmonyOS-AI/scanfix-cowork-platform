@@ -963,6 +963,27 @@ var migrations = []migration{
 			return nil
 		},
 	},
+	{
+		// 产物 upsert 软删复活查询不带 deleted_at 过滤（要捞已删行复活），原部分唯一索引
+		// (WHERE deleted_at IS NULL) 无法命中导致每行全表扫描+临时排序、写锁超时。补非部分普通索引
+		// （普通而非唯一，兼容存量历史软删重复行；活行唯一性仍由原部分唯一索引保证）。
+		ID: "0042_ingest_lookup_indexes",
+		Up: func(ctx context.Context, d *sql.DB) error {
+			stmts := []string{
+				`CREATE INDEX IF NOT EXISTS idx_wb_findings_lookup ON whitebox_findings(batch_id, finding_key)`,
+				`CREATE INDEX IF NOT EXISTS idx_wb_demos_lookup ON whitebox_demos(batch_id, case_key)`,
+				`CREATE INDEX IF NOT EXISTS idx_bb_cases_lookup ON blackbox_cases(batch_id, case_key)`,
+				`CREATE INDEX IF NOT EXISTS idx_gb_cases_lookup ON graybox_cases(batch_id, case_key)`,
+				`CREATE INDEX IF NOT EXISTS idx_ts_cases_lookup ON test_suite_cases(suite_id, case_key)`,
+			}
+			for _, q := range stmts {
+				if _, err := d.ExecContext(ctx, q); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	},
 }
 
 // runMigrations 按 schema_migrations 台账幂等重放未应用的迁移；迁移前对当前库做 VACUUM INTO 快照。

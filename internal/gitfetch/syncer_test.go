@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -255,7 +256,7 @@ func TestRunLibraryAsyncMutexAndTimeout(t *testing.T) {
 
 func newSyncTaskSyncer(t *testing.T) *Syncer {
 	t.Helper()
-	d, err := db.Open(":memory:", "")
+	d, err := db.Open(filepath.Join(t.TempDir(), "test.db"), "")
 	if err != nil {
 		t.Fatal(err)
 	}

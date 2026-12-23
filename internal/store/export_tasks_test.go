@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -14,7 +15,7 @@ import (
 
 func newExportTaskStore(t *testing.T) (*store.Store, string, string, string) {
 	t.Helper()
-	d, err := db.Open(":memory:", "")
+	d, err := db.Open(filepath.Join(t.TempDir(), "test.db"), "")
 	if err != nil {
 		t.Fatal(err)
 	}

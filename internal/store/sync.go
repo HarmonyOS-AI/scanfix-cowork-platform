@@ -197,6 +197,23 @@ func nzi64(n int64) any {
 	return n
 }
 
+// FailBatches 将一批批次一次性标为 failed（单条 UPDATE 走 json_each，避免逐批串行等锁叠加 10s×N 秒）。
+func (s *Store) FailBatches(ctx context.Context, ids []string, syncErr error) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	msg := "同步失败"
+	if syncErr != nil {
+		msg = syncErr.Error()
+	}
+	return RetryBusy(ctx, 2, func() error {
+		_, err := s.DB.ExecContext(ctx, `
+			UPDATE scan_batches SET sync_status='failed', sync_error=?, last_synced_at=strftime('%s','now')
+			WHERE deleted_at IS NULL AND id IN (SELECT value FROM json_each(?))`, msg, mustJSONStrings(ids))
+		return err
+	})
+}
+
 // ResetBatchBaseline 清空批次基线与 head（force push 后由 admin 重置，下次同步重新定位产物基线）。
 func (s *Store) ResetBatchBaseline(ctx context.Context, id string) (bool, error) {
 	res, err := s.DB.ExecContext(ctx,

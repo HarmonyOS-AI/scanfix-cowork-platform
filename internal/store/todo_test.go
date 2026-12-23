@@ -5,6 +5,7 @@ package store_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	"scanfix/internal/store"
 )
@@ -557,5 +558,73 @@ func TestTodoListFilters(t *testing.T) {
 	done, total, err := s.ListTodos(ctx, store.TodoFilter{Username: "devA", Status: "resolved"})
 	if err != nil || total != 1 || len(done) != 1 || done[0].ResolveKind != "auto" {
 		t.Fatalf("resolved 列表异常: %+v total=%d err=%v", done, total, err)
+	}
+}
+
+// TestRefreshUserTodosUnchangedSkipsWriteWithinHour 候选未变化且 last_seen 一小时以内时，
+// 即使显式失效触发重算也不应再写库，降低读路径写放大；超过阈值才刷新。
+func TestRefreshUserTodosUnchangedSkipsWriteWithinHour(t *testing.T) {
+	s := newTestStore(t)
+	libID, batchID := libAndBatch(t, s)
+	mustTodoUser(t, s, "devA", "ours", "dev", "")
+	if _, err := s.DB.Exec(`UPDATE libraries SET dev_owner='devA' WHERE id=?`, libID); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	fid := mustFinding(t, s, batchID, "C03-HOUR")
+	if _, err := s.DevConfirm(ctx, fid, "是问题", "崩溃", "L1", "", "", "", "", "", "", "", "devA"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RefreshUserTodos(ctx, "devA"); err != nil {
+		t.Fatal(err)
+	}
+	sentinel := time.Now().Unix() - 100
+	if _, err := s.DB.Exec(`UPDATE todo_items SET last_seen_at=? WHERE username='devA' AND type='D2' AND status='open'`, sentinel); err != nil {
+		t.Fatal(err)
+	}
+	s.InvalidateTodoCache()
+	if err := s.RefreshUserTodos(ctx, "devA"); err != nil {
+		t.Fatal(err)
+	}
+	var seen int64
+	if err := s.DB.QueryRow(`SELECT last_seen_at FROM todo_items WHERE username='devA' AND type='D2' AND status='open'`).Scan(&seen); err != nil {
+		t.Fatal(err)
+	}
+	if seen != sentinel {
+		t.Fatalf("一小时内的未变化候选不应重写 last_seen_at: got %d want %d", seen, sentinel)
+	}
+}
+
+// TestRefreshUserTodosRefreshesLastSeenAfterHour last_seen_at 超过 1 小时后仍应正常刷新，
+// 防止「每小时降频」被误实现为「永不刷新」。
+func TestRefreshUserTodosRefreshesLastSeenAfterHour(t *testing.T) {
+	s := newTestStore(t)
+	libID, batchID := libAndBatch(t, s)
+	mustTodoUser(t, s, "devB", "ours", "dev", "")
+	if _, err := s.DB.Exec(`UPDATE libraries SET dev_owner='devB' WHERE id=?`, libID); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	fid := mustFinding(t, s, batchID, "C03-HOUR-OLD")
+	if _, err := s.DevConfirm(ctx, fid, "是问题", "崩溃", "L1", "", "", "", "", "", "", "", "devB"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RefreshUserTodos(ctx, "devB"); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Unix() - 3700
+	if _, err := s.DB.Exec(`UPDATE todo_items SET last_seen_at=? WHERE username='devB' AND type='D2' AND status='open'`, old); err != nil {
+		t.Fatal(err)
+	}
+	s.InvalidateTodoCache()
+	if err := s.RefreshUserTodos(ctx, "devB"); err != nil {
+		t.Fatal(err)
+	}
+	var seen int64
+	if err := s.DB.QueryRow(`SELECT last_seen_at FROM todo_items WHERE username='devB' AND type='D2' AND status='open'`).Scan(&seen); err != nil {
+		t.Fatal(err)
+	}
+	if seen <= old {
+		t.Fatalf("超过一小时后 last_seen_at 应刷新: got %d <= old %d", seen, old)
 	}
 }

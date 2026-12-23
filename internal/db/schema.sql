@@ -87,6 +87,8 @@ CREATE TABLE IF NOT EXISTS whitebox_findings (
   deleted_at         INTEGER
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_wb_findings ON whitebox_findings(batch_id, finding_key) WHERE deleted_at IS NULL;
+-- upsert 软删复活查询不带 deleted_at 条件，需非部分索引命中（否则全表扫描）
+CREATE INDEX IF NOT EXISTS idx_wb_findings_lookup ON whitebox_findings(batch_id, finding_key);
 
 -- 白盒 Bug Demo（BUG-DEMO-{key}）
 CREATE TABLE IF NOT EXISTS whitebox_demos (
@@ -121,6 +123,7 @@ CREATE TABLE IF NOT EXISTS whitebox_demos (
   deleted_at     INTEGER
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_wb_demos ON whitebox_demos(batch_id, case_key) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_wb_demos_lookup ON whitebox_demos(batch_id, case_key);
 
 -- 白盒复核台账（review-ledger.json：每条原始 Finding 的复核处置决策，纯产物无人工列）
 CREATE TABLE IF NOT EXISTS whitebox_review_ledger (
@@ -194,6 +197,7 @@ CREATE TABLE IF NOT EXISTS blackbox_cases (
   deleted_at          INTEGER
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_bb_cases ON blackbox_cases(batch_id, case_key) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_bb_cases_lookup ON blackbox_cases(batch_id, case_key);
 
 -- 灰盒用例（GB-C01-001）
 CREATE TABLE IF NOT EXISTS graybox_cases (
@@ -226,6 +230,7 @@ CREATE TABLE IF NOT EXISTS graybox_cases (
   deleted_at  INTEGER
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_gb_cases ON graybox_cases(batch_id, case_key) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_gb_cases_lookup ON graybox_cases(batch_id, case_key);
 
 -- 用例↔问题 M:N 关联（迁移 0023，todo/20260924.md M8）：转出=role source；关联既有问题=role related。
 -- 对称 M:N（迁移 0025）：转出/关联只是来源标记、基数一致——允许一转多、source+related 共存；
@@ -333,6 +338,7 @@ CREATE TABLE IF NOT EXISTS test_suite_cases (
   deleted_at  INTEGER
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_ts_cases ON test_suite_cases(suite_id, case_key) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_ts_cases_lookup ON test_suite_cases(suite_id, case_key);
 
 -- 原库 PR（人工录入）
 CREATE TABLE IF NOT EXISTS upstream_prs (

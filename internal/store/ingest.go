@@ -9,8 +9,8 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"log/slog"
-	"strings"
 )
 
 // pruneMissingKeys 收敛软删（与 UpsertTestSuite「文件中消失的用例软删」同口径）：
@@ -23,16 +23,25 @@ func pruneMissingKeys(ctx context.Context, tx *sql.Tx, table, keyCol, batchID st
 	if keepWhere != "" {
 		q += ` AND NOT (` + keepWhere + `)`
 	}
-	if len(keys) > 0 {
-		ph := make([]string, len(keys))
-		for i, k := range keys {
-			ph[i] = "?"
-			args = append(args, k)
-		}
-		q += ` AND ` + keyCol + ` NOT IN (` + strings.Join(ph, ",") + `)`
-	}
+	// 用 json_each 传自然键集合替代逐个 ? 占位符：不受 SQLite 单语句变量上限约束；
+	// keys 为空时 '[]' 的 NOT IN 恒真，行为与原先不拼 NOT IN 一致（软删全部存活行）。
+	q += ` AND ` + keyCol + ` NOT IN (SELECT value FROM json_each(?))`
+	args = append(args, mustJSONStrings(keys))
 	_, err := tx.ExecContext(ctx, q, args...)
 	return err
+}
+
+// ErrBatchDeleted 批次在入库事务开始时已被软删：调用方应立即终止本批后续派生写入。
+var ErrBatchDeleted = errors.New("批次已删除")
+
+// batchAliveTx 批次仍存活才允许入库：防同步途中管理员删批后，入库事务又把子表行复活/新增到已删批次下。
+func batchAliveTx(ctx context.Context, tx *sql.Tx, batchID string) (bool, error) {
+	var one int
+	err := tx.QueryRowContext(ctx, `SELECT 1 FROM scan_batches WHERE id=? AND deleted_at IS NULL`, batchID).Scan(&one)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // aliveCount 批次内存活条目数（keepWhere 与 pruneMissingKeys 同口径排除；表名仅接受代码内字面量）。
@@ -151,24 +160,37 @@ func (s *Store) UpsertReports(ctx context.Context, batchID string, items []Repor
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if ok, err := batchAliveTx(ctx, tx, batchID); err != nil {
+		return err
+	} else if !ok {
+		return ErrBatchDeleted
+	}
 	seen := map[string]bool{}
 	for _, it := range items {
 		if it.Kind == "" {
 			continue
 		}
 		seen[it.Kind] = true
-		res, err := tx.ExecContext(ctx, `
-			UPDATE batch_reports SET title=?,content=? WHERE batch_id=? AND kind=? AND deleted_at IS NULL`,
-			it.Title, it.Content, batchID, it.Kind)
+		var id, curTitle, curContent string
+		err := tx.QueryRowContext(ctx, `
+			SELECT id,COALESCE(title,''),COALESCE(content,'') FROM batch_reports
+			WHERE batch_id=? AND kind=? AND deleted_at IS NULL`, batchID, it.Kind).Scan(&id, &curTitle, &curContent)
+		if err == sql.ErrNoRows {
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO batch_reports(id,batch_id,kind,title,content) VALUES(?,?,?,?,?)`,
+				newID(), batchID, it.Kind, it.Title, it.Content); err != nil {
+				return err
+			}
+			continue
+		}
 		if err != nil {
 			return err
 		}
-		if n, _ := res.RowsAffected(); n > 0 {
-			continue
+		if curTitle == it.Title && curContent == it.Content {
+			continue // 活行且内容未变化
 		}
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO batch_reports(id,batch_id,kind,title,content) VALUES(?,?,?,?,?)`,
-			newID(), batchID, it.Kind, it.Title, it.Content); err != nil {
+			UPDATE batch_reports SET title=?,content=? WHERE id=?`, it.Title, it.Content, id); err != nil {
 			return err
 		}
 	}
@@ -189,6 +211,15 @@ func mustJSONKeys(m map[string]bool) string {
 		ks = append(ks, k)
 	}
 	b, _ := json.Marshal(ks)
+	return string(b)
+}
+
+// mustJSONStrings 自然键切片转 JSON 数组（供 prune 的 json_each 使用；nil 归一为 []）。
+func mustJSONStrings(keys []string) string {
+	if keys == nil {
+		keys = []string{}
+	}
+	b, _ := json.Marshal(keys)
 	return string(b)
 }
 
@@ -254,33 +285,54 @@ func (s *Store) UpsertReviewLedger(ctx context.Context, batchID string, items []
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if ok, err := batchAliveTx(ctx, tx, batchID); err != nil {
+		return 0, err
+	} else if !ok {
+		return 0, ErrBatchDeleted
+	}
 	n := 0
 	for _, it := range items {
 		if it.FindingRef == "" {
 			continue
 		}
-		res, err := tx.ExecContext(ctx, `
-			UPDATE whitebox_review_ledger SET source_scanner=?,original_id=?,original_title=?,original_symptom=?,
-				decision=?,disposition=?,problem_type=?,decision_reason=?,caller_impact=?,trigger_paths=?,dedup_text=?
-			WHERE batch_id=? AND finding_ref=? AND deleted_at IS NULL`,
-			nz(it.SourceScanner), nz(it.OriginalID), nz(it.OriginalTitle), nz(it.OriginalSymptom),
-			nz(it.Decision), nz(it.Disposition), nz(it.ProblemType), nz(it.DecisionReason),
-			nz(it.CallerImpact), nz(it.TriggerPaths), nz(it.DedupText), batchID, it.FindingRef)
-		if err != nil {
-			return n, err
-		}
-		if affected, _ := res.RowsAffected(); affected > 0 {
+		var id, ss, oid, ot, os, dec, disp, pt, dr, ci, tp, dd string
+		err := tx.QueryRowContext(ctx, `
+			SELECT id,COALESCE(source_scanner,''),COALESCE(original_id,''),COALESCE(original_title,''),
+			       COALESCE(original_symptom,''),COALESCE(decision,''),COALESCE(disposition,''),
+			       COALESCE(problem_type,''),COALESCE(decision_reason,''),COALESCE(caller_impact,''),
+			       COALESCE(trigger_paths,''),COALESCE(dedup_text,'')
+			FROM whitebox_review_ledger WHERE batch_id=? AND finding_ref=? AND deleted_at IS NULL`,
+			batchID, it.FindingRef).
+			Scan(&id, &ss, &oid, &ot, &os, &dec, &disp, &pt, &dr, &ci, &tp, &dd)
+		if err == sql.ErrNoRows {
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO whitebox_review_ledger(id,batch_id,finding_ref,source_scanner,original_id,original_title,
+					original_symptom,decision,disposition,problem_type,decision_reason,caller_impact,trigger_paths,dedup_text)
+				VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+				newID(), batchID, it.FindingRef, nz(it.SourceScanner), nz(it.OriginalID), nz(it.OriginalTitle),
+				nz(it.OriginalSymptom), nz(it.Decision), nz(it.Disposition), nz(it.ProblemType), nz(it.DecisionReason),
+				nz(it.CallerImpact), nz(it.TriggerPaths), nz(it.DedupText)); err != nil {
+				return 0, err
+			}
 			n++
 			continue
 		}
+		if err != nil {
+			return 0, err
+		}
+		if ss == it.SourceScanner && oid == it.OriginalID && ot == it.OriginalTitle && os == it.OriginalSymptom &&
+			dec == it.Decision && disp == it.Disposition && pt == it.ProblemType && dr == it.DecisionReason &&
+			ci == it.CallerImpact && tp == it.TriggerPaths && dd == it.DedupText {
+			continue // 活行内容未变化
+		}
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO whitebox_review_ledger(id,batch_id,finding_ref,source_scanner,original_id,original_title,
-				original_symptom,decision,disposition,problem_type,decision_reason,caller_impact,trigger_paths,dedup_text)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-			newID(), batchID, it.FindingRef, nz(it.SourceScanner), nz(it.OriginalID), nz(it.OriginalTitle),
-			nz(it.OriginalSymptom), nz(it.Decision), nz(it.Disposition), nz(it.ProblemType), nz(it.DecisionReason),
-			nz(it.CallerImpact), nz(it.TriggerPaths), nz(it.DedupText)); err != nil {
-			return n, err
+			UPDATE whitebox_review_ledger SET source_scanner=?,original_id=?,original_title=?,original_symptom=?,
+				decision=?,disposition=?,problem_type=?,decision_reason=?,caller_impact=?,trigger_paths=?,dedup_text=?
+			WHERE id=?`,
+			nz(it.SourceScanner), nz(it.OriginalID), nz(it.OriginalTitle), nz(it.OriginalSymptom),
+			nz(it.Decision), nz(it.Disposition), nz(it.ProblemType), nz(it.DecisionReason),
+			nz(it.CallerImpact), nz(it.TriggerPaths), nz(it.DedupText), id); err != nil {
+			return 0, err
 		}
 		n++
 	}
@@ -319,15 +371,19 @@ type TestSuiteCaseIngest struct {
 	Raw     string // 含 unmatched_related（如有）
 }
 
-// UpsertFindings 按 (batch_id,finding_key) 自然键 upsert 白盒问题（单事务）。
-// 已存在且内容变化时仅更新产物列；dev_confirmed_at/test_confirmed_at 任一非空则 needs_review=1。
-// 命中已软删行则复活（deleted_at 置空，dev/test 确认列与人工关联原样保留）。
+// UpsertFindings 按 (batch_id,finding_key) 自然键 upsert 白盒问题并收敛（单事务原子完成）。
+// 活行内容无变化时不执行 UPDATE（避免触发器/索引重写与无意义写锁）；软删行复活并保留人工列。
 func (s *Store) UpsertFindings(ctx context.Context, batchID string, items []FindingIngest) (int, error) {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if ok, err := batchAliveTx(ctx, tx, batchID); err != nil {
+		return 0, err
+	} else if !ok {
+		return 0, ErrBatchDeleted // 同步途中批次已删：返回哨兵错误终止本轮解析
+	}
 	n := 0
 	keys := make([]string, 0, len(items))
 	for _, it := range items {
@@ -341,9 +397,8 @@ func (s *Store) UpsertFindings(ctx context.Context, batchID string, items []Find
 		var id, title, ptype, cat, file, symbol, desc, raw string
 		var line int
 		var deletedAt any
-		// 自然键不限存活：被收敛软删的行同 key 再现时复活旧行（保 id/确认列/人工关联），
-		// 不再 INSERT 新行导致确认丢失、fix_links/case_issue_links 悬空。
-		// 排序兜底历史遗留的「一删一活两行」：优先活行，其次最早的删行。
+		// 自然键不限存活（依赖 idx_*_lookup 非部分索引）：软删行同 key 再现时复活旧行，
+		// 保 id/确认列/人工关联，不再 INSERT 新行。活行优先，其次最早删行。
 		err := tx.QueryRowContext(ctx, `
 			SELECT id,COALESCE(title,''),COALESCE(problem_type,''),COALESCE(checklist_category,''),
 			       COALESCE(file,''),COALESCE(line,0),COALESCE(symbol,''),COALESCE(description,''),COALESCE(raw,''),deleted_at
@@ -357,17 +412,17 @@ func (s *Store) UpsertFindings(ctx context.Context, batchID string, items []Find
 				VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
 				newID(), batchID, it.FindingKey, it.Title, nz(it.ProblemType), nz(it.ChecklistCategory),
 				nz(it.File), nzi(it.Line), nz(it.Symbol), nz(it.Description), nz(it.Raw)); err != nil {
-				return n, err
+				return 0, err
 			}
 			n++
 			continue
 		}
 		if err != nil {
-			return n, err
+			return 0, err
 		}
 		if deletedAt == nil && title == it.Title && ptype == it.ProblemType && cat == it.ChecklistCategory &&
 			file == it.File && line == it.Line && symbol == it.Symbol && desc == it.Description && raw == it.Raw {
-			continue // 活行且内容无变化
+			continue // 活行且内容无变化：跳过写
 		}
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE whitebox_findings SET title=?,problem_type=?,checklist_category=?,file=?,line=?,symbol=?,description=?,raw=?,
@@ -376,30 +431,31 @@ func (s *Store) UpsertFindings(ctx context.Context, batchID string, items []Find
 			WHERE id=?`,
 			it.Title, nz(it.ProblemType), nz(it.ChecklistCategory), nz(it.File), nzi(it.Line),
 			nz(it.Symbol), nz(it.Description), nz(it.Raw), id); err != nil {
-			return n, err
+			return 0, err
 		}
 		if deletedAt != nil {
 			slog.Info("软删条目复活", "batch_id", batchID, "类别", "whitebox_finding", "key", it.FindingKey)
 		}
 		n++
 	}
-	// 收敛：不在本次解析集内的旧键软删（排除 case_found 转出问题；COALESCE 防 problem_type=NULL 的三值逻辑逃逸）；空集且有存量时跳过（防解析损坏误删）
 	if err := pruneGuarded(ctx, tx, "whitebox_findings", "finding_key", batchID, "whitebox_finding", keys, "COALESCE(problem_type,'')='case_found'"); err != nil {
-		return n, err
+		return 0, err
 	}
-	if err := tx.Commit(); err != nil {
-		return n, err
-	}
-	return n, nil
+	return n, tx.Commit()
 }
 
-// UpsertDemos 按 (batch_id,case_key) upsert 白盒 Demo（单事务）；仅更新产物列，人工列保留。
+// UpsertDemos 按 (batch_id,case_key) 自然键 upsert 白盒 Demo 并收敛（单事务原子完成；仅更新产物列，人工列保留）。
 func (s *Store) UpsertDemos(ctx context.Context, batchID string, items []DemoIngest) (int, error) {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if ok, err := batchAliveTx(ctx, tx, batchID); err != nil {
+		return 0, err
+	} else if !ok {
+		return 0, ErrBatchDeleted
+	}
 	n := 0
 	keys := make([]string, 0, len(items))
 	for _, it := range items {
@@ -407,54 +463,58 @@ func (s *Store) UpsertDemos(ctx context.Context, batchID string, items []DemoIng
 			continue
 		}
 		keys = append(keys, it.CaseKey)
-		var id string
+		var id, fid, title, cs, hap, raw string
 		var deletedAt any
-		// 自然键不限存活：软删行同 key 再现时复活（排序同 UpsertFindings：活行优先，其次最早删行）
 		err := tx.QueryRowContext(ctx,
-			`SELECT id, deleted_at FROM whitebox_demos WHERE batch_id=? AND case_key=?
+			`SELECT id,COALESCE(finding_id,''),COALESCE(title,''),COALESCE(compile_status,''),COALESCE(hap_path,''),COALESCE(raw,''),deleted_at
+			 FROM whitebox_demos WHERE batch_id=? AND case_key=?
 			 ORDER BY deleted_at IS NOT NULL, rowid LIMIT 1`,
-			batchID, it.CaseKey).Scan(&id, &deletedAt)
+			batchID, it.CaseKey).Scan(&id, &fid, &title, &cs, &hap, &raw, &deletedAt)
 		if err == sql.ErrNoRows {
 			if _, err := tx.ExecContext(ctx, `
 				INSERT INTO whitebox_demos(id,batch_id,case_key,finding_id,title,compile_status,hap_path,raw)
 				VALUES(?,?,?,?,?,?,?,?)`,
 				newID(), batchID, it.CaseKey, nz(it.FindingID), nz(it.Title),
 				nz(it.CompileStatus), nz(it.HapPath), nz(it.Raw)); err != nil {
-				return n, err
+				return 0, err
 			}
 			n++
 			continue
 		}
 		if err != nil {
-			return n, err
+			return 0, err
+		}
+		if deletedAt == nil && fid == it.FindingID && title == it.Title && cs == it.CompileStatus && hap == it.HapPath && raw == it.Raw {
+			continue
 		}
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE whitebox_demos SET finding_id=?,title=?,compile_status=?,hap_path=?,raw=?,deleted_at=NULL WHERE id=?`,
 			nz(it.FindingID), nz(it.Title), nz(it.CompileStatus), nz(it.HapPath), nz(it.Raw), id); err != nil {
-			return n, err
+			return 0, err
 		}
 		if deletedAt != nil {
 			slog.Info("软删条目复活", "batch_id", batchID, "类别", "whitebox_demo", "key", it.CaseKey)
 		}
 		n++
 	}
-	// 空集且有存量时跳过收敛（防解析损坏误删）
 	if err := pruneGuarded(ctx, tx, "whitebox_demos", "case_key", batchID, "whitebox_demo", keys, ""); err != nil {
-		return n, err
+		return 0, err
 	}
-	if err := tx.Commit(); err != nil {
-		return n, err
-	}
-	return n, nil
+	return n, tx.Commit()
 }
 
-// UpsertBlackboxCases 按 (batch_id,case_key) upsert 黑盒用例（单事务）；仅更新产物列。
+// UpsertBlackboxCases 按 (batch_id,case_key) 自然键 upsert 黑盒用例并收敛（单事务原子完成；仅更新产物列）。
 func (s *Store) UpsertBlackboxCases(ctx context.Context, batchID string, items []BlackboxIngest) (int, error) {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if ok, err := batchAliveTx(ctx, tx, batchID); err != nil {
+		return 0, err
+	} else if !ok {
+		return 0, ErrBatchDeleted
+	}
 	n := 0
 	keys := make([]string, 0, len(items))
 	for _, it := range items {
@@ -465,13 +525,15 @@ func (s *Store) UpsertBlackboxCases(ctx context.Context, batchID string, items [
 		if it.Title == "" {
 			it.Title = it.CaseKey
 		}
-		var id string
+		var id, mc, mn, title, lv, as, steps, exp, cs, raw string
 		var deletedAt any
-		// 自然键不限存活：软删行同 key 再现时复活（排序同上）
 		err := tx.QueryRowContext(ctx,
-			`SELECT id, deleted_at FROM blackbox_cases WHERE batch_id=? AND case_key=?
+			`SELECT id,COALESCE(module_code,''),COALESCE(module_name,''),COALESCE(title,''),COALESCE(level,''),
+			        COALESCE(assertion_strength,''),COALESCE(test_steps,''),COALESCE(expected_result,''),
+			        COALESCE(demo_compile_status,''),COALESCE(raw,''),deleted_at
+			 FROM blackbox_cases WHERE batch_id=? AND case_key=?
 			 ORDER BY deleted_at IS NOT NULL, rowid LIMIT 1`,
-			batchID, it.CaseKey).Scan(&id, &deletedAt)
+			batchID, it.CaseKey).Scan(&id, &mc, &mn, &title, &lv, &as, &steps, &exp, &cs, &raw, &deletedAt)
 		if err == sql.ErrNoRows {
 			if _, err := tx.ExecContext(ctx, `
 				INSERT INTO blackbox_cases(id,batch_id,case_key,module_code,module_name,title,level,assertion_strength,test_steps,expected_result,demo_compile_status,raw)
@@ -479,42 +541,47 @@ func (s *Store) UpsertBlackboxCases(ctx context.Context, batchID string, items [
 				newID(), batchID, it.CaseKey, nz(it.ModuleCode), nz(it.ModuleName), it.Title,
 				nz(it.Level), nz(it.AssertionStrength), nz(it.TestSteps), nz(it.ExpectedResult),
 				nz(it.DemoCompileStatus), nz(it.Raw)); err != nil {
-				return n, err
+				return 0, err
 			}
 			n++
 			continue
 		}
 		if err != nil {
-			return n, err
+			return 0, err
+		}
+		if deletedAt == nil && mc == it.ModuleCode && mn == it.ModuleName && title == it.Title && lv == it.Level &&
+			as == it.AssertionStrength && steps == it.TestSteps && exp == it.ExpectedResult && cs == it.DemoCompileStatus && raw == it.Raw {
+			continue
 		}
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE blackbox_cases SET module_code=?,module_name=?,title=?,level=?,assertion_strength=?,test_steps=?,expected_result=?,demo_compile_status=?,raw=?,deleted_at=NULL WHERE id=?`,
 			nz(it.ModuleCode), nz(it.ModuleName), it.Title, nz(it.Level), nz(it.AssertionStrength),
 			nz(it.TestSteps), nz(it.ExpectedResult), nz(it.DemoCompileStatus), nz(it.Raw), id); err != nil {
-			return n, err
+			return 0, err
 		}
 		if deletedAt != nil {
 			slog.Info("软删条目复活", "batch_id", batchID, "类别", "blackbox_case", "key", it.CaseKey)
 		}
 		n++
 	}
-	// 空集且有存量时跳过收敛（防解析损坏误删）
 	if err := pruneGuarded(ctx, tx, "blackbox_cases", "case_key", batchID, "blackbox_case", keys, ""); err != nil {
-		return n, err
+		return 0, err
 	}
-	if err := tx.Commit(); err != nil {
-		return n, err
-	}
-	return n, nil
+	return n, tx.Commit()
 }
 
-// UpsertGrayboxCases 按 (batch_id,case_key) upsert 灰盒用例（单事务）；仅更新产物列。
+// UpsertGrayboxCases 按 (batch_id,case_key) 自然键 upsert 灰盒用例并收敛（单事务原子完成；仅更新产物列）。
 func (s *Store) UpsertGrayboxCases(ctx context.Context, batchID string, items []GrayboxIngest) (int, error) {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if ok, err := batchAliveTx(ctx, tx, batchID); err != nil {
+		return 0, err
+	} else if !ok {
+		return 0, ErrBatchDeleted
+	}
 	n := 0
 	keys := make([]string, 0, len(items))
 	for _, it := range items {
@@ -522,43 +589,42 @@ func (s *Store) UpsertGrayboxCases(ctx context.Context, batchID string, items []
 			continue
 		}
 		keys = append(keys, it.CaseKey)
-		var id string
+		var id, cc, title, raw string
 		var deletedAt any
-		// 自然键不限存活：软删行同 key 再现时复活（排序同上）
 		err := tx.QueryRowContext(ctx,
-			`SELECT id, deleted_at FROM graybox_cases WHERE batch_id=? AND case_key=?
+			`SELECT id,COALESCE(class_code,''),COALESCE(title,''),COALESCE(raw,''),deleted_at
+			 FROM graybox_cases WHERE batch_id=? AND case_key=?
 			 ORDER BY deleted_at IS NOT NULL, rowid LIMIT 1`,
-			batchID, it.CaseKey).Scan(&id, &deletedAt)
+			batchID, it.CaseKey).Scan(&id, &cc, &title, &raw, &deletedAt)
 		if err == sql.ErrNoRows {
 			if _, err := tx.ExecContext(ctx, `
 				INSERT INTO graybox_cases(id,batch_id,case_key,class_code,title,raw) VALUES(?,?,?,?,?,?)`,
 				newID(), batchID, it.CaseKey, nz(it.ClassCode), nz(it.Title), nz(it.Raw)); err != nil {
-				return n, err
+				return 0, err
 			}
 			n++
 			continue
 		}
 		if err != nil {
-			return n, err
+			return 0, err
+		}
+		if deletedAt == nil && cc == it.ClassCode && title == it.Title && raw == it.Raw {
+			continue
 		}
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE graybox_cases SET class_code=?,title=?,raw=?,deleted_at=NULL WHERE id=?`,
 			nz(it.ClassCode), nz(it.Title), nz(it.Raw), id); err != nil {
-			return n, err
+			return 0, err
 		}
 		if deletedAt != nil {
 			slog.Info("软删条目复活", "batch_id", batchID, "类别", "graybox_case", "key", it.CaseKey)
 		}
 		n++
 	}
-	// 空集且有存量时跳过收敛（防解析损坏误删）
 	if err := pruneGuarded(ctx, tx, "graybox_cases", "case_key", batchID, "graybox_case", keys, ""); err != nil {
-		return n, err
+		return 0, err
 	}
-	if err := tx.Commit(); err != nil {
-		return n, err
-	}
-	return n, nil
+	return n, tx.Commit()
 }
 
 // UpsertTestSuite 按 (batch_id,path) upsert 测试集 + 按 (suite_id,case_key) upsert 用例（单事务）。
@@ -570,6 +636,11 @@ func (s *Store) UpsertTestSuite(ctx context.Context, batchID, path, commitSHA st
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	if ok, err := batchAliveTx(ctx, tx, batchID); err != nil {
+		return 0, err
+	} else if !ok {
+		return 0, ErrBatchDeleted
+	}
 	var suiteID string
 	err = tx.QueryRowContext(ctx,
 		`SELECT id FROM test_suites WHERE batch_id=? AND path=? AND deleted_at IS NULL`, batchID, path).Scan(&suiteID)
@@ -583,6 +654,7 @@ func (s *Store) UpsertTestSuite(ctx context.Context, batchID, path, commitSHA st
 	} else if err != nil {
 		return 0, err
 	} else {
+		// parsed_at 前端展示为「解析于」，每轮解析照常刷新（仅 1 行，开销可忽略）
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE test_suites SET commit_sha=?,parsed_at=strftime('%s','now') WHERE id=?`,
 			nz(commitSHA), suiteID); err != nil {
@@ -597,11 +669,13 @@ func (s *Store) UpsertTestSuite(ctx context.Context, batchID, path, commitSHA st
 			continue
 		}
 		seen = append(seen, it.CaseKey)
-		var id string
+		var id, title, related, raw string
 		var deletedAt any
 		err := tx.QueryRowContext(ctx,
-			`SELECT id, deleted_at FROM test_suite_cases WHERE suite_id=? AND case_key=?`,
-			suiteID, it.CaseKey).Scan(&id, &deletedAt)
+			`SELECT id,COALESCE(title,''),COALESCE(related,''),COALESCE(raw,''),deleted_at
+			 FROM test_suite_cases WHERE suite_id=? AND case_key=?
+			 ORDER BY deleted_at IS NOT NULL, rowid LIMIT 1`,
+			suiteID, it.CaseKey).Scan(&id, &title, &related, &raw, &deletedAt)
 		if err == sql.ErrNoRows {
 			if _, err := tx.ExecContext(ctx, `
 				INSERT INTO test_suite_cases(id,suite_id,case_key,title,related,raw) VALUES(?,?,?,?,?,?)`,
@@ -614,34 +688,24 @@ func (s *Store) UpsertTestSuite(ctx context.Context, batchID, path, commitSHA st
 		if err != nil {
 			return n, err
 		}
+		if deletedAt == nil && title == it.Title && related == it.Related && raw == it.Raw {
+			continue // 活行且内容未变化
+		}
 		// 命中已软删行则复活（人工验证列天然保留，不随软删丢失）
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE test_suite_cases SET title=?,related=?,raw=?,deleted_at=NULL WHERE id=?`,
 			nz(it.Title), nz(it.Related), nz(it.Raw), id); err != nil {
-			return n, err
+			return 0, err
 		}
 		n++
 	}
 
-	// 文件中消失的用例软删
-	if len(seen) == 0 {
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE test_suite_cases SET deleted_at=strftime('%s','now') WHERE suite_id=? AND deleted_at IS NULL`,
-			suiteID); err != nil {
-			return n, err
-		}
-	} else {
-		ph := strings.TrimSuffix(strings.Repeat("?,", len(seen)), ",")
-		args := make([]any, 0, len(seen)+1)
-		args = append(args, suiteID)
-		for _, k := range seen {
-			args = append(args, k)
-		}
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE test_suite_cases SET deleted_at=strftime('%s','now')
-			WHERE suite_id=? AND deleted_at IS NULL AND case_key NOT IN (`+ph+`)`, args...); err != nil {
-			return n, err
-		}
+	// 文件中消失的用例软删（json_each 传集合，避免大集合超出 SQLite 变量上限）
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE test_suite_cases SET deleted_at=strftime('%s','now')
+		WHERE suite_id=? AND deleted_at IS NULL AND case_key NOT IN (SELECT value FROM json_each(?))`,
+		suiteID, mustJSONStrings(seen)); err != nil {
+		return 0, err
 	}
 	if err := tx.Commit(); err != nil {
 		return n, err

@@ -320,6 +320,8 @@ func (s *Syncer) RunOnce(ctx context.Context) error {
 	}
 	sem := make(chan struct{}, s.concurrency)
 	var wg sync.WaitGroup
+	var errMu sync.Mutex
+	errs := []string{}
 	for _, lib := range libs {
 		select {
 		case <-ctx.Done():
@@ -334,12 +336,18 @@ func (s *Syncer) RunOnce(ctx context.Context) error {
 			defer func() { <-sem }()
 			if err := s.syncLibrary(ctx, lib, false); err != nil {
 				slog.Error("同步库失败", "library", lib.Name, "err", err.Error())
+				errMu.Lock()
+				errs = append(errs, lib.Name+": "+err.Error())
+				errMu.Unlock()
 			}
 		}(lib)
 	}
 	wg.Wait()
-	if s.AfterSync != nil {
+	if s.AfterSync != nil && ctx.Err() == nil {
 		s.AfterSync(ctx)
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("%d/%d 个库同步失败（如 %s）", len(errs), len(libs), errs[0])
 	}
 	return nil
 }
@@ -565,8 +573,14 @@ func (s *Syncer) detectProductPath(ctx context.Context, m *Mirror, branch string
 }
 
 func (s *Syncer) failBatches(ctx context.Context, batches []store.ScanBatch, err error) error {
+	ids := make([]string, 0, len(batches))
 	for _, b := range batches {
-		_ = s.st.SetBatchSyncResult(ctx, b.ID, "", "", 0, err)
+		ids = append(ids, b.ID)
+	}
+	wctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	if e := s.st.FailBatches(wctx, ids, err); e != nil {
+		slog.Error("批量标记同步失败落库失败", "count", len(ids), "err", e.Error())
 	}
 	return err
 }
@@ -709,7 +723,13 @@ func (s *Syncer) backfillPusher(ctx context.Context, m *Mirror, b store.ScanBatc
 }
 
 func (s *Syncer) finish(ctx context.Context, b store.ScanBatch, head, baseline string, lastAt int64, err error) {
-	if e := s.st.SetBatchSyncResult(ctx, b.ID, head, baseline, lastAt, err); e != nil {
+	// 收尾必须用独立于业务 ctx 的短预算：轮次超时/取消后原 ctx 已失效，若继续复用会导致
+	// SetBatchSyncResult 写不进去、批次永久卡在 syncing（只能重启 ResetStaleSyncing 兜底）。
+	wctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	if e := store.RetryBusy(wctx, 2, func() error {
+		return s.st.SetBatchSyncResult(wctx, b.ID, head, baseline, lastAt, err)
+	}); e != nil {
 		slog.Error("写同步结果失败", "batch", b.ID, "err", e.Error())
 	}
 	if err != nil {

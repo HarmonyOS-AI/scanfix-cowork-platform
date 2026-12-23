@@ -31,7 +31,7 @@ scanfix 是 VOD-SCAN 扫描修复协作平台，把以下流程搬到线上：
 
 - 单 Go 二进制，module 为 `scanfix`，`go.mod` 指定 **Go 1.26.4**。
 - HTTP 使用标准库 `net/http` 和 Go 1.22+ 的 method/path 路由，无 Web 框架、无 ORM。
-- SQLite 使用 `modernc.org/sqlite` 纯 Go 驱动，WAL、外键、`busy_timeout=120s`、`_txlock=immediate`，可 `CGO_ENABLED=0` 交叉编译。
+- SQLite 使用 `modernc.org/sqlite` 纯 Go 驱动，WAL、外键、`busy_timeout=10s`、`_txlock=immediate`，可 `CGO_ENABLED=0` 交叉编译。
 - 前端是原生 HTML/CSS/JavaScript 单页应用，无 npm 依赖、无前端构建链；`webfs.go` 通过 `go:embed` 内嵌 `web/` 和 `docs/openapi.yaml`。
 - `go.mod` 当前有 5 个直接依赖：SQLite、UUID、excelize、`x/crypto`（bcrypt）、`x/image`。新增依赖前先确认标准库或现有依赖不能完成，不要凭常见框架经验假设依赖已存在。
 - 本项目没有 `pyproject.toml`、`Cargo.toml`，也**没有且不应生成 `package.json`/`package-lock.json`**；Python 只用于 E2E/脚本，Node 测试只使用内置模块。
@@ -140,7 +140,7 @@ export_tasks / ai_merge_verdicts / audit_log / schema_migrations
 - 白盒 L0/L1/L2 来自开发人工选择的 `dev_severity`，不是 Finding 原始字段；黑盒 level 才是扫描产物字段。
 - 删库/删批必须走 `store.cascadeDeleteBatches` 所在单事务级联软删，覆盖轮次、附件、链接、验收、反馈等子数据；删除默认验收批次会把 `libraries.default_batch_id` 置空。
 - 统计归因存业务表 `*_by/*_at`，不能依赖可清理的审计表；自动拉取 PR 的“录入产出”归 PR 作者；成员统计支持开发/测试/双角色视图。统计页四个漏斗、成员产出、按库矩阵共用归属方/类型/标签/开发/测试责任人筛选，后端与原可见库求交集，空匹配返回零统计；Excel 导出仍只按原归属方口径。工作台进度用条件聚合（问题一次、每类用例一次）。进度/概览/漏斗/成员统计有 API 5 秒短缓存（scope+筛选为 key），业务写后主动失效，后台直写最多延迟 5 秒；改统计逻辑时注意缓存语义。
-- 待办中心（`internal/store/todo.go`，迁移 0033）：状态驱动，**无定时任务、读时重算**，失败降级读物化 `todo_items` 表；任何业务写后主动失效（处理完刷新即消，后台直写最多延迟 5 秒）。**归属=库开发/测试责任人，未指派或无法匹配活跃账号的库完全不产生普通待办（不兜底）**。生效类型 D2 修复未启动 / D3 用例开发确认 / D4 修复组待确认 / D5 复核失败 / D6 原库回退 / T1 用例待执行 / T2 轮次待复核 / R1 PR 待评审（reviewer 未指派归 admin）/ R2 账号申请，以及反馈 F1/F2；D1/T3/R3/A1 已裁剪、存量自动消除，勿重新引入。读端点强制本人；admin 可调 `/api/admin/todos/run` 手动全量补算。
+- 待办中心（`internal/store/todo.go`，迁移 0033）：状态驱动，**无定时任务、读时重算**，失败降级读物化 `todo_items` 表；任何业务写后主动失效（处理完刷新即消，后台直写最多延迟 5 秒）。**归属=库开发/测试责任人，未指派或无法匹配活跃账号的库完全不产生普通待办（不兜底）**。生效类型 D2 修复未启动 / D3 用例开发确认 / D4 修复组待确认 / D5 复核失败 / D6 原库回退 / T1 用例待执行 / T2 轮次待复核 / R1 PR 待评审（reviewer 未指派归 admin）/ R2 账号申请，以及反馈 F1/F2；D1/T3/R3/A1 已裁剪、存量自动消除，勿重新引入。读端点强制本人；admin 可调 `/api/admin/todos/run` 手动全量补算。先在库外读快照算差集，**无增/改/消不开写事务**；`last_seen_at` 最多每小时刷新一次，标题/链接/状态变化仍立即写；写锁冲突经 `store.RetryBusy` 做 2 次尝试退避重试（仅包整体回滚的单事务）。
 - 项目验收（`internal/store/acceptance.go`，迁移 0034+0035+0036+0041，设计见本机 `todo/20261104-acceptance.md`）：库验收状态（`library_acceptances` 1:1，三态 未验收/通过/不通过）与验收问题（`acceptance_issues`）均挂**库**不挂批次。**编辑=admin/我方 test（`canManageAcceptance`，不走 CanWriteLibrary）；vendor_admin 本方库只读；vendor dev/test 也只读本方库并可导出，无编辑按钮、写仍 403**。置「通过」自动记验收人/时间，改回其他态清空；已通过的库仍可记录问题或打回。问题闭环不单独记人/时间（闭环变化即刷 updated_at/updated_by）。问题带 `issue_type`（交付件问题/用例问题）；用例问题另带分支/demo/用例编号，均存文本，批次删除不影响历史，最终类型非用例问题时后端自动清空三者。**验收判定 `verdict=是问题|非问题`、理由 `verdict_note`**：非问题理由必填并自动 `closed=1`，改回是问题自动 `closed=0`；非问题不计入问题总数、未闭环数和验收阻塞，但列表全部展示。非问题行只保留编辑/删除，所有改判经编辑表单完成，不另设按钮。admin 可批量指派测试验收人（`assignee`），指派独立于验收动作；「验收人」统一口径为指派优先、回退实际验收人。默认验收批次属库元数据，在「库与批次」页人工确认；未设置时前端按 确认数>批次日期>四类完整 挑显示候选并提示未确认。验收页主列表库为行，钻取 `#/acceptance/{libId}`，首次进入默认筛选标签「第一批」；导出行=库×问题，无问题库补空行。
 - 验收反馈与复核（`internal/store/feedback.go`，迁移 0037，设计文档不随公开仓库发布）：统一叫「反馈」，对象为库/验收问题；库级列表只含未关联问题的综合反馈，问题关联反馈只在对应问题详情展示。主题按最新更新时间降序，`feedback_no` 为库内创建序号。供应商对应责任人、vendor_admin 可提交和回复，admin/我方 test 可要求补充和完成复核。状态仅 待复核/待供应商反馈/已复核，消息只追加不可编辑删除，复核不自动改验收问题闭环或库验收状态。验收问题详情路由 `#/acceptance/{libId}/issues/{issueId}`；反馈图片用 `owner_type='feedback_message'`。F1=待复核（仅 admin/平台 test，动态读 指派的平台验收人→实际平台验收人→admin，历史反馈随改派迁移，**禁止回退供应商 test_owner**）；F2=待供应商补充（最近供应商作者→按作者角色回退库 dev/test 责任人→本方管理员）。创建/回复/复核审计必须带正文与关联对象。
 
@@ -150,7 +150,7 @@ export_tasks / ai_merge_verdicts / audit_log / schema_migrations
 - partial clone 默认不落地大于 1M 的 blob，读取时按需回源；存量全量 mirror 可自动重克隆迁移。Git 凭证和 URL 日志必须 redact。
 - commit 识别包括产物基线、作者黑/白名单、message 前缀黑名单、纯产物目录/元文件排除、`--no-merges`；非 ASCII 路径必须经 `unquoteGitPath` 解码。
 - `sync.all_branches` 默认开，收集登记扫描分支之外的增量修复，SHA 全库去重；`sync.daily_time` 非空时替代周期 interval，手动同步不受影响。
-- 手动全量「立即同步」必须二次确认；库列表支持多选后「同步选中」，`POST /api/libraries/sync` 在一个任务内逐库串行并记录 `library_batch` 进度。全量、手动单库与批量任务启动互斥，**手动单库和批量任务也全局串行**（409，不排队），防止多个 force 重解析任务打满 SQLite 写锁。批量内单库失败继续后续，不得并发调用单库接口。前端按钮仅做状态提示，互斥以 `Syncer.taskMu` 为准。
+- 手动全量「立即同步」必须二次确认；库列表支持多选后「同步选中」，`POST /api/libraries/sync` 在一个任务内逐库串行并记录 `library_batch` 进度。全量、手动单库与批量任务启动互斥，**手动单库和批量任务也全局串行**（409，不排队），防止多个 force 重解析任务打满 SQLite 写锁。批量内单库失败继续后续，不得并发调用单库接口。四类产物/台账/测试集 upsert + prune 在**单事务原子提交**（不拆小事务），内容未变化的活行跳过 UPDATE，prune 用 `json_each(?)` 传键集规避 SQLite 变量上限；事务内 `batchAliveTx` 发现批次已软删时返回哨兵错误 `store.ErrBatchDeleted`，`ParseBatch` 收到后立即终止本批剩余类别。`ParseBatch` 上游类别失败时跳过依赖它的 Demo/测试集写入（测试集保留上一版完整数据，批次标 failed 下轮重试）。入库 upsert 经 `store.RetryBusy`（2 次尝试）吸收 BUSY；API `writeErr` 将锁错误统一映射为 **503「数据库正忙，请稍后重试」**。同步收尾 `finish` 用独立 25s ctx + `RetryBusy` 落库防卡 `syncing`，`failBatches` 单条批量 UPDATE 一次落库，`RunOnce` 汇总库级错误。前端按钮仅做状态提示，互斥以 `Syncer.taskMu` 为准。
 - commit 修复组默认同作者、72h 窗口，标题包含/编辑距离相似度 ≥0.7 或文件 Jaccard ≥0.5；已完成组不再聚合。
 - pi 预审异步执行，全局串行、同库 debounce；输出容错解析为 `fix_links source=ai`。失败/超时/登录过期必须降级为人工确认，不能阻塞同步。
 - AI 同修复并组处理未完成 PR 组；判定缓存按组 id 字典序归一，`pair_state` 由双方 `updated_at` 组成，判否也缓存。手动端点和同步末尾自动任务共用互斥。
@@ -287,11 +287,11 @@ SCANFIX_BASE=http://localhost:8082 python3 test-report/e2e.py
 
 具体规则：
 
-- 主键 TEXT UUID，时间列 Unix 秒；软删 `deleted_at`，自然键用部分唯一索引；空值用 `nz()/nzi()` 存 NULL；`updated_at` 由触发器维护。
+- 主键 TEXT UUID，时间列 Unix 秒；软删 `deleted_at`，自然键用部分唯一索引；**若 upsert 为软删复活故意不带 `deleted_at IS NULL` 查自然键，必须另配同列非部分普通索引（迁移 0042 `idx_*_lookup`），否则部分唯一索引不命中 → 每行全表扫描+临时排序 → 单批写锁超 120s（2026-12-23 生产 SQLITE_BUSY 实证根因）**；空值用 `nz()/nzi()` 存 NULL；`updated_at` 由触发器维护。
 - schema 先于迁移执行。被迁移 DROP/替换的列或索引必须同步从 schema 删除；依赖后加列的索引只能放迁移里，否则老库启动会先炸在 schema。
 - `Up` 与迁移登记不在同一事务，因此 `Up` 必须能安全重跑（如容忍 duplicate column/no such column）。迁移前快照失败只告警、不阻断启动，不能把“已尝试快照”误当成绝对保障。
 - 不要用 `--push-db/--pull-db` 做日常结构变更或数据回填，整库覆盖会丢生产增量。
-- 不要设置 `MaxOpenConns(1)`：代码存在 rows 迭代中再查库的模式，单连接会自死锁。写竞争依靠 `busy_timeout=120s` 和 `_txlock=immediate` 吸收；新代码仍应避免在 rows 未关闭时查询同一 DB。
+- 不要设置 `MaxOpenConns(1)`：代码存在 rows 迭代中再查库的模式，单连接会自死锁。写竞争靠索引毫秒级短事务 + `busy_timeout=10s` + `_txlock=immediate` 吸收；**modernc 的 BeginTx 等锁期间不响应 ctx 取消，不要把 busy_timeout 再调回 120s**（曾导致请求卡 300s 后集体 SQLITE_BUSY）。新代码仍应避免在 rows 未关闭时查询同一 DB。
 - `store.Audit` 失败只记录/忽略，不阻断主业务；越权审计按现有 `AuditLib`/`authz_deny` 模式写入。
 
 ## 11. 构建、部署与运维

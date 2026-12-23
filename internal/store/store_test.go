@@ -4,18 +4,19 @@ package store_test
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
 
 	"scanfix/internal/db"
 	"scanfix/internal/store"
 )
 
-// newTestStore 起一个全新内存库（schema + 全量迁移）并包好 Store。
+// newTestStore 起一个全新临时文件库（schema + 全量迁移，WAL 多连接安全）并包好 Store。
 func newTestStore(t *testing.T) *store.Store {
 	t.Helper()
-	d, err := db.Open(":memory:", "")
+	d, err := db.Open(filepath.Join(t.TempDir(), "test.db"), "")
 	if err != nil {
-		t.Fatalf("打开内存库失败: %v", err)
+		t.Fatalf("打开测试库失败: %v", err)
 	}
 	t.Cleanup(func() { d.Close() })
 	return store.New(d)
@@ -109,7 +110,7 @@ func TestAutoRegisterLibraryTombstone(t *testing.T) {
 }
 
 // Stats 待测试口径：撤销确认（CaseConfirm result='待测试' 写字面量）后该行仍应计入待测试，
-// 不得因 `COALESCE(test_result,'')=''` 只认 NULL 而被算成「已测」。
+// 不得因 `COALESCE(test_result,”)=”` 只认 NULL 而被算成「已测」。
 func TestStatsPendingAfterRevoke(t *testing.T) {
 	s := newTestStore(t)
 	_, batchID := libAndBatch(t, s)

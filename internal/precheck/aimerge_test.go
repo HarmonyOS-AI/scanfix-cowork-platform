@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -18,7 +19,7 @@ import (
 
 func newTestPrechecker(t *testing.T) (*Prechecker, *store.Store, context.Context) {
 	t.Helper()
-	d, err := db.Open(":memory:", "")
+	d, err := db.Open(filepath.Join(t.TempDir(), "test.db"), "")
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}

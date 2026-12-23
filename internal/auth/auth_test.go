@@ -20,12 +20,12 @@ import (
 	"scanfix/internal/store"
 )
 
-// newTestStore 起一个全新内存库（schema + 全量迁移）。
+// newTestStore 起一个全新临时文件库（schema + 全量迁移）。
 func newTestStore(t *testing.T) *store.Store {
 	t.Helper()
-	d, err := db.Open(":memory:", "")
+	d, err := db.Open(filepath.Join(t.TempDir(), "test.db"), "")
 	if err != nil {
-		t.Fatalf("打开内存库失败: %v", err)
+		t.Fatalf("打开测试库失败: %v", err)
 	}
 	t.Cleanup(func() { d.Close() })
 	return store.New(d)

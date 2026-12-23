@@ -904,7 +904,7 @@ paths:
       tags: [配置与管理]
       summary: 全量补算一轮待办（admin；为所有用户重算并 diff 落库，审计 todo_run）
       responses:
-        '200': { description: '{类型: [新增, 仍存, 消除]}' }
+        '200': { description: '{类型: [新增, 本次更新, 消除]}' }
   /api/libraries/assign-owners:
     post:
       tags: [库与批次]

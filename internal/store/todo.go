@@ -167,7 +167,7 @@ func (s *Store) todoLibraries(ctx context.Context) (map[string]*todoLib, error) 
 }
 
 // ComputeTodos 全量重算一轮待办（定时任务 + admin 手动补算）。
-// 返回各类型 [新增, 仍存, 消除] 计数。按类型分事务，单类型失败不拖垮整轮。
+// 返回各类型 [新增, 本次更新, 消除] 计数。按类型分事务，单类型失败不拖垮整轮。
 func (s *Store) ComputeTodos(ctx context.Context) (map[string][3]int, error) {
 	todoMu.Lock()
 	defer todoMu.Unlock()
@@ -270,13 +270,29 @@ func (s *Store) RefreshUserTodos(ctx context.Context, username string) error {
 	return nil
 }
 
-// applyTodoType 单类型 diff 落库：新出现插行、仍存刷 last_seen、消失 auto resolved（一个事务）。
-// onlyUser 非空时只 diff 该用户的行（读时实时重算），空=全量。
+// applyTodoType 单类型 diff 落库（带 BUSY 退避重试）：先在库外读快照算出差集，
+// 无新增/更新/消除时直接返回不开写事务；仅真实差集在一个短事务内提交。
 func (s *Store) applyTodoType(ctx context.Context, typ string, cs []todoCandidate, onlyUser string) ([3]int, error) {
 	var out [3]int
+	err := RetryBusy(ctx, 2, func() error {
+		var err error
+		out, err = s.applyTodoTypeOnce(ctx, typ, cs, onlyUser)
+		return err
+	})
+	return out, err
+}
+
+func (s *Store) applyTodoTypeOnce(ctx context.Context, typ string, cs []todoCandidate, onlyUser string) ([3]int, error) {
+	var out [3]int
 	now := time.Now().Unix()
-	existing := map[string]string{} // dedup_key → id
-	q := `SELECT dedup_key, id FROM todo_items WHERE type=? AND status='open'`
+	type existRow struct {
+		id          string
+		title, link string
+		lastSeen    int64
+	}
+	existing := map[string]existRow{} // dedup_key → 存量行
+	q := `SELECT dedup_key, id, COALESCE(title,''), COALESCE(link,''), COALESCE(last_seen_at,0)
+	      FROM todo_items WHERE type=? AND status='open'`
 	args := []any{typ}
 	if onlyUser != "" {
 		q += ` AND username=?`
@@ -287,53 +303,76 @@ func (s *Store) applyTodoType(ctx context.Context, typ string, cs []todoCandidat
 		return out, err
 	}
 	for rows.Next() {
-		var k, id string
-		if err := rows.Scan(&k, &id); err != nil {
+		var k string
+		var e existRow
+		if err := rows.Scan(&k, &e.id, &e.title, &e.link, &e.lastSeen); err != nil {
 			rows.Close()
 			return out, err
 		}
-		existing[k] = id
+		existing[k] = e
 	}
 	rows.Close()
-	if len(existing) == 0 && len(cs) == 0 {
-		return out, nil // 空类型不开 immediate 事务，避免无意义写锁
-	}
-	tx, err := s.DB.BeginTx(ctx, nil)
-	if err != nil {
+	if err := rows.Err(); err != nil {
 		return out, err
 	}
-	defer tx.Rollback()
+
 	seen := map[string]bool{}
+	toInsert := []todoCandidate{}
+	toUpdateIDs := []string{}
+	toUpdateCands := []todoCandidate{}
 	for _, c := range cs {
 		k := c.dedup()
 		if seen[k] { // 同轮同人同事不重复（兜底多管理员去重）
 			continue
 		}
 		seen[k] = true
-		if _, ok := existing[k]; ok {
-			// 仍存：标题/链接变化立即同步；last_seen 最多每分钟写一次，避免读接口反复产生相同写入。
-			if _, err := tx.ExecContext(ctx, `UPDATE todo_items SET last_seen_at=?, title=?, link=?
-				WHERE id=? AND (last_seen_at<=? OR title<>? OR link<>?)`, now, c.title, c.link, existing[k], now-60, c.title, c.link); err != nil {
-				return out, err
+		if e, ok := existing[k]; ok {
+			// 标题/链接变化立即同步；last_seen 最多每小时刷一次。
+			if e.title != c.title || e.link != c.link || e.lastSeen <= now-3600 {
+				toUpdateIDs = append(toUpdateIDs, e.id)
+				toUpdateCands = append(toUpdateCands, c)
 			}
-			out[1]++
-			continue
+		} else {
+			toInsert = append(toInsert, c)
 		}
+	}
+	toResolveIDs := []string{}
+	for k, e := range existing {
+		if !seen[k] {
+			toResolveIDs = append(toResolveIDs, e.id)
+		}
+	}
+	if len(toInsert) == 0 && len(toUpdateIDs) == 0 && len(toResolveIDs) == 0 {
+		return out, nil // 无实际变更：不开 BEGIN IMMEDIATE 写事务、不抢写锁
+	}
+
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return out, err
+	}
+	defer tx.Rollback()
+	for _, c := range toInsert {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO todo_items
 			(id,dedup_key,type,username,library_id,batch_id,object_type,object_id,title,link,first_seen_at,last_seen_at,status)
 			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'open')`,
-			newID(), k, c.typ, c.username, nz(c.libID), nz(c.batchID), c.objType, c.objID, c.title, c.link, now, now); err != nil {
+			newID(), c.dedup(), c.typ, c.username, nz(c.libID), nz(c.batchID), c.objType, c.objID, c.title, c.link, now, now); err != nil {
 			return out, err
 		}
 		out[0]++
 	}
-	for k, id := range existing {
-		if !seen[k] {
-			if _, err := tx.ExecContext(ctx, `UPDATE todo_items SET status='resolved', resolved_at=?, resolve_kind='auto' WHERE id=?`, now, id); err != nil {
-				return out, err
-			}
-			out[2]++
+	for i, id := range toUpdateIDs {
+		c := toUpdateCands[i]
+		if _, err := tx.ExecContext(ctx, `UPDATE todo_items SET last_seen_at=?, title=?, link=? WHERE id=?`,
+			now, c.title, c.link, id); err != nil {
+			return out, err
 		}
+		out[1]++
+	}
+	for _, id := range toResolveIDs {
+		if _, err := tx.ExecContext(ctx, `UPDATE todo_items SET status='resolved', resolved_at=?, resolve_kind='auto' WHERE id=?`, now, id); err != nil {
+			return out, err
+		}
+		out[2]++
 	}
 	return out, tx.Commit()
 }

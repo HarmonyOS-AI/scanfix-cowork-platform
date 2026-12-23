@@ -2,7 +2,7 @@
 // httptest.NewServer + DB 账号 cookie 登录，断言真实响应体）。
 // 覆盖：未登录 401 / viewer 只读 / 供应商跨库 404 读 + 403 写 / vendor_admin 本方双修 /
 // dev-test 确认列角色门互换 / 人员别名自助通道 / 账号申请审批流。
-// 测试库为内存 SQLite（db.Open(":memory:") 全量 schema + 迁移），账号经 bcrypt 落库走真实登录。
+// 测试库为临时文件 SQLite（db.Open 全量 schema + 迁移，WAL 多连接安全），账号经 bcrypt 落库走真实登录。
 package api
 
 import (
@@ -52,9 +52,9 @@ func testPassword(username string) string { return "pw-" + username + "-123456" 
 
 func newHTTPEnv(t *testing.T) *httpEnv {
 	t.Helper()
-	d, err := db.Open(":memory:", "")
+	d, err := db.Open(filepath.Join(t.TempDir(), "test.db"), "")
 	if err != nil {
-		t.Fatalf("打开内存库失败: %v", err)
+		t.Fatalf("打开测试库失败: %v", err)
 	}
 	t.Cleanup(func() { d.Close() })
 	st := store.New(d)

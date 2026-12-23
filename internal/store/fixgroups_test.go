@@ -4,16 +4,17 @@ package store
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"scanfix/internal/db"
 )
 
-// newTestStore 内存 SQLite + 完整 schema/迁移（与生产 Open 同路径）。
+// newTestStore 临时文件 SQLite + 完整 schema/迁移（与生产 Open 同路径）。
 func newTestStore(t *testing.T) (*Store, context.Context) {
 	t.Helper()
-	d, err := db.Open(":memory:", "")
+	d, err := db.Open(filepath.Join(t.TempDir(), "test.db"), "")
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}
