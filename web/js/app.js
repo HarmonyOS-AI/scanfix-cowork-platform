@@ -4462,7 +4462,7 @@ function accLibActive(l) {
 // accDefaultFilter 验收页默认筛选（纯函数，node:test 覆盖，拍板 #16）：首次进入默认勾选标签「第一批」，
 // 相当于带着该筛选进来；用户改筛选/清空即看全量。主列表直接按筛选展示库清单，无额外显示门。
 function accDefaultFilter() {
-  return { lib_type: '', tags: ['第一批'], dev: '', accby: '', status: [], closed: '', q: '', sort: '', desc: false, page: 1 };
+  return { lib_type: '', tags: ['第一批'], dev: '', accby: '', status: [], closed: '', verdict: '', q: '', sort: '', desc: false, page: 1 };
 }
 // accLibFilterMatch 库行筛选（纯函数，node:test 覆盖）：与导出后端同口径；测试验收人使用 acc_by 统一口径。
 function accLibFilterMatch(l, pf) {
@@ -4477,6 +4477,7 @@ function accLibFilterMatch(l, pf) {
   if (pf.accby && (l.acc_by || '').trim() !== pf.accby) return false;
   if (pf.status.length && !pf.status.includes(l.acc_status || '未验收')) return false;
   if (closedWant >= 0 && !(l.issues || []).some((i) => (i.closed ? 1 : 0) === closedWant)) return false;
+  if (pf.verdict && !(l.issues || []).some((i) => (i.verdict || '是问题') === pf.verdict)) return false;
   if (q && !(l.name || '').toLowerCase().includes(q) && !(l.issues || []).some((i) => (i.description || '').toLowerCase().includes(q))) return false;
   return true;
 }
@@ -4485,9 +4486,9 @@ const ACC_STATUSES = ['未验收', '通过', '不通过'];
 function accStatusTag(s) {
   return tag({ '通过': 't-ok', '不通过': 't-bad' }[s] || 't-gray', s || '未验收');
 }
-// accLibIssueStat 库问题聚合（纯函数，node:test 覆盖）：总数 + 未闭环数。
+// accLibIssueStat 库问题聚合（纯函数，node:test 覆盖）：只统计“是问题”，非问题不计入总数/未闭环。
 function accLibIssueStat(l) {
-  const iss = l.issues || [];
+  const iss = (l.issues || []).filter((i) => (i.verdict || '是问题') === '是问题');
   let open = 0;
   iss.forEach((i) => { if (!i.closed) open++; });
   return { total: iss.length, open };
@@ -4559,10 +4560,11 @@ function pickAccBatch(lib) {
 const ACC_COLUMNS = [
   { key: 'desc', label: '问题描述', sortable: true, thStyle: 'min-width:320px', cls: 'desc-cell', sortVal: (i) => i.description, title: (i) => i.description, render: (i) => `<a class="link" href="javascript:void(0)" onclick="go('#/acceptance/${i.library_id}/issues/${i.id}')"><div class="clamp2">${esc(i.description)}</div></a>${accCaseLine(i)}` },
   { key: 'type', label: '问题类型', sortable: true, sortVal: (i) => i.issue_type || '', thStyle: 'width:92px', render: (i) => accIssueTypeTag(i.issue_type) },
+  { key: 'verdict', label: '验收判定', sortable: true, sortVal: (i) => i.verdict || '是问题', thStyle: 'width:92px', render: (i) => verdictTag(i.verdict || '是问题') },
   { key: 'closed', label: '闭环', sortable: true, sortVal: (i) => (i.closed ? 1 : 0), render: (i) => i.closed ? tag('t-ok', '已闭环') : tag('t-gray', '未闭环') },
   { key: 'updated_at', label: '更新时间', sortable: true, sortVal: (i) => i.updated_at, thStyle: 'width:110px', cls: 'mono muted', render: (i) => i.updated_at ? fmtTime(i.updated_at) : '<span class="mono">—</span>' },
   { key: 'updated_by', label: '更新人', sortable: true, sortVal: (i) => i.updated_by || '', thStyle: 'width:90px', render: (i) => i.updated_by ? esc(aliasName(i.updated_by)) : '<span class="mono">—</span>' },
-  { key: '_act', label: '', always: true, render: (i) => canAccEdit() ? `<button class="btn btn-sm" onclick="event.stopPropagation();accToggleClosed('${i.id}')">${i.closed ? '重开' : '闭环'}</button>
+  { key: '_act', label: '', always: true, render: (i) => canAccEdit() ? `${i.verdict === '非问题' ? '' : `<button class="btn btn-sm" onclick="event.stopPropagation();accToggleClosed('${i.id}')">${i.closed ? '重开' : '闭环'}</button>`}
     <button class="btn btn-sm" onclick="event.stopPropagation();openAccEditIssue('${i.id}')">编辑</button>
     <button class="btn btn-sm" onclick="event.stopPropagation();delAccIssue('${i.id}')">删</button>` : '' },
 ];
@@ -4632,6 +4634,7 @@ function renderAcceptance(_s) {
         ${fItem('测试验收人', `<select id="acc_accby" style="width:auto"><option value="">全部</option>${accByOwners.map((d) => `<option ${pf.accby === d ? 'selected' : ''}>${esc(d)}</option>`).join('')}</select>`)}
         ${fItem('验收状态', msHTML('acc_status', ACC_STATUSES, pf.status))}
         ${fItem('闭环', `<select id="acc_closed" style="width:auto"><option value="">全部</option><option value="open" ${pf.closed === 'open' ? 'selected' : ''}>未闭环</option><option value="closed" ${pf.closed === 'closed' ? 'selected' : ''}>已闭环</option></select>`)}
+        ${fItem('验收判定', `<select id="acc_verdict" style="width:auto"><option value="" ${!pf.verdict ? 'selected' : ''}>全部</option><option value="是问题" ${pf.verdict === '是问题' ? 'selected' : ''}>是问题</option><option value="非问题" ${pf.verdict === '非问题' ? 'selected' : ''}>非问题</option></select>`)}
         ${fItem('关键字', `<input type="text" id="acc_q" placeholder="库名/问题描述" style="width:170px" value="${esc(pf.q || '')}">`)}
         <div class="f-actions">
           ${isAdmin() ? '<button class="btn btn-sm" onclick="openAccAssign()">指派测试验收人</button>' : ''}
@@ -4670,13 +4673,14 @@ function renderAcceptance(_s) {
       pf.accby = document.getElementById('acc_accby').value;
       pf.status = msValue(null, 'acc_status');
       pf.closed = document.getElementById('acc_closed').value;
+      pf.verdict = document.getElementById('acc_verdict').value;
       pf.q = document.getElementById('acc_q').value.trim();
       pf.page = 1;
       pageAcceptance();
     };
     document.getElementById('accApply').onclick = apply;
     document.getElementById('accClear').onclick = () => {
-      PG.accFilter = { lib_type: '', tags: [], dev: '', accby: '', status: [], closed: '', q: '', sort: pf.sort, desc: pf.desc, page: 1 };
+      PG.accFilter = { lib_type: '', tags: [], dev: '', accby: '', status: [], closed: '', verdict: '', q: '', sort: pf.sort, desc: pf.desc, page: 1 };
       pageAcceptance();
     };
     bindEnter(['acc_q'], apply);
@@ -4713,7 +4717,7 @@ function renderAccDetail(_s, l) {
             <div class="spacer"></div>${canAccEdit() ? `<button class="btn btn-pri btn-sm" onclick="openAccNewIssue('${l.id}')">+ 新建验收问题</button>` : ''}</div>
           <div class="card-b" style="padding:0" id="accIssueBox">
           ${tableHTML('acc', ACC_COLUMNS, issues, sort)}
-          <div style="padding:8px 12px;font-size:12px;color:var(--sub)">问题闭环由验收人核对后操作；误录可删除（软删，仅删平台记录）。</div>
+          <div style="padding:8px 12px;font-size:12px;color:var(--sub)">列表展示全部验收记录；问题统计仅计算「是问题」。闭环由验收人核对后操作，误录可删除（软删，仅删平台记录）。</div>
           </div>
         </div>
         <div style="position:sticky;top:16px">${accDetailPanel(l)}${feedbackCardHTML(l, PG.accFeedback || [], true, '')}</div>
@@ -4885,11 +4889,12 @@ function renderAccIssueDetail(_s, d, threads) {
       <div style="position:sticky;top:16px"><div class="card"><div class="card-h"><b>问题信息</b></div>
         <div class="card-b"><div class="kv" style="grid-template-columns:96px 1fr">
           ${kv('所属库', `<b>${esc(l.name)}</b>`)}${kv('库类型', libTypeTag(l.project_type))}
-          ${kv('问题类型', accIssueTypeTag(i.issue_type))}${kv('闭环状态', i.closed ? tag('t-ok', '已闭环') : tag('t-gray', '未闭环'))}
+          ${kv('问题类型', accIssueTypeTag(i.issue_type))}${kv('验收判定', verdictTag(i.verdict || '是问题'))}${kv('闭环状态', i.closed ? tag('t-ok', '已闭环') : tag('t-gray', '未闭环'))}
+          ${i.verdict_note ? kv('判定理由', `<div style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(i.verdict_note)}</div>`) : ''}
           ${kv('创建', `${esc(aliasName(i.created_by))} · ${fmtTime(i.created_at)}`)}${kv('更新', `${esc(aliasName(i.updated_by))} · ${fmtTime(i.updated_at)}`)}
         </div>${d.can_edit ? `<div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">
           <button class="btn btn-sm" onclick="openAccEditIssue('${i.id}')">编辑问题</button>
-          <button class="btn btn-sm" onclick="accToggleClosed('${i.id}')">${i.closed ? '重开' : '闭环'}</button>
+          ${i.verdict !== '非问题' ? `<button class="btn btn-sm" onclick="accToggleClosed('${i.id}')">${i.closed ? '重开' : '闭环'}</button>` : ''}
           <button class="btn btn-sm" style="color:var(--bad)" onclick="delAccIssue('${i.id}')">删除</button></div>` : '<div class="hint" style="margin-top:12px">验收问题由平台方测试/管理员维护。</div>'}
         </div></div></div>
     </div>`);
@@ -4916,11 +4921,17 @@ const ACC_DEMO_TYPES = ['黑盒', '白盒', '灰盒'];
 function accIssueFormBody(i, l) {
   const it = (i && i.issue_type) || '交付件问题';
   const isCase = it === '用例问题';
+  const verdict = (i && i.verdict) || '是问题';
   const branches = ((l && l.batches) || []).map((b) => b.branch_name).filter(Boolean);
+  const descRow = `<div class="f-row"><label><b>*</b> 问题描述</label><textarea id="ac_desc" rows="4" placeholder="验收时发现的问题描述">${i ? esc(i.description) : ''}</textarea></div>`;
+  const verdictRows = `
+    <div class="f-row"><label><b>*</b> 验收判定</label><select id="ac_verdict" onchange="accVerdictChanged()">${['是问题', '非问题'].map((v) => `<option ${v === verdict ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
+    <div class="f-row"><label><span id="ac_verdict_required">${verdict === '非问题' ? '*' : ''}</span> 判定理由（非问题必填）</label><textarea id="ac_verdict_note" rows="3" placeholder="例如：经与开发核实，该行为符合组件原有设计，不属于缺陷">${i ? esc(i.verdict_note || '') : ''}</textarea></div>`;
   const closedRow = i ? `
-    <div class="f-row"><label>是否闭环</label><select id="ac_closed"><option value="0" ${!i.closed ? 'selected' : ''}>未闭环</option><option value="1" ${i.closed ? 'selected' : ''}>已闭环</option></select></div>` : '';
+    <div class="f-row"><label>是否闭环</label><select id="ac_closed" ${verdict === '非问题' ? 'disabled' : ''}><option value="0" ${!i.closed ? 'selected' : ''}>未闭环</option><option value="1" ${i.closed ? 'selected' : ''}>已闭环</option></select></div>` : '';
   return `
-    <div class="f-row"><label><b>*</b> 问题描述</label><textarea id="ac_desc" rows="4" placeholder="验收时发现的问题描述">${i ? esc(i.description) : ''}</textarea></div>
+    ${descRow}
+    ${verdictRows}
     ${closedRow}
     <div class="f-row"><label>问题类型</label><select id="ac_type" onchange="accIssueTypeChanged()">${ACC_ISSUE_TYPES.map((t) => `<option ${it === t ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
     <div id="ac_case_fields" style="${isCase ? '' : 'display:none'}">
@@ -4929,6 +4940,21 @@ function accIssueFormBody(i, l) {
       ${accCustomField('ac_case_no', '用例编号', [], i ? (i.case_no || '') : '', "accCustomPick('ac_case_no')", '输入用例编号（候选随分支/demo 联动加载）')}
       <div class="hint">三个字段均可下拉选择（枚举/产物仅为备选），选「自定义…」可直接输入；用例编号候选来自所选分支批次的扫描产物用例。</div>
     </div>`;
+}
+// accVerdictChanged 验收判定联动：非问题自动闭环且禁止手改；改回是问题自动重开。
+function accVerdictChanged() {
+  const verdict = document.getElementById('ac_verdict').value;
+  const closed = document.getElementById('ac_closed');
+  const required = document.getElementById('ac_verdict_required');
+  if (required) required.textContent = verdict === '非问题' ? '*' : '';
+  if (!closed) return;
+  if (verdict === '非问题') {
+    closed.value = '1';
+    closed.disabled = true;
+  } else {
+    closed.value = '0';
+    closed.disabled = false;
+  }
 }
 // accCustomOpts 候选下拉选项：— / 候选… / 自定义…；当前值不在候选内→选中「自定义…」。
 function accCustomOpts(cands, cur) {
@@ -4963,7 +4989,12 @@ function accFieldVal(id) {
 }
 // accIssueRead 读弹窗表单为请求体（用例问题才带 branch/demo/case_no）。
 function accIssueRead() {
-  const body = { description: document.getElementById('ac_desc').value.trim(), issue_type: document.getElementById('ac_type').value };
+  const body = {
+    description: document.getElementById('ac_desc').value.trim(),
+    issue_type: document.getElementById('ac_type').value,
+    verdict: document.getElementById('ac_verdict').value,
+    verdict_note: document.getElementById('ac_verdict_note').value.trim(),
+  };
   if (body.issue_type === '用例问题') {
     body.branch = accFieldVal('ac_branch');
     body.demo = accFieldVal('ac_demo');
@@ -5018,6 +5049,7 @@ function openAccNewIssue(libId) {
 async function submitAccNewIssue(libId) {
   const body = accIssueRead();
   if (!body.description) { alert('问题描述不能为空'); return; }
+  if (body.verdict === '非问题' && !body.verdict_note) { alert('非问题必须填写判定理由'); return; }
   try {
     await apiPost(`/api/libraries/${libId}/acceptance/issues`, body);
     closeModal();
@@ -5041,6 +5073,7 @@ async function submitAccEditIssue(id) {
   if (!i) { alert('数据已过期，请刷新后重试'); return; }
   const body = accIssueRead();
   if (!body.description) { alert('问题描述不能为空'); return; }
+  if (body.verdict === '非问题' && !body.verdict_note) { alert('非问题必须填写判定理由'); return; }
   body.closed = document.getElementById('ac_closed').value === '1';
   if (!i.closed && body.closed && !confirm(accCloseConfirmText(i))) return;
   try {
@@ -5142,6 +5175,7 @@ function exportAcc() {
   if (pf.accby) p.set('acc_by', pf.accby);
   if (pf.status.length) p.set('status', pf.status.join(','));
   if (pf.closed) p.set('closed', pf.closed);
+  if (pf.verdict) p.set('verdict', pf.verdict);
   if (pf.q) p.set('q', pf.q);
   window.open('/api/acceptance/export?' + p.toString());
 }

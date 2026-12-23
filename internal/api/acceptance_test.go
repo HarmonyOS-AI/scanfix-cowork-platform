@@ -223,3 +223,39 @@ func TestAcceptanceExport(t *testing.T) {
 		t.Fatalf("合法多选 status 应 200, got %d", code)
 	}
 }
+
+// TestAcceptanceIssueVerdictAPI 验收问题判定 API：默认是问题、非问题理由必填、改回自动重开，角色门不变。
+func TestAcceptanceIssueVerdictAPI(t *testing.T) {
+	env := newHTTPEnv(t)
+	ckTest := env.as(t, "test1")
+	ckVDev := env.as(t, "vadev")
+	code, issue := env.doMap(t, "POST", "/api/libraries/"+env.libOwn+"/acceptance/issues", ckTest, map[string]string{
+		"description": "与开发复核疑似问题",
+	})
+	if code != 201 || issue["verdict"] != "是问题" || issue["verdict_note"] != "" || issue["closed"] != false {
+		t.Fatalf("默认判定不符: %d %v", code, issue)
+	}
+	if code, _ := env.do(t, "POST", "/api/libraries/"+env.libOwn+"/acceptance/issues", ckTest, map[string]string{
+		"description": "无理由非问题", "verdict": "非问题",
+	}); code != 400 {
+		t.Fatalf("非问题缺理由应 400: %d", code)
+	}
+	issueID := issue["id"].(string)
+	code, up := env.doMap(t, "PUT", "/api/acceptance/issues/"+issueID, ckTest, map[string]any{
+		"verdict": "非问题", "verdict_note": "与开发确认是预期行为",
+	})
+	if code != 200 || up["verdict"] != "非问题" || up["closed"] != true || up["updated_by"] != "test1" {
+		t.Fatalf("非问题更新失败: %d %v", code, up)
+	}
+	code, up = env.doMap(t, "PUT", "/api/acceptance/issues/"+issueID, ckTest, map[string]any{
+		"verdict": "是问题",
+	})
+	if code != 200 || up["verdict"] != "是问题" || up["closed"] != false {
+		t.Fatalf("改回是问题应重开: %d %v", code, up)
+	}
+	if code, _ := env.do(t, "PUT", "/api/acceptance/issues/"+issueID, ckVDev, map[string]any{
+		"verdict": "非问题", "verdict_note": "越权",
+	}); code != 403 {
+		t.Fatalf("供应商写仍应 403: %d", code)
+	}
+}

@@ -88,7 +88,7 @@ webfs.go                    go:embed 前端和 OpenAPI
 
 ## 6. 领域模型
 
-当前 schema 有 **31 张表**，最新迁移为 `0040_export_task_output_type`。
+当前 schema 有 **31 张表**，最新迁移为 `0041_acceptance_issue_verdict`。
 
 ```text
 libraries
@@ -146,6 +146,7 @@ export_tasks / audit_log / schema_migrations
 
 - 库验收状态：未验收、通过、不通过；置通过记录验收人和时间，改回其他状态清空。
 - 验收问题分交付件问题/用例问题，闭环变化记录 `updated_by/updated_at`。
+- 验收判定只有“是问题/非问题”，判定理由存 `verdict_note`。非问题理由必填并自动闭环，改回是问题自动重开；非问题不计入问题总数、未闭环数和验收阻塞，但列表全部展示。所有改判通过编辑表单完成，不新增判定人、判定时间或专用改判按钮。
 - 反馈状态：待复核、待供应商反馈、已复核；消息只追加，不编辑删除。
 - 反馈复核不自动改变验收问题闭环或库验收状态。
 

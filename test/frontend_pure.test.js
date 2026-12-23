@@ -1670,3 +1670,81 @@ test('批量同步：取消确认不发请求', async () => {
   await vm.runInContext('runSelectedLibSync()', box);
   assert.equal(posts, 0);
 });
+
+
+// ---- 项目验收：非问题判定、统计与编辑联动 ----
+test('accLibIssueStat：非问题不计入问题总数和未闭环数，但列表数据仍保留', () => {
+  const { accLibIssueStat } = makeSandbox().__f;
+  const lib = { issues: [
+    { verdict: '是问题', closed: false },
+    { verdict: '是问题', closed: true },
+    { verdict: '非问题', closed: true },
+    { closed: false }, // 老数据未带 verdict 时按是问题兼容
+  ] };
+  const stat = accLibIssueStat(lib);
+  assert.equal(stat.total, 3);
+  assert.equal(stat.open, 2);
+  assert.equal(lib.issues.length, 4, '统计过滤不得修改原始列表');
+});
+
+test('验收判定筛选：主列表默认全部，按是问题/非问题筛选库', () => {
+  const { accDefaultFilter, accLibFilterMatch } = makeSandbox().__f;
+  const pf = accDefaultFilter();
+  assert.equal(pf.verdict, '');
+  const lib = { name: 'lib-a', project_type: 'RN', tags: '第一批', dev_owner: '', acc_by: '', acc_status: '未验收', issues: [
+    { verdict: '非问题', closed: true },
+  ] };
+  assert.equal(accLibFilterMatch(lib, pf), true);
+  pf.verdict = '非问题';
+  assert.equal(accLibFilterMatch(lib, pf), true);
+  pf.verdict = '是问题';
+  assert.equal(accLibFilterMatch(lib, pf), false);
+  lib.issues.push({ verdict: '是问题', closed: false });
+  assert.equal(accLibFilterMatch(lib, pf), true);
+});
+
+test('验收问题编辑表单：判定和理由位于描述后、闭环前，并随判定联动', () => {
+  const form = extractFn(SRC, 'function accIssueFormBody(');
+  assert.ok(form.includes('id="ac_verdict"'));
+  assert.ok(form.includes('id="ac_verdict_note"'));
+  assert.ok(form.indexOf('ac_desc') < form.indexOf('ac_verdict'));
+  assert.ok(form.indexOf('ac_verdict') < form.indexOf('ac_closed'));
+  const columns = SRC.slice(SRC.indexOf('const ACC_COLUMNS ='), SRC.indexOf('LISTCOLS.acc ='));
+  assert.ok(columns.includes("key: 'verdict'"), '详情列表只新增一列验收判定');
+  assert.ok(!columns.includes("key: 'verdict_note'"), '判定理由不单独做列表列');
+  assert.ok(columns.includes("i.verdict === '非问题'"), '非问题行必须有独立操作分支');
+});
+
+test('accVerdictChanged：非问题自动闭环且禁止手改，改回是问题自动重开', () => {
+  const els = {
+    ac_desc: { value: '疑似问题' },
+    ac_type: { value: '交付件问题' },
+    ac_verdict: { value: '非问题' },
+    ac_verdict_note: { value: '与开发确认是预期行为' },
+    ac_closed: { value: '0', disabled: false },
+    ac_verdict_required: { textContent: '', style: {} },
+  };
+  const box = makeSandbox({ document: { getElementById: (id) => els[id] } });
+  vm.runInContext(extractFn(SRC, 'function accVerdictChanged('), box);
+  vm.runInContext('accVerdictChanged()', box);
+  assert.equal(els.ac_closed.value, '1');
+  assert.equal(els.ac_closed.disabled, true);
+  assert.equal(els.ac_verdict_required.textContent, '*');
+  els.ac_verdict.value = '是问题';
+  vm.runInContext('accVerdictChanged()', box);
+  assert.equal(els.ac_closed.value, '0');
+  assert.equal(els.ac_closed.disabled, false);
+  vm.runInContext(extractFn(SRC, 'function accIssueRead('), box);
+  const body = vm.runInContext('accIssueRead()', box);
+  assert.equal(body.verdict, '是问题');
+  assert.equal(body.verdict_note, '与开发确认是预期行为');
+});
+
+test('非问题行操作：不显示普通重开，只保留编辑和删除', () => {
+  const columns = SRC.slice(SRC.indexOf('const ACC_COLUMNS ='), SRC.indexOf('LISTCOLS.acc ='));
+  assert.ok(columns.includes("i.verdict === '非问题' ? '' : `<button"));
+  const detail = extractFn(SRC, 'function renderAccIssueDetail(');
+  assert.ok(detail.includes('验收判定'));
+  assert.ok(detail.includes('判定理由'));
+  assert.ok(detail.includes("i.verdict !== '非问题'"), '详情页非问题也不得显示普通闭环/重开');
+});

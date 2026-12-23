@@ -657,7 +657,7 @@ paths:
   /api/acceptance/export:
     get:
       tags: [项目验收]
-      summary: 验收 Excel 导出（?type=&tags=&dev_owner=&acc_by=&status=&closed=open|closed&q=，行=库×问题，无问题库补空行；acc_by=测试验收人精确匹配）
+      summary: 验收 Excel 导出（?type=&tags=&dev_owner=&acc_by=&status=&closed=open|closed&verdict=是问题|非问题&q=，行=库×问题，无问题库补空行；acc_by=测试验收人精确匹配；默认导出全部判定）
       responses:
         '200': { description: xlsx }
   /api/acceptance/assign:
@@ -677,7 +677,7 @@ paths:
   /api/libraries/{id}/acceptance/issues:
     post:
       tags: [项目验收]
-      summary: 新建验收问题（admin/我方 test；body {description, issue_type?=交付件问题|用例问题, branch?, demo?, case_no?}；用例问题带 branch/demo/case_no，均为自由文本，黑盒|白盒|灰盒等枚举仅为前端下拉候选）
+      summary: 新建验收问题（admin/我方 test；body {description, issue_type?=交付件问题|用例问题, branch?, demo?, case_no?, verdict?=是问题|非问题, verdict_note?}；非问题理由必填并自动闭环；用例字段均为自由文本）
       responses:
         '201': { description: 创建成功 }
   /api/acceptance/issues/{id}:
@@ -689,7 +689,7 @@ paths:
         '404': { description: 问题不存在或不可见 }
     put:
       tags: [项目验收]
-      summary: 更新验收问题（admin/我方 test；body {description?, issue_type?, branch?, demo?, case_no?, closed?}，nil=保留；branch/demo/case_no 自由文本，最终类型非用例问题时自动清空三者）
+      summary: 更新验收问题（admin/我方 test；body {description?, issue_type?, branch?, demo?, case_no?, verdict?, verdict_note?, closed?}，nil=保留；非问题理由必填并自动闭环，改回是问题自动重开；最终类型非用例问题时自动清空三者）
       responses:
         '200': { description: 更新后问题 }
         '404': { description: 问题不存在 }

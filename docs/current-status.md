@@ -34,7 +34,7 @@ scanfix 使用 Go + SQLite + 原生 SPA，以单二进制运行。平台只主�
 |---|---|
 | 入口 | `cmd/server/main.go` |
 | 路由 | `internal/api/server.go`，OpenAPI 为 `docs/openapi.yaml` |
-| 数据模型 | 31 张表，最新迁移 `0040_export_task_output_type` |
+| 数据模型 | 31 张表，最新迁移 `0041_acceptance_issue_verdict` |
 | 权限策略 | `internal/api/policy.go`、`internal/store/scope.go` |
 | 同步 | `internal/gitfetch/`，手动全量需二次确认，手动单库全局串行 |
 | 解析 | `internal/parser/`，产物允许整类缺失，单类失败不能拖垮批次 |

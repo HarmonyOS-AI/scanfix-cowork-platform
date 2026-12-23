@@ -107,7 +107,7 @@ deploy/                     systemd 与 nginx 配置样例
 
 ## 4. 核心域模型与业务不变量
 
-当前 schema 有 **31 张表**（29 张业务表 + `audit_log` + `schema_migrations`），迁移注册表最新为 **0040_export_task_output_type**。结构关系速查：
+当前 schema 有 **31 张表**（29 张业务表 + `audit_log` + `schema_migrations`），迁移注册表最新为 **0041_acceptance_issue_verdict**。结构关系速查：
 
 ```text
 libraries（A/B 仓、类型、标签、dev/test owner、reviewer、pkg、vendor_id、default_batch_id）
@@ -141,7 +141,7 @@ export_tasks / ai_merge_verdicts / audit_log / schema_migrations
 - 删库/删批必须走 `store.cascadeDeleteBatches` 所在单事务级联软删，覆盖轮次、附件、链接、验收、反馈等子数据；删除默认验收批次会把 `libraries.default_batch_id` 置空。
 - 统计归因存业务表 `*_by/*_at`，不能依赖可清理的审计表；自动拉取 PR 的“录入产出”归 PR 作者；成员统计支持开发/测试/双角色视图。统计页四个漏斗、成员产出、按库矩阵共用归属方/类型/标签/开发/测试责任人筛选，后端与原可见库求交集，空匹配返回零统计；Excel 导出仍只按原归属方口径。工作台进度用条件聚合（问题一次、每类用例一次）。进度/概览/漏斗/成员统计有 API 5 秒短缓存（scope+筛选为 key），业务写后主动失效，后台直写最多延迟 5 秒；改统计逻辑时注意缓存语义。
 - 待办中心（`internal/store/todo.go`，迁移 0033）：状态驱动，**无定时任务、读时重算**，失败降级读物化 `todo_items` 表；任何业务写后主动失效（处理完刷新即消，后台直写最多延迟 5 秒）。**归属=库开发/测试责任人，未指派或无法匹配活跃账号的库完全不产生普通待办（不兜底）**。生效类型 D2 修复未启动 / D3 用例开发确认 / D4 修复组待确认 / D5 复核失败 / D6 原库回退 / T1 用例待执行 / T2 轮次待复核 / R1 PR 待评审（reviewer 未指派归 admin）/ R2 账号申请，以及反馈 F1/F2；D1/T3/R3/A1 已裁剪、存量自动消除，勿重新引入。读端点强制本人；admin 可调 `/api/admin/todos/run` 手动全量补算。
-- 项目验收（`internal/store/acceptance.go`，迁移 0034+0035+0036，设计见本机 `todo/20261104-acceptance.md`）：库验收状态（`library_acceptances` 1:1，三态 未验收/通过/不通过）与验收问题（`acceptance_issues`）均挂**库**不挂批次。**编辑=admin/我方 test（`canManageAcceptance`，不走 CanWriteLibrary）；vendor_admin 本方库只读；vendor dev/test 也只读本方库并可导出，无编辑按钮、写仍 403**。置「通过」自动记验收人/时间，改回其他态清空；已通过的库仍可记录问题或打回。问题闭环不单独记人/时间（闭环变化即刷 updated_at/updated_by）。问题带 `issue_type`（交付件问题/用例问题）；用例问题另带分支/demo/用例编号，均存文本，批次删除不影响历史，最终类型非用例问题时后端自动清空三者。admin 可批量指派测试验收人（`assignee`），指派独立于验收动作；「验收人」统一口径为指派优先、回退实际验收人。默认验收批次属库元数据，在「库与批次」页人工确认；未设置时前端按 确认数>批次日期>四类完整 挑显示候选并提示未确认。验收页主列表库为行，钻取 `#/acceptance/{libId}`，首次进入默认筛选标签「第一批」；导出行=库×问题，无问题库补空行。
+- 项目验收（`internal/store/acceptance.go`，迁移 0034+0035+0036+0041，设计见本机 `todo/20261104-acceptance.md`）：库验收状态（`library_acceptances` 1:1，三态 未验收/通过/不通过）与验收问题（`acceptance_issues`）均挂**库**不挂批次。**编辑=admin/我方 test（`canManageAcceptance`，不走 CanWriteLibrary）；vendor_admin 本方库只读；vendor dev/test 也只读本方库并可导出，无编辑按钮、写仍 403**。置「通过」自动记验收人/时间，改回其他态清空；已通过的库仍可记录问题或打回。问题闭环不单独记人/时间（闭环变化即刷 updated_at/updated_by）。问题带 `issue_type`（交付件问题/用例问题）；用例问题另带分支/demo/用例编号，均存文本，批次删除不影响历史，最终类型非用例问题时后端自动清空三者。**验收判定 `verdict=是问题|非问题`、理由 `verdict_note`**：非问题理由必填并自动 `closed=1`，改回是问题自动 `closed=0`；非问题不计入问题总数、未闭环数和验收阻塞，但列表全部展示。非问题行只保留编辑/删除，所有改判经编辑表单完成，不另设按钮。admin 可批量指派测试验收人（`assignee`），指派独立于验收动作；「验收人」统一口径为指派优先、回退实际验收人。默认验收批次属库元数据，在「库与批次」页人工确认；未设置时前端按 确认数>批次日期>四类完整 挑显示候选并提示未确认。验收页主列表库为行，钻取 `#/acceptance/{libId}`，首次进入默认筛选标签「第一批」；导出行=库×问题，无问题库补空行。
 - 验收反馈与复核（`internal/store/feedback.go`，迁移 0037，设计文档不随公开仓库发布）：统一叫「反馈」，对象为库/验收问题；库级列表只含未关联问题的综合反馈，问题关联反馈只在对应问题详情展示。主题按最新更新时间降序，`feedback_no` 为库内创建序号。供应商对应责任人、vendor_admin 可提交和回复，admin/我方 test 可要求补充和完成复核。状态仅 待复核/待供应商反馈/已复核，消息只追加不可编辑删除，复核不自动改验收问题闭环或库验收状态。验收问题详情路由 `#/acceptance/{libId}/issues/{issueId}`；反馈图片用 `owner_type='feedback_message'`。F1=待复核（仅 admin/平台 test，动态读 指派的平台验收人→实际平台验收人→admin，历史反馈随改派迁移，**禁止回退供应商 test_owner**）；F2=待供应商补充（最近供应商作者→按作者角色回退库 dev/test 责任人→本方管理员）。创建/回复/复核审计必须带正文与关联对象。
 
 ## 5. 同步、修复组与 AI

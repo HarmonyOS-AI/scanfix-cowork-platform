@@ -950,6 +950,19 @@ var migrations = []migration{
 			return nil
 		},
 	},
+	{
+		// 验收问题支持非问题判定；存量默认是问题，人员/时间继续复用 updated_by/at。
+		ID: "0041_acceptance_issue_verdict",
+		Up: func(ctx context.Context, d *sql.DB) error {
+			if _, err := d.ExecContext(ctx, `ALTER TABLE acceptance_issues ADD COLUMN verdict TEXT NOT NULL DEFAULT '是问题' CHECK (verdict IN ('是问题','非问题'))`); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+				return err
+			}
+			if _, err := d.ExecContext(ctx, `ALTER TABLE acceptance_issues ADD COLUMN verdict_note TEXT NOT NULL DEFAULT ''`); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+				return err
+			}
+			return nil
+		},
+	},
 }
 
 // runMigrations 按 schema_migrations 台账幂等重放未应用的迁移；迁移前对当前库做 VACUUM INTO 快照。

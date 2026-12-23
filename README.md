@@ -57,7 +57,7 @@ go run ./cmd/server -config config.json
 | `internal/backup` | 定时 `VACUUM INTO` 快照与保留份数裁剪 |
 | `web` | 内嵌 SPA、样式和浏览器端纯函数 |
 
-当前数据库为 **31 张表**，最新迁移为 **0040_export_task_output_type**。库、批次、条目、修复组、验收和反馈等核心关系见[平台设计](docs/scanfix-design.md)。
+当前数据库为 **31 张表**，最新迁移为 **0041_acceptance_issue_verdict**。库、批次、条目、修复组、验收和反馈等核心关系见[平台设计](docs/scanfix-design.md)。
 
 ## 常用命令
 

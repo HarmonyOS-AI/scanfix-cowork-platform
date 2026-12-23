@@ -625,6 +625,8 @@ CREATE TABLE IF NOT EXISTS acceptance_issues (
   branch      TEXT NOT NULL DEFAULT '',          -- 用例问题：分支（批次 branch_name）
   demo        TEXT NOT NULL DEFAULT '',          -- 用例问题：demo（黑盒/白盒/灰盒 仅为候选，自由文本）
   case_no     TEXT NOT NULL DEFAULT '',          -- 用例问题：用例编号（批次产物 case_key）
+  verdict     TEXT NOT NULL DEFAULT '是问题' CHECK (verdict IN ('是问题','非问题')), -- 验收判定（0041；统计仅算“是问题”）
+  verdict_note TEXT NOT NULL DEFAULT '',         -- 判定理由：非问题必填；人员/时间复用 updated_by/at
   closed      INTEGER NOT NULL DEFAULT 0,   -- 0 未闭环 / 1 已闭环
   created_by  TEXT NOT NULL DEFAULT '',
   updated_by  TEXT NOT NULL DEFAULT '',

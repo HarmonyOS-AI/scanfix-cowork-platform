@@ -63,6 +63,7 @@ func (s *Server) exportAcceptance(w http.ResponseWriter, r *http.Request) {
 		AccBy:    q.Get("acc_by"),
 		Status:   q.Get("status"),
 		Closed:   q.Get("closed"),
+		Verdict:  q.Get("verdict"),
 		Q:        q.Get("q"),
 	}, sc)
 	if err != nil {
@@ -142,6 +143,8 @@ func (s *Server) createAcceptanceIssue(w http.ResponseWriter, r *http.Request) {
 		Branch      string `json:"branch"`
 		Demo        string `json:"demo"`
 		CaseNo      string `json:"case_no"`
+		Verdict     string `json:"verdict"`
+		VerdictNote string `json:"verdict_note"`
 	}
 	if err := decode(r, &in); err != nil {
 		writeErr(w, 400, "请求体格式错误")
@@ -153,6 +156,8 @@ func (s *Server) createAcceptanceIssue(w http.ResponseWriter, r *http.Request) {
 		Branch:      in.Branch,
 		Demo:        in.Demo,
 		CaseNo:      in.CaseNo,
+		Verdict:     in.Verdict,
+		VerdictNote: in.VerdictNote,
 	}, id.Username)
 	if err != nil {
 		writeErr(w, 400, err.Error())
@@ -165,6 +170,7 @@ func (s *Server) createAcceptanceIssue(w http.ResponseWriter, r *http.Request) {
 	s.st.AuditLib(r.Context(), id.Username, "create", "acceptance_issue", issue.ID, issue.LibraryID, map[string]string{
 		"description": issue.Description, "issue_type": issue.IssueType,
 		"branch": issue.Branch, "demo": issue.Demo, "case_no": issue.CaseNo,
+		"verdict": issue.Verdict, "verdict_note": issue.VerdictNote,
 	})
 	writeJSON(w, 201, issue)
 }
@@ -182,6 +188,8 @@ func (s *Server) updateAcceptanceIssue(w http.ResponseWriter, r *http.Request) {
 		Branch      *string `json:"branch"`
 		Demo        *string `json:"demo"`
 		CaseNo      *string `json:"case_no"`
+		Verdict     *string `json:"verdict"`
+		VerdictNote *string `json:"verdict_note"`
 		Closed      *bool   `json:"closed"`
 	}
 	if err := decode(r, &in); err != nil {
@@ -194,6 +202,8 @@ func (s *Server) updateAcceptanceIssue(w http.ResponseWriter, r *http.Request) {
 		Branch:      in.Branch,
 		Demo:        in.Demo,
 		CaseNo:      in.CaseNo,
+		Verdict:     in.Verdict,
+		VerdictNote: in.VerdictNote,
 		Closed:      in.Closed,
 	}, id.Username)
 	if err != nil {

@@ -558,3 +558,72 @@ func mustBatchDate(t *testing.T, s *store.Store, libID, branch, date string) str
 	}
 	return b.ID
 }
+
+// TestAcceptanceIssueVerdictLifecycleAndExport 验收判定：非问题理由必填并自动闭环，
+// 改回是问题自动重开；非问题不能单独重开。列表保留全部记录，导出默认全量并可按判定筛选。
+func TestAcceptanceIssueVerdictLifecycleAndExport(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	libID := mustLib(t, s, "acc-verdict-lib")
+
+	issue, err := s.CreateAcceptanceIssue(ctx, libID, store.AccIssueInput{Description: "疑似误报"}, "t1")
+	if err != nil || issue.Verdict != "是问题" || issue.VerdictNote != "" || issue.Closed {
+		t.Fatalf("默认应为是问题且未闭环: %+v %v", issue, err)
+	}
+	if _, err := s.CreateAcceptanceIssue(ctx, libID, store.AccIssueInput{
+		Description: "缺理由", Verdict: "非问题",
+	}, "t1"); err == nil {
+		t.Fatal("非问题缺少判定理由应拒绝")
+	}
+	if _, err := s.UpdateAcceptanceIssue(ctx, issue.ID, store.AccIssueUpdate{
+		Verdict: strPtr("非问题"),
+	}, "t2"); err == nil {
+		t.Fatal("改为非问题时未填理由应拒绝")
+	}
+	up, err := s.UpdateAcceptanceIssue(ctx, issue.ID, store.AccIssueUpdate{
+		Verdict: strPtr("非问题"), VerdictNote: strPtr("与开发确认是组件预期行为"),
+	}, "t2")
+	if err != nil || up.Verdict != "非问题" || up.VerdictNote == "" || !up.Closed || up.UpdatedBy != "t2" {
+		t.Fatalf("非问题应带理由并自动闭环: %+v %v", up, err)
+	}
+	if _, err := s.UpdateAcceptanceIssue(ctx, issue.ID, store.AccIssueUpdate{Closed: boolPtr(false)}, "t2"); err == nil {
+		t.Fatal("非问题不能直接重开，必须先改判定")
+	}
+	up, err = s.UpdateAcceptanceIssue(ctx, issue.ID, store.AccIssueUpdate{Verdict: strPtr("是问题")}, "t2")
+	if err != nil || up.Verdict != "是问题" || up.Closed || up.VerdictNote == "" {
+		t.Fatalf("改回是问题应重开并保留理由: %+v %v", up, err)
+	}
+	other, err := s.CreateAcceptanceIssue(ctx, libID, store.AccIssueInput{
+		Description: "另一条误报", Verdict: "非问题", VerdictNote: "重复记录",
+	}, "t1")
+	if err != nil || !other.Closed {
+		t.Fatalf("新建非问题应直接闭环: %+v %v", other, err)
+	}
+	rows, err := s.ListAcceptance(ctx, store.LibScope{})
+	if err != nil || len(rows) != 1 || len(rows[0].Issues) != 2 {
+		t.Fatalf("详情聚合应保留全部记录: %+v %v", rows, err)
+	}
+	all, err := s.ExportAcceptanceRows(ctx, store.AccExportFilter{}, store.LibScope{})
+	if err != nil || len(all) != 2 {
+		t.Fatalf("默认导出应包含全部记录: %d %v", len(all), err)
+	}
+	nonIssues, err := s.ExportAcceptanceRows(ctx, store.AccExportFilter{Verdict: "非问题"}, store.LibScope{})
+	if err != nil || len(nonIssues) != 1 {
+		t.Fatalf("非问题筛选应只有 1 行: %d %v", len(nonIssues), err)
+	}
+	verdictIdx, noteIdx := -1, -1
+	for i, h := range store.AccExportHeaders {
+		if h == "验收判定" {
+			verdictIdx = i
+		}
+		if h == "判定理由" {
+			noteIdx = i
+		}
+	}
+	if verdictIdx < 0 || noteIdx < 0 {
+		t.Fatalf("导出缺少判定列: %v", store.AccExportHeaders)
+	}
+	if nonIssues[0][verdictIdx] != "非问题" || nonIssues[0][noteIdx] != "重复记录" {
+		t.Fatalf("导出判定或理由错误: %v", nonIssues[0])
+	}
+}
