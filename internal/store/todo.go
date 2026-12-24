@@ -87,8 +87,14 @@ func (s *Store) PruneResolvedTodosBatch(ctx context.Context, before int64, limit
 // StartResolvedTodoPruner 启动后台定期清理协程（随 ctx 取消退出）：首轮延迟避开启动高峰，之后分批清到无超期行为止，
 // 批间停顿让出写锁给在线用户，清空后按 interval 周期巡检。
 func (s *Store) StartResolvedTodoPruner(ctx context.Context) {
+	// 启动前一次性快照参数到局部变量：协程运行期不再读包级全局，避免测试恢复参数或运行期调参引发数据竞争
+	initDelay := resolvedTodoInitialDelay
+	retention := resolvedTodoRetention
+	interval := resolvedTodoPruneInterval
+	pause := resolvedTodoPrunePause
+	batchSize := resolvedTodoPruneBatch
 	go func() {
-		initTimer := time.NewTimer(resolvedTodoInitialDelay)
+		initTimer := time.NewTimer(initDelay)
 		defer initTimer.Stop()
 		select {
 		case <-ctx.Done():
@@ -96,9 +102,9 @@ func (s *Store) StartResolvedTodoPruner(ctx context.Context) {
 		case <-initTimer.C:
 		}
 		for {
-			cutoff := time.Now().Add(-resolvedTodoRetention).Unix()
+			cutoff := time.Now().Add(-retention).Unix()
 			for {
-				n, err := s.PruneResolvedTodosBatch(ctx, cutoff, resolvedTodoPruneBatch)
+				n, err := s.PruneResolvedTodosBatch(ctx, cutoff, batchSize)
 				if err != nil {
 					if ctx.Err() != nil {
 						return
@@ -106,10 +112,10 @@ func (s *Store) StartResolvedTodoPruner(ctx context.Context) {
 					slog.Warn("已消除待办超期清理失败，下一周期重试", "err", err.Error())
 					break
 				}
-				if n < int64(resolvedTodoPruneBatch) {
+				if n < int64(batchSize) {
 					break // 本轮超期存量已清完
 				}
-				pauseTimer := time.NewTimer(resolvedTodoPrunePause)
+				pauseTimer := time.NewTimer(pause)
 				select {
 				case <-ctx.Done():
 					pauseTimer.Stop()
@@ -117,7 +123,7 @@ func (s *Store) StartResolvedTodoPruner(ctx context.Context) {
 				case <-pauseTimer.C:
 				}
 			}
-			loopTimer := time.NewTimer(resolvedTodoPruneInterval)
+			loopTimer := time.NewTimer(interval)
 			select {
 			case <-ctx.Done():
 				loopTimer.Stop()

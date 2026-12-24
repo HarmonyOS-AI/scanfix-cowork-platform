@@ -99,9 +99,13 @@ func (s *Store) setArchMaxUntil(v int64) {
 	archMetaStateMu.Unlock()
 }
 
-// sqliteDSN 构造转义安全的 file: URI，避免路径含 ?/#/% 时被解析成 query/fragment。
+// sqliteDSN 构造转义安全的绝对 file: URI，避免路径含 ?/#/% 被解析成 query/fragment，
+// 或相对路径（如 data/audit-archive）被 url.URL 拼成 file://data/... 触发 SQLite invalid uri authority。
 func sqliteDSN(p, rawParams string) string {
-	u := url.URL{Scheme: "file", Path: p}
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
+	}
+	u := url.URL{Scheme: "file", Path: filepath.ToSlash(p)}
 	u.RawQuery = rawParams
 	return u.String()
 }
@@ -643,8 +647,10 @@ func (s *Store) StartAuditArchiver(ctx context.Context) {
 	if dir == "" || !auto {
 		return
 	}
+	initDelay := auditArchiveInitialDelay
+	interval := auditArchiveInterval
 	go func() {
-		initTimer := time.NewTimer(auditArchiveInitialDelay)
+		initTimer := time.NewTimer(initDelay)
 		defer initTimer.Stop()
 		select {
 		case <-ctx.Done():
@@ -665,7 +671,7 @@ func (s *Store) StartAuditArchiver(ctx context.Context) {
 				slog.Info("审计按月归档轮次完成", "moved_rows", sum.ArchivedRows, "dir", sum.ArchiveDir)
 				s.writeArchiveAuditLog("auto", sum.ArchivedRows, nil)
 			}
-			t := time.NewTimer(auditArchiveInterval)
+			t := time.NewTimer(interval)
 			select {
 			case <-ctx.Done():
 				t.Stop()

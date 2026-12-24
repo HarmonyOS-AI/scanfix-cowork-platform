@@ -20,6 +20,10 @@ func TestIsBusyAndRetryBusy(t *testing.T) {
 	if !IsBusy(fakeSQLiteErr{code: 5}) || !IsBusy(fakeSQLiteErr{code: 517}) || !IsBusy(fakeSQLiteErr{code: 6}) {
 		t.Fatal("主码 5/扩展码 517/主码 6 均应识别为 BUSY")
 	}
+	// 相对归档目录转 SQLite URI 必须补成绝对三斜杠路径，防 file://data/... 报 invalid uri authority（生产相对 db_path 实证）
+	if dsn := sqliteDSN("data/audit-archive/x.db", "mode=ro"); len(dsn) < 8 || dsn[:8] != "file:///" {
+		t.Fatalf("相对路径应转为 file:/// 绝对 URI，实际 %q", dsn)
+	}
 	if !IsBusy(errors.New(`wrapped: database is locked (5) (SQLITE_BUSY)`)) {
 		t.Fatal("包装后的 BUSY 字符串应识别")
 	}
