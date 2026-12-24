@@ -64,7 +64,7 @@ scanfix 是 VOD-SCAN 扫描修复协作平台，把以下流程搬到线上：
 2. `db.Open` 建目录、启用 SQLite 参数、执行 schema，并应用未登记迁移；每条待应用迁移前尝试 `VACUUM INTO` 快照。
 3. 重置进程重启前遗留的预审/同步中状态；必要时迁入账号种子，并拒绝在无可用账号时启动。
 4. 创建 store/auth/backup，启动定时 `VACUUM INTO` 备份。
-5. 装配 git mirror 同步器、parser、commit 聚合器、pi 预审器；同步末尾可接自动发现、PR 拉取和 AI 并组，另有 PR 独立时点调度。
+5. 装配 git mirror 同步器、parser、commit 聚合器、pi 预审器；全量顺序为 **存量库同步更新 mirror → `DiscoverBatches` 自动发现 → 新批次库当轮补同步 → 末尾 PR 拉取/AI 并组（AfterSync）**，另有 PR 独立时点调度。
 6. 创建 API/SPA server；创建并注入 `exporttask.Worker`，恢复/清理导出任务并启动单 worker 队列。
 7. 按需准备自签名 TLS 证书，启动 HTTP/HTTPS 和可选跳转端口；收到信号后优雅关闭。
 
@@ -155,7 +155,7 @@ export_tasks / ai_merge_verdicts / audit_log / schema_migrations
 - pi 预审异步执行，全局串行、同库 debounce；输出容错解析为 `fix_links source=ai`。失败/超时/登录过期必须降级为人工确认，不能阻塞同步。
 - AI 同修复并组处理未完成 PR 组；判定缓存按组 id 字典序归一，`pair_state` 由双方 `updated_at` 组成，判否也缓存。手动端点和同步末尾自动任务共用互斥。
 - PR 自动拉取支持作者白名单、滚动天数和 PR 归组；人工录入仍保留，标题/目标分支留空时可从 GitCode 补全。PR URL 的 `/pulls/` 与 `/merge_requests/` 形态需归一，避免双行。
-- 库/批次注册支持手动、自动发现、人工确认三通道。自动发现只登记组织内带合法结尾 MMDD 日期的分支，**排除前缀 `APP_` 的应用工程分支**；多包拆分由真实包目录、分支 token 和 `.ohos-scan` 是否存在共同判断。`auto_registered=1` 表示待确认，编辑保存即确认；确认前仍可同步解析，未确认自动批次可回填推断元数据，人工确认后不再覆盖。
+- 库/批次注册支持手动、自动发现、人工确认三通道。**自动发现时序（2026-12-24 起）**：全量 `RunOnce` 先同步已登记库（更新 mirror）→ `DiscoverBatches` 自动发现（已登记库第②步读本地 mirror refs，必须在 `m.Update` 后才能看到新推分支；独立 `discoverSyncBudget` 10 分钟子超时隔离慢 API，失败/超时仅记日志且**不取消外层 ctx**）→ 对返回的库 IDs 里仍为 `pending` 的批次直接调 `syncBatch` **当轮补同步**（复用主轮已更新 mirror，不重跑老 `ok`/已失败批次、不二次 `m.Update` 连坐老批次；只同步 pending 批次，mirror 拉取失败只标这批 `pending` 为 failed）→ 最后 `AfterSync`（PR 拉取/AI 并组）。这样既解决新分支 `pending` 挂一天，又不会让自动发现慢/失败饿死存量库或挤掉 `AfterSync`。手动单库/多选批量同步只跑指定库，不触发自动发现。自动发现只登记组织内带合法结尾 MMDD 日期的分支，**排除前缀 `APP_` 的应用工程分支**；多包拆分由真实包目录、分支 token 和 `.ohos-scan` 是否存在共同判断。`auto_registered=1` 表示待确认，编辑保存即确认；确认前仍可同步解析，未确认自动批次可回填推断元数据，人工确认后不再覆盖。
 
 ## 6. VOD-SCAN 产物解析与导出约定
 
@@ -239,6 +239,7 @@ node --test 'test/**/*.test.js'
 ./scripts/check-branch-coverage.sh   # gobco 条件真假双侧覆盖棘轮，较慢
 ./scripts/coverage-report.sh         # 本地 HTML 逐行报告
 ```
+- 测试维护原则：**优先复用改造已有测试文件/测试函数（用子测试覆盖新分支），不盲目堆新增测试函数数量**；确需新断言时先挂到现有同类测试下。
 
 基线分别在 `test/coverage-baseline.txt` 和 `test/branch-coverage-baseline.txt`，只升不降；提升后应手动更新基线并随代码提交。分支覆盖脚本会 `go run github.com/rillig/gobco@latest`，需要可用网络/模块缓存和 Python 3。
 

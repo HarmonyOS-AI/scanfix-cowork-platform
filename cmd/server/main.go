@@ -125,20 +125,16 @@ func main() {
 		}
 		return created, err
 	}
-	// 全量同步末尾钩子组合：自动发现注册（sync.auto_discover）→ PR 自动拉取（sync.pr_auto_pull）。
-	var afterSync []func(context.Context)
+	// 同步钩子装配：自动发现（sync.auto_discover）挂 DiscoverBatches——存量库同步更新 mirror 后执行，
+	// 再由同步器对新增批次库当轮补同步；PR 自动拉取与 AI 并组挂 AfterSync 最后执行。
+	// 注：Discover 内部已统一打「自动发现完成」日志，这里不再重复打；失败统一由 RunOnce 记一条错误。
 	if cfg.Sync.AutoDiscover {
-		afterSync = append(afterSync, func(ctx context.Context) {
-			newLibs, newBatches, err := gitfetch.Discover(ctx, st, gm, cfg.Git.Token, cfg.Sync.DiscoverOrg, cfg.Sync.DiscoverExclude)
-			if err != nil {
-				slog.Error("自动发现失败", "err", err.Error())
-				return
-			}
-			if newLibs+newBatches > 0 {
-				slog.Info("自动发现完成", "new_libs", newLibs, "new_batches", newBatches)
-			}
-		})
+		sy.DiscoverBatches = func(ctx context.Context) ([]string, error) {
+			res, err := gitfetch.Discover(ctx, st, gm, cfg.Git.Token, cfg.Sync.DiscoverOrg, cfg.Sync.DiscoverExclude)
+			return res.BatchLibIDs, err
+		}
 	}
+	var afterSync []func(context.Context)
 	if cfg.Sync.PRAutoPull {
 		afterSync = append(afterSync, func(ctx context.Context) {
 			added, updated, skipped, newGroups, err := prsync.SyncAll(ctx, st, cfg.Git.Token, cfg.Sync.PRAuthorWhitelist, cfg.Sync.PRSinceDays, cfg.SyncPRGrouping())

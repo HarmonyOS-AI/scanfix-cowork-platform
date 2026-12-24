@@ -1,4 +1,4 @@
-// 自动发现注册（sync.auto_discover 开启时随全量同步末尾执行）：
+// 自动发现注册（sync.auto_discover 开启时，在全量同步完成库同步/更新 mirror 后、PR 拉取钩子前执行）：
 // ① GitCode 组织仓列表 → 未登记仓先查分支：有日期分支（结尾 MMDD）才登记（无日期分支 = 未被扫描，跳过）；
 // ② 已登记库的 mirror 全分支 → 新出现的日期分支自动登记为批次。
 //
@@ -107,7 +107,14 @@ func isAlnum(c byte) bool {
 
 // Discover 自动发现注册。返回新登记库数、新登记批次数。
 // exclude 为排除仓名集合（测试用例仓等非扫描对象，防删除后被重新登记）。
-func Discover(ctx context.Context, st *store.Store, gm *Manager, token, org, excludeCSV string) (int, int, error) {
+// DiscoverResult 自动发现汇总；BatchLibIDs 为本轮新登记批次涉及的库 ID（去重），供当轮增量补同步。
+type DiscoverResult struct {
+	NewLibs     int
+	NewBatches  int
+	BatchLibIDs []string
+}
+
+func Discover(ctx context.Context, st *store.Store, gm *Manager, token, org, excludeCSV string) (DiscoverResult, error) {
 	if org == "" {
 		org = "example-scan"
 	}
@@ -119,11 +126,11 @@ func Discover(ctx context.Context, st *store.Store, gm *Manager, token, org, exc
 	}
 	repos, err := listOrgRepos(ctx, token, org)
 	if err != nil {
-		return 0, 0, err
+		return DiscoverResult{}, err
 	}
 	libs, err := st.ListLibraries(ctx, store.LibScope{})
 	if err != nil {
-		return 0, 0, err
+		return DiscoverResult{}, err
 	}
 	byURL := map[string][]store.Library{}
 	for _, l := range libs {
@@ -131,6 +138,19 @@ func Discover(ctx context.Context, st *store.Store, gm *Manager, token, org, exc
 		byURL[k] = append(byURL[k], l)
 	}
 	newLibs, newBatches := 0, 0
+	batchLibSet := map[string]bool{}
+	addBatchLib := func(lid string) {
+		if lid != "" && !batchLibSet[lid] {
+			batchLibSet[lid] = true
+		}
+	}
+	buildRes := func() DiscoverResult {
+		res := DiscoverResult{NewLibs: newLibs, NewBatches: newBatches, BatchLibIDs: make([]string, 0, len(batchLibSet))}
+		for lid := range batchLibSet {
+			res.BatchLibIDs = append(res.BatchLibIDs, lid)
+		}
+		return res
+	}
 
 	register := func(r orgRepo, name, pkg, typ, tags string, brs []string, allBranches []string, ppOf func(string) string) {
 		if len(brs) == 0 {
@@ -159,6 +179,7 @@ func Discover(ctx context.Context, st *store.Store, gm *Manager, token, org, exc
 			}
 			if ok {
 				newBatches++
+				addBatchLib(id)
 				st.Audit(ctx, "auto", "auto_register", "scan_batch", id, map[string]string{"library": name, "branch_name": br})
 			}
 		}
@@ -166,6 +187,9 @@ func Discover(ctx context.Context, st *store.Store, gm *Manager, token, org, exc
 
 	// ① 未登记仓
 	for _, r := range repos {
+		if ctx.Err() != nil {
+			return buildRes(), ctx.Err() // 子超时/取消立即退出（带回已累计的新批次库 ID），不空转刷接口错误
+		}
 		if r.Path == "" || exclude[r.Path] {
 			continue
 		}
@@ -210,6 +234,9 @@ func Discover(ctx context.Context, st *store.Store, gm *Manager, token, org, exc
 	// ② 已登记库（mirror 分支发现 + 拆包归属 + 未确认自动批次回填）
 	probeCache := newMirrorProbeCache() // 单轮作用域：同仓多子库共享 mirror 时合并缓存
 	for _, ls := range byURL {
+		if ctx.Err() != nil {
+			return buildRes(), ctx.Err()
+		}
 		for _, l := range ls {
 			m, err := gm.OpenExisting(l.MirrorName())
 			if err != nil || m == nil {
@@ -242,6 +269,7 @@ func Discover(ctx context.Context, st *store.Store, gm *Manager, token, org, exc
 					ok, err := st.AutoRegisterBatch(ctx, subID, br, inferVersion(br, l.ProjectType), batchDateOf(br), inferBaseBranch(br, branches), pp)
 					if err == nil && ok {
 						newBatches++
+						addBatchLib(subID)
 					}
 					continue
 				}
@@ -252,6 +280,7 @@ func Discover(ctx context.Context, st *store.Store, gm *Manager, token, org, exc
 				}
 				if created {
 					newBatches++
+					addBatchLib(l.ID)
 					slog.Info("自动发现新批次", "library", l.Name, "branch", br)
 					st.Audit(ctx, "auto", "auto_register", "scan_batch", l.ID, map[string]string{"library": l.Name, "branch_name": br})
 				}
@@ -277,7 +306,7 @@ func Discover(ctx context.Context, st *store.Store, gm *Manager, token, org, exc
 	if newLibs+newBatches > 0 {
 		slog.Info("自动发现完成", "new_libs", newLibs, "new_batches", newBatches)
 	}
-	return newLibs, newBatches, nil
+	return buildRes(), nil
 }
 
 // filterDatedBranches 过滤出结尾带合法 MMDD 日期的三方库扫描分支；APP_ 应用工程分支不登记为批次。
@@ -397,7 +426,7 @@ func apiListAny(ctx context.Context, token, org, repo, branch, path string) []st
 }
 
 // mirrorProbeCache Discover 单轮内的 mirror 结构探测缓存（对照 apiProbe 的 dirCache）。
-// 一轮内 mirror 刚 update 完、结构视为不变，跨轮不缓存；
+// 一轮内调用前存量库 mirror 刚 update 完、结构视为不变，跨轮不缓存；
 // key 带 mirror 目录：同仓多子库共享 mirror 时合并缓存（②循环按库逐个建 probe）。
 type mirrorProbeCache struct {
 	dirs map[string][]string // key: mirrorDir + "\x00" + branch

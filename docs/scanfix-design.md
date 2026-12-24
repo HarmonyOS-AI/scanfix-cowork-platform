@@ -159,7 +159,7 @@ export_tasks / audit_log / schema_migrations
 - 产物优先通过 `git cat-file --batch` 读取，协议异常降级 `git show`，不 checkout。
 - 同步支持每日定点和手动触发；PR 可用 `pr_pull_times` 独立定时拉取。
 - 手动全量“立即同步”必须二次确认；库列表可多选后批量同步，后端在一个任务内逐库串行并记录进度，单库失败继续后续。全量、手动单库与批量任务互斥，冲突返回 409，不排队。四类产物/台账/测试集 upsert + prune 单事务原子提交（不拆小事务），活行内容未变化跳过 UPDATE，prune 经 `json_each(?)` 传集合规避变量上限；事务内校验批次未软删，已删返回 `ErrBatchDeleted` 并立即终止本批剩余类别；上游类别失败时跳过下游 Demo/测试集写入（保留上一版测试集，批次标 failed 下轮重试）。入库 upsert 与同步收尾带 `RetryBusy` 有限重试，同步收尾使用独立 25s ctx 防止业务 ctx 过期导致批次卡 `syncing`；API 写锁冲突统一返回 503。SQLite 连接 `busy_timeout=10s`（modernc `BeginTx` 等锁不响应 ctx 取消，原 120s 会放大排队雪崩）。`ParseBatch` 等写事务依赖非部分索引 `idx_*_lookup`（迁移 0042）命中软删复活查询，避免全表扫描拖长写锁。
-- 自动发现只登记符合约定日期的分支，排除 `APP_` 应用工程分支；`auto_registered=1` 表示待人工确认，确认前仍可同步。
+- 自动发现只登记符合约定日期的分支，排除 `APP_` 应用工程分支；`auto_registered=1` 表示待人工确认，确认前仍可同步。全量同步顺序为 **已登记库同步（更新本地 mirror）→ `DiscoverBatches` 自动发现（独立 10 分钟子超时隔离，失败/超时仅记日志且外层轮次 ctx 不受影响）→ 对涉及库中仍为 `pending` 的批次当轮逐个 `syncBatch` 补同步（只补 `pending` 批次、复用主轮 mirror 不二次 `m.Update`，不连坐老 `ok` 批次也不重跑已失败批次）→ `AfterSync`（PR 自动拉取与 AI 并组）**。放在库同步之后是因为已登记库分支发现读本地 mirror refs，须先 `m.Update` 才能看到新推分支；放发现+补同步在 `AfterSync` 前既保证新批次当轮入库不挂 `pending`，又不让发现慢/失败影响存量库同步或 PR/AI 钩子。手动单库/多选同步不触发自动发现。
 - 定时轮在 HEAD 未变且此前成功时可跳过重解析；手动单库强制重解析。`sync_status=ok` 只表示同步执行成功，不代表源分支四类产物齐全。
 
 ### 8.2 主要产物

@@ -37,6 +37,10 @@ type Syncer struct {
 	// AfterParse 解析后处理钩子，nil 跳过。
 	AfterParse func(ctx context.Context, b store.ScanBatch) error
 
+	// DiscoverBatches 全量同步库批次完成后、AfterSync 前执行的自动发现钩子，返回新登记批次涉及的库 ID（供当轮补同步）。nil 跳过。
+	// 放在存量库同步之后是因为对已登记库的分支发现读本地 mirror refs，需先经库同步 m.Update 拉到最新分支。
+	DiscoverBatches func(ctx context.Context) ([]string, error)
+
 	// AfterSync 全量同步末尾钩子（PR 自动拉取等），nil 跳过。
 	AfterSync func(ctx context.Context)
 
@@ -343,13 +347,81 @@ func (s *Syncer) RunOnce(ctx context.Context) error {
 		}(lib)
 	}
 	wg.Wait()
+	// 自动发现与补同步放在存量库同步之后：此时各库 mirror 已更新能发现新推分支；存量库已完成本轮同步，不被发现慢拖累。
+	if s.DiscoverBatches != nil && ctx.Err() == nil {
+		dctx, cancel := context.WithTimeout(ctx, discoverSyncBudget)
+		libIDs, derr := s.DiscoverBatches(dctx)
+		cancel()
+		if derr != nil {
+			slog.Error("自动发现失败", "err", derr.Error())
+		}
+		// 即使发现中途超时/报错，已登记成功的部分新批次（若父轮预算仍够）也一并补同步。
+		if len(libIDs) > 0 {
+			s.syncPendingInLibs(ctx, libIDs, &errMu, &errs)
+		}
+	}
 	if s.AfterSync != nil && ctx.Err() == nil {
 		s.AfterSync(ctx)
 	}
 	if len(errs) > 0 {
-		return fmt.Errorf("%d/%d 个库同步失败（如 %s）", len(errs), len(libs), errs[0])
+		return fmt.Errorf("%d 个库同步失败（如 %s）", len(errs), errs[0])
 	}
 	return nil
+}
+
+// discoverSyncBudget 自动发现子超时上限（测试可缩小）：隔离 GitCode API 慢/卡，确保不挤掉后续补同步与 AfterSync。
+var discoverSyncBudget = 10 * time.Minute
+
+// syncPendingInLibs 对自动发现涉及库里的「pending 待首同步批次」逐个走 syncBatch 补同步。
+// 只同步 pending 批次（不碰老 ok 批次不连坐、不重跑首轮已失败批次），mirror 直接复用主轮刚更新的（新库 Ensure 克隆），
+// 不再二次 m.Update。使用外层父 ctx，轮预算不足时及时停止，残余批次下轮自然重试。
+func (s *Syncer) syncPendingInLibs(ctx context.Context, libIDs []string, errMu *sync.Mutex, errs *[]string) {
+	seen := map[string]bool{}
+	uniq := []string{}
+	for _, id := range libIDs {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			uniq = append(uniq, id)
+		}
+	}
+	for _, lid := range uniq {
+		if ctx.Err() != nil {
+			return
+		}
+		lib, err := s.st.GetLibrary(ctx, lid)
+		if err != nil || lib == nil {
+			continue // 已删或不存在的库跳过
+		}
+		batches, err := s.st.ListBatches(ctx, lid)
+		if err != nil || len(batches) == 0 {
+			continue
+		}
+		pend := make([]store.ScanBatch, 0, len(batches))
+		for _, b := range batches {
+			if b.SyncStatus == "pending" {
+				pend = append(pend, b)
+			}
+		}
+		if len(pend) == 0 {
+			continue
+		}
+		m, err := s.gm.Ensure(ctx, lib.MirrorName(), lib.PrivateRepoURL)
+		if err != nil {
+			slog.Error("新批次补同步准备 mirror 失败", "library", lib.Name, "err", err.Error())
+			s.failBatches(ctx, pend, err) // 只标这批 pending 批次失败，绝不连坐老批次
+			errMu.Lock()
+			*errs = append(*errs, lib.Name+"(新批次补同步): "+err.Error())
+			errMu.Unlock()
+			continue
+		}
+		effWl := s.effectiveAuthorWhitelist(ctx, *lib)
+		for _, b := range pend {
+			if ctx.Err() != nil {
+				return
+			}
+			s.syncBatch(ctx, *lib, m, b, effWl, false)
+		}
+	}
 }
 
 // effectiveAuthorWhitelist 本库有效修复作者白名单（权限设计 §10，按库归属取并集）：
