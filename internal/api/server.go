@@ -230,6 +230,8 @@ func (s *Server) Handler() http.Handler {
 	// 备份文件含全量数据（含密码哈希），下载仅限 admin；viewer 只看列表
 	mux.HandleFunc("GET /api/admin/backups/{name}", s.auth(s.downloadBackup, true))
 	mux.HandleFunc("GET /api/admin/audit-log", s.adminOrViewer(s.auditLog))
+	mux.HandleFunc("GET /api/admin/audit-archives", s.adminOrViewer(s.auditArchives))
+	mux.HandleFunc("POST /api/admin/audit-archives/run", s.auth(s.runAuditArchive, true))
 	mux.HandleFunc("DELETE /api/admin/audit-log", s.auth(s.purgeAuditLog, true))
 
 	// 静态前端（SPA 回退到 index.html）

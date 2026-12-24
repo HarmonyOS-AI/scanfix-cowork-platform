@@ -75,6 +75,9 @@ func TestLoadDefaults(t *testing.T) {
 	if c.Server.BackupDir != "./backups" || c.Server.BackupKeep != 30 {
 		t.Errorf("备份默认 = %q/%d", c.Server.BackupDir, c.Server.BackupKeep)
 	}
+	if c.Server.AuditHotDays != 30 || c.Server.AuditArchiveDir != filepath.Join("data", "audit-archive") {
+		t.Errorf("审计归档默认 = %q/%d", c.Server.AuditArchiveDir, c.Server.AuditHotDays)
+	}
 	if c.BackupInterval() != 24*time.Hour {
 		t.Errorf("BackupInterval 默认 = %v", c.BackupInterval())
 	}

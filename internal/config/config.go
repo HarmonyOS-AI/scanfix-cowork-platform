@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -115,14 +116,17 @@ type Aggregate struct {
 
 // Server 服务运行参数。
 type Server struct {
-	Addr           string `json:"addr"`
-	DBPath         string `json:"db_path"`
-	BackupDir      string `json:"backup_dir"`
-	BackupInterval string `json:"backup_interval"` // 形如 "24h"
-	BackupKeep     int    `json:"backup_keep"`
-	SessionTTL     string `json:"session_ttl"` // 形如 "168h"
-	LogLevel       string `json:"log_level"`   // debug|info|warn|error，默认 info
-	LogFormat      string `json:"log_format"`  // text|json，默认 text
+	Addr            string `json:"addr"`
+	DBPath          string `json:"db_path"`
+	BackupDir       string `json:"backup_dir"`
+	BackupInterval  string `json:"backup_interval"` // 形如 "24h"
+	BackupKeep      int    `json:"backup_keep"`
+	AuditArchiveDir string `json:"audit_archive_dir"`        // 审计按月归档目录，默认 <db目录>/audit-archive（放 data 下避免被备份清理脚本误删）
+	AuditHotDays    int    `json:"audit_hot_days"`           // 主库审计热保留天数，默认 30（一个月）；超期历史按月归档留存不删数据
+	AuditAutoRun    *bool  `json:"audit_auto_run,omitempty"` // 是否启用后台自动归档，默认 true（false 时仍保留对已有归档文件的读取能力，不会漏查已归档数据）
+	SessionTTL      string `json:"session_ttl"`              // 形如 "168h"
+	LogLevel        string `json:"log_level"`                // debug|info|warn|error，默认 info
+	LogFormat       string `json:"log_format"`               // text|json，默认 text
 
 	// HTTPS（无域名 IP 直连场景：用自签名证书）
 	TLSEnabled   bool     `json:"tls_enabled"`
@@ -177,6 +181,12 @@ func (c *Config) normalizeAndValidate() error {
 	}
 	if c.Server.BackupDir == "" {
 		c.Server.BackupDir = "./backups"
+	}
+	if c.Server.AuditArchiveDir == "" {
+		c.Server.AuditArchiveDir = filepath.Join(filepath.Dir(c.Server.DBPath), "audit-archive")
+	}
+	if c.Server.AuditHotDays <= 0 {
+		c.Server.AuditHotDays = 30
 	}
 	if c.Server.BackupKeep <= 0 {
 		c.Server.BackupKeep = 30
@@ -312,6 +322,11 @@ func (c *Config) SlogLevel() slog.Level {
 
 // BackupInterval 已解析的备份周期。
 func (c *Config) BackupInterval() time.Duration { return c.backupInterval }
+
+// AuditAutoEnabled 是否启用后台自动审计归档（默认 true；显式 false 只停后台搬移，已归档文件仍可查询）。
+func (c *Config) AuditAutoEnabled() bool {
+	return c.Server.AuditAutoRun == nil || *c.Server.AuditAutoRun
+}
 
 // SessionTTL 已解析的会话有效期。
 func (c *Config) SessionTTL() time.Duration { return c.sessionTTL }

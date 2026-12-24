@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -464,7 +465,7 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, out)
 }
 
-// auditLog GET /api/admin/audit-log?limit=&sort=&desc=（admin）。
+// auditLog GET /api/admin/audit-log?limit=&sort=&desc=（admin/viewer；未填 from 默认近 30 天热数据）。
 func (s *Server) auditLog(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	out, err := s.st.AuditLog(r.Context(), intQuery(r, "limit", 200), q.Get("sort"), q.Get("desc") != "0", store.AuditFilter{
@@ -472,10 +473,38 @@ func (s *Server) auditLog(w http.ResponseWriter, r *http.Request) {
 		From: int64(intQuery(r, "from", 0)), To: int64(intQuery(r, "to", 0)),
 	})
 	if err != nil {
+		if errors.Is(err, store.ErrAuditRangeTooLarge) {
+			writeErr(w, 400, err.Error())
+			return
+		}
 		writeErr(w, 500, err.Error())
 		return
 	}
 	writeJSON(w, 200, out)
+}
+
+// auditArchives GET /api/admin/audit-archives（admin/viewer 只读）。列出按月归档文件清单供前端「归档月份」下拉选择。
+func (s *Server) auditArchives(w http.ResponseWriter, r *http.Request) {
+	list, err := s.st.ListAuditArchives(r.Context())
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, list)
+}
+
+// runAuditArchive POST /api/admin/audit-archives/run（admin）。后台异步执行一轮超期审计按月归档，立即返回 202（不受网关超时影响）。
+func (s *Server) runAuditArchive(w http.ResponseWriter, r *http.Request) {
+	if !s.st.AuditArchiveConfigured() {
+		writeErr(w, 400, "未配置审计归档目录")
+		return
+	}
+	id := auth.FromContext(r.Context())
+	if !s.st.StartAuditArchiveAsync(id.Username) {
+		writeErr(w, 409, "审计归档任务正在进行中，请稍后刷新查看")
+		return
+	}
+	writeJSON(w, 202, map[string]any{"started": true})
 }
 
 // purgeAuditLog DELETE /api/admin/audit-log?before=<Unix 秒>（admin）。物理删除该时刻之前的全部审计记录；清理动作本身写入一条审计。

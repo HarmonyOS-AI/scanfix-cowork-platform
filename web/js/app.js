@@ -3446,7 +3446,26 @@ async function deleteCaseFoundIssue(id, key) {
 }
 
 // ==================== 6. 修复组列表 #/fixgroups ====================
-PG.fgFilter = PG.fgFilter || { library_id: '', lib_type: '', vendor: '', tags: [], status: [], ai: [], source: [], prst: [], q: '', author: '', batch: '', reviewer: '', sort: 'created_at', desc: true };
+PG.fgFilter = PG.fgFilter || { library_id: '', lib_type: '', vendor: '', tags: [], status: [], ai: [], source: [], prst: [], q: '', author: '', batch: '', reviewer: '', sort: 'created_at', desc: true, page: 1, page_size: 50 };
+// groupByLibRows 纯函数：把当页切片行按库分组拼入组头行（__n 用该库在全部筛选结果中的总数；collapsedMap 记录折叠态）。
+// 输入须已调用 pageSlice，保证渲染 DOM 行数随每页条数有上界（原一次渲染全部 2282 组导致点「修复确认」卡顿）。
+function groupByLibRows(items, totals, collapsedMap) {
+  const byLib = new Map();
+  (items || []).forEach((g) => {
+    const k = g.library_name || '(未知库)';
+    if (!byLib.has(k)) byLib.set(k, []);
+    byLib.get(k).push(g);
+  });
+  const out = [];
+  [...byLib.entries()].forEach(([k, arr]) => {
+    const has = (o, key) => o && Object.prototype.hasOwnProperty.call(o, key);
+    const collapsed = !!(has(collapsedMap, k) && collapsedMap[k]);
+    const n = has(totals, k) ? totals[k] : arr.length;
+    out.push({ __grp: k, __n: n, __collapsed: collapsed });
+    if (!collapsed) out.push(...arr);
+  });
+  return out;
+}
 const FG_AI_OPTS = [['done', '已预审'], ['pending', '预审中'], ['failed', '预审失败'], ['none', '未预审']];
 // FG_COLUMNS 修复组列定义
 const FG_COLUMNS = [
@@ -3482,7 +3501,7 @@ async function pageFixGroups() {
   } catch (err) { pageError(err); }
 }
 // renderFixGroups 纯渲染（数据在 PG.fgGroups/PG.fgLibs，renderAdmin 同模式）：
-// 表头排序只重渲不 refetch；筛选应用/清空/AI 并组等仍走 pageFixGroups 重拉（口径未变）。
+// 表头排序/分页/筛选应用/清空都只本地重渲不 refetch；AI 并组/重排 PR 组等业务变更后仍走 pageFixGroups 重拉。
 function renderFixGroups(_s) {
   _s = _s || PG._seq;
   PG._keepScroll = window.scrollY; // 页内重渲保持滚动位置
@@ -3513,25 +3532,12 @@ function renderFixGroups(_s) {
       (!ff.batch || (g.batch_labels || []).join(' ').toLowerCase().includes(ff.batch.toLowerCase())) &&
       (!ff.q || g.title.toLowerCase().includes(ff.q.toLowerCase())));
     const sorted = applyClientSort(list, FG_COLUMNS, ff);
-    // 按库分组排列（与目标库 PR 页同款）：组间按「组内最新活动（updated_at/created_at）」降序，
-    // 组头可点击折叠（折叠态存 PG.fgGrpCollapsed，会话内有效）；组内沿用当前排序
+    // 客户端分页：只对当页切片按库分组拼组头（原把全部 2000+ 组一次渲染成数千 <tr>，DOM 布局阻塞主线程导致点「修复确认」卡）
+    const libTotals = Object.create(null);
+    list.forEach((g) => { const k = g.library_name || '(未知库)'; libTotals[k] = (libTotals[k] || 0) + 1; });
     PG.fgGrpCollapsed = PG.fgGrpCollapsed || {};
-    const byLib = new Map();
-    sorted.forEach((g) => {
-      const k = g.library_name || '(未知库)';
-      if (!byLib.has(k)) byLib.set(k, []);
-      byLib.get(k).push(g);
-    });
-    const fgGroups = [...byLib.entries()].map(([k, g]) => ({
-      k, g, latest: Math.max(0, ...g.map((x) => x.updated_at || x.created_at || 0)),
-    }));
-    fgGroups.sort((a, b) => b.latest - a.latest || a.k.localeCompare(b.k, 'zh'));
-    const groupedRows = [];
-    fgGroups.forEach(({ k, g }) => {
-      const collapsed = !!PG.fgGrpCollapsed[k];
-      groupedRows.push({ __grp: k, __n: g.length, __collapsed: collapsed });
-      if (!collapsed) groupedRows.push(...g);
-    });
+    const pageItems = pageSlice(sorted, ff);
+    const groupedRows = groupByLibRows(pageItems, libTotals, PG.fgGrpCollapsed);
     renderIntoS(_s, `
       <div class="hint" style="display:flex;align-items:center">修复组两个来源：<b>PR 驱动</b>（目标仓白名单 PR 自动建组，同标题跨分支自动并组，merged 自动修复完成）；<b>扫描聚合</b>（存量，私仓 commit 同作者 + 72h 窗口 + 标题/文件相似）。组级一次确认，组内继承关联。
         <div class="spacer"></div>
@@ -3561,10 +3567,12 @@ function renderFixGroups(_s) {
         <div class="card-b" style="padding:0" id="fgTableBox">
         ${tableHTML('fixgroups', FG_COLUMNS, groupedRows, ff)}
         </div>
+        <div id="fgPager" style="padding:4px 12px 8px">${pagerHTML(ff, sorted.length)}</div>
       </div>`);
     if (_s !== PG._seq) return;
     bindMS(document.getElementById('content'));
     bindSort(document.getElementById('fgTableBox'), ff, renderFixGroups);
+    bindPager(document.getElementById('fgPager'), ff, sorted.length, renderFixGroups);
     // 组头点击折叠/展开（纯重渲，不 refetch）
     document.querySelectorAll('#fgTableBox .grp-row').forEach((tr) => {
       tr.onclick = () => { const k = tr.dataset.grp; PG.fgGrpCollapsed[k] = !PG.fgGrpCollapsed[k]; renderFixGroups(); };
@@ -3580,7 +3588,8 @@ function renderFixGroups(_s) {
       ff.author = document.getElementById('fg_author').value.trim();
       ff.batch = document.getElementById('fg_batch').value.trim();
       ff.q = document.getElementById('fg_q').value.trim();
-      pageFixGroups();
+      ff.page = 1;
+      renderFixGroups(); // 筛选只本地重渲，不重拉列表
     };
     document.getElementById('fgApply').onclick = apply;
     const aiMergeBtn = document.getElementById('fgAiMerge');
@@ -3592,8 +3601,8 @@ function renderFixGroups(_s) {
       } catch (err) { alert(err.message); }
     };
     document.getElementById('fgClear').onclick = () => {
-      PG.fgFilter = { library_id: '', lib_type: '', vendor: '', tags: [], status: [], ai: [], source: [], prst: [], q: '', author: '', batch: '', reviewer: '', sort: ff.sort, desc: ff.desc };
-      pageFixGroups();
+      PG.fgFilter = { library_id: '', lib_type: '', vendor: '', tags: [], status: [], ai: [], source: [], prst: [], q: '', author: '', batch: '', reviewer: '', sort: ff.sort, desc: ff.desc, page: 1, page_size: ff.page_size || 50 };
+      renderFixGroups();
     };
     bindEnter(['fg_author', 'fg_batch', 'fg_q'], apply);
   } catch (err) { pageError(err); }
@@ -6054,7 +6063,15 @@ const AUDIT_COLUMNS = [
   { key: 'detail', label: '内容', cls: 'desc-cell', title: (a) => a.detail || '', render: (a) => `<div class="clamp2" style="font-size:12px;color:var(--sub)">${esc(fmtAuditDetail(a.detail))}</div>` },
 ];
 LISTCOLS.audit_log = { label: '审计日志', columns: AUDIT_COLUMNS };
-PG.auditQ = PG.auditQ || { sort: 'created_at', desc: true, user: '', action: '', entity: '', from: '', to: '' };
+// auditDefaultFromStr 审计默认起始日期（近 30 天，本地 YYYY-MM-DD，与后端默认只查热窗口一致）。
+function auditDefaultFromStr(nowMs) { return new Date(nowMs - 30 * 86400000).toLocaleDateString('sv'); }
+// auditMonthRangeStr 某归档月份的起止日期（含首尾日），供选择归档月份后查询该月归档文件。
+function auditMonthRangeStr(month) {
+  const parts = String(month || '').split('-').map(Number);
+  if (parts.length !== 2 || !parts[0] || parts[1] < 1 || parts[1] > 12) return { from: '', to: '' };
+  return { from: new Date(parts[0], parts[1] - 1, 1).toLocaleDateString('sv'), to: new Date(parts[0], parts[1], 0).toLocaleDateString('sv') };
+}
+PG.auditQ = PG.auditQ || { sort: 'created_at', desc: true, user: '', action: '', entity: '', from: auditDefaultFromStr(Date.now()), to: '' };
 // ---------- 审计与备份 #/audit（admin） ----------
 async function pageAudit() {
   const _s = PG._seq;
@@ -6069,9 +6086,10 @@ async function pageAudit() {
     if (aq.entity) qs.set('entity', aq.entity);
     if (aq.from) qs.set('from', dayEpoch(aq.from, false));
     if (aq.to) qs.set('to', dayEpoch(aq.to, true));
-    const [logs, bks] = await Promise.all([
+    const [logs, bks, archs] = await Promise.all([
       api(`/api/admin/audit-log?${qs}`),
       api('/api/admin/backups'),
+      api('/api/admin/audit-archives').catch((e) => { console.warn('审计归档月份清单加载失败', e); return []; }),
     ]);
     const entOpts = [...new Set((logs || []).map((a) => a.entity_type).filter(Boolean))].sort();
     renderIntoS(_s, `
@@ -6079,16 +6097,17 @@ async function pageAudit() {
         ${fItem('操作人', `<input type="text" id="aq_user" style="width:110px" value="${esc(aq.user || '')}">`)}
         ${fItem('动作', `<input type="text" id="aq_action" placeholder="如 dev_confirm" style="width:130px" value="${esc(aq.action || '')}">`)}
         ${fItem('实体类型', `<select id="aq_entity" style="width:auto"><option value="">全部</option>${entOpts.map((t) => `<option value="${esc(t)}" ${aq.entity === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>`)}
-        ${fItem('时间起', `<input type="date" id="aq_from" style="width:auto" value="${esc(aq.from || '')}">`)}
+        ${fItem('时间起', `<input type="date" id="aq_from" style="width:auto" value="${esc(aq.from || '')}" title="不填默认只查近 30 天热数据">`)}
         ${fItem('止', `<input type="date" id="aq_to" style="width:auto" value="${esc(aq.to || '')}">`)}
+        ${fItem('归档月份', `<select id="aq_arch" style="width:auto"><option value="" disabled ${!(aq.from && aq.to && (archs || []).some((a) => auditMonthRangeStr(a.month).from === aq.from && auditMonthRangeStr(a.month).to === aq.to)) ? 'selected' : ''}>选择归档月份…</option>${(archs || []).map((a) => `<option value="${esc(a.month)}" ${aq.from && aq.to && auditMonthRangeStr(a.month).from === aq.from && auditMonthRangeStr(a.month).to === aq.to ? 'selected' : ''}>${esc(a.month)}（${a.rows} 条）</option>`).join('')}</select>`)}
         <div class="f-actions">
           <button class="btn btn-pri btn-sm" id="aqApply">筛选</button>
           <button class="btn btn-sm" id="aqClear">清空</button>
         </div>
       </div>
       <div class="card">
-        <div class="card-h"><b>审计日志（${(logs || []).length} 条${(logs || []).length >= 500 ? '，已达上限 500' : ''}）</b><div class="spacer"></div>
-          ${isViewer() ? '' : `<button class="btn btn-sm" style="color:var(--bad)" onclick="purgeAuditPrompt()">清理旧日志…</button>`}</div>
+        <div class="card-h"><b>审计日志（${(logs || []).length} 条${(logs || []).length >= 500 ? '，已达上限 500' : ''}）</b><span class="mono" style="font-size:12px;color:var(--sub);margin-left:10px">默认查近 30 天；超期审计按月完整归档留存，用「归档月份」下拉可查对应月份</span><div class="spacer"></div>
+          ${isViewer() ? '' : `<button class="btn btn-sm" id="aqArchiveNow" style="margin-right:6px">归档旧审计</button><button class="btn btn-sm" style="color:var(--bad)" onclick="purgeAuditPrompt()" title="只删主库热审计，已归档月份保留">清理主库旧日志…</button>`}</div>
         <div class="card-b" style="padding:0" id="auditBox">${tableHTML('audit_log', AUDIT_COLUMNS, logs || [], PG.auditQ)}</div>
       </div>
       <div class="card">
@@ -6111,16 +6130,34 @@ async function pageAudit() {
       pageAudit();
     };
     document.getElementById('aqApply').onclick = aqApply;
-    document.getElementById('aqClear').onclick = () => { PG.auditQ = { sort: aq.sort, desc: aq.desc, user: '', action: '', entity: '', from: '', to: '' }; pageAudit(); };
+    document.getElementById('aqClear').onclick = () => { PG.auditQ = { sort: aq.sort, desc: aq.desc, user: '', action: '', entity: '', from: auditDefaultFromStr(Date.now()), to: '' }; pageAudit(); };
+    const archSel = document.getElementById('aq_arch');
+    if (archSel) archSel.onchange = () => {
+      if (!archSel.value) return; // 占位项不触发查询
+      const rg = auditMonthRangeStr(archSel.value);
+      aq.from = rg.from; aq.to = rg.to;
+      pageAudit();
+    };
+    const archBtn = document.getElementById('aqArchiveNow');
+    if (archBtn) archBtn.onclick = async () => {
+      if (!confirm('将超期（超过近 30 天）的审计按月归档到独立归档库文件？数据完整留存，后台执行不影响正常操作，归档后默认查询只查近 30 天。')) return;
+      archBtn.disabled = true; archBtn.textContent = '已启动后台归档…';
+      try {
+        await apiPost('/api/admin/audit-archives/run'); // 立即返回 202 后台异步执行；冲突 409
+        alert('已开始后台归档旧审计，稍后重新进入本页或刷新即可在「归档月份」看到归档结果（归档动作与结果会自动写入审计）。');
+        pageAudit();
+      } catch (err) { alert(err.message); }
+      archBtn.disabled = false; archBtn.textContent = '归档旧审计';
+    };
     bindEnter(['aq_user', 'aq_action'], aqApply);
   } catch (err) { pageError(err); }
 }
-// purgeAuditPrompt：弹窗输入日期，物理删除该日期之前的全部审计记录（不可恢复；清理动作本身也会写一条审计）
+// purgeAuditPrompt：弹窗输入日期，仅清理主库热审计（归档库历史不受影响）；清理动作本身也会写一条审计
 function purgeAuditPrompt() {
   openModal(`
-    <div class="modal-h"><b style="color:var(--bad)">清理审计日志</b><div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
+    <div class="modal-h"><b style="color:var(--bad)">清理主库审计日志</b><div class="spacer"></div><button class="btn btn-sm" onclick="closeModal()">×</button></div>
     <div class="modal-b">
-      <div class="hint red">物理删除指定日期<b>之前</b>的全部审计记录（不可恢复）。本次清理操作本身会写入一条审计记录。</div>
+      <div class="hint red">仅物理删除主库热审计中指定日期<b>之前</b>的记录（不可恢复；已归档到归档库的历史月份不受影响）。本次清理操作本身会写入一条审计记录。若希望留存历史请先用「归档旧审计」。</div>
       <div class="f-row"><label>删除此日期之前的记录</label><input type="date" id="purgeBefore"></div>
     </div>
     <div class="modal-f"><button class="btn" onclick="closeModal()">取消</button>

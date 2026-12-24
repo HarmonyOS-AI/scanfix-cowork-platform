@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"scanfix/internal/auth"
 	"scanfix/internal/config"
@@ -301,7 +302,7 @@ func TestViewerReadOnly(t *testing.T) {
 		t.Fatalf("viewer 读库详情 = %d %v", code, m)
 	}
 	// 读放行：adminOrViewer 平台级只读（审计/账号/申请总览）
-	for _, p := range []string{"/api/admin/audit-log", "/api/admin/users", "/api/admin/account-requests", "/api/admin/vendors"} {
+	for _, p := range []string{"/api/admin/audit-log", "/api/admin/audit-archives", "/api/admin/users", "/api/admin/account-requests", "/api/admin/vendors"} {
 		code, data := env.do(t, "GET", p, ck, nil)
 		if code != 200 {
 			t.Fatalf("viewer 读 %s = %d，期望 200（body=%s）", p, code, data)
@@ -325,6 +326,33 @@ func TestViewerReadOnly(t *testing.T) {
 	code, m = env.doMap(t, "POST", "/api/user-aliases", ck,
 		map[string]string{"platform_username": "viewer1", "gitcode_login": "viewer1-gc"})
 	wantErr(t, code, m, 403, "需要管理员或供应商管理员权限")
+
+	// 审计归档：手动触发归档仅 admin 可执行，viewer 写仍 403
+	code, m = env.doMap(t, "POST", "/api/admin/audit-archives/run", ck, nil)
+	wantErr(t, code, m, 403, "需要管理员权限")
+	ack := env.as(t, "admin")
+	env.st.SetAuditArchive(t.TempDir(), 30, false)
+	code, m = env.doMap(t, "POST", "/api/admin/audit-archives/run", ack, nil)
+	if code != 202 {
+		t.Fatalf("admin 手动触发异步审计归档 = %d，期望 202（body=%v）", code, m)
+	}
+	// 重复点击冲突应 409（若极快已完成则允许再次 202），并等本轮异步结束
+	if env.st.AuditArchiveRunning() {
+		code2, _ := env.doMap(t, "POST", "/api/admin/audit-archives/run", ack, nil)
+		if code2 != 409 && code2 != 202 {
+			t.Fatalf("并发触发归档应 409 或已完成 202，实际 %d", code2)
+		}
+	}
+	for i := 0; i < 200 && env.st.AuditArchiveRunning(); i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if env.st.AuditArchiveRunning() {
+		t.Fatal("异步归档 2s 内未完成")
+	}
+	code, _ = env.do(t, "GET", "/api/admin/audit-archives", ck, nil)
+	if code != 200 {
+		t.Fatalf("viewer 读归档清单 = %d，期望 200", code)
+	}
 }
 
 // ---------- ③④ 供应商跨库守卫 + vendor_admin 本方可写 ----------

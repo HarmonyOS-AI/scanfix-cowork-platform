@@ -64,6 +64,9 @@ const code = [
   extractFn(SRC, 'function tabDataKey('),
   extractFn(SRC, 'function batchTabCount('),
   extractFn(SRC, 'function pageSlice('),
+  extractFn(SRC, 'function groupByLibRows('),
+  extractFn(SRC, 'function auditDefaultFromStr('),
+  extractFn(SRC, 'function auditMonthRangeStr('),
   extractFn(SRC, 'function fgCandItemsHTML('),
   extractFn(SRC, 'function fmtTime('),
   extractLine(SRC, 'const sha8 ='),
@@ -121,7 +124,7 @@ function makeSandbox(overrides = {}) {
     ...overrides,
   });
   vm.runInContext(
-    code + '\nglobalThis.__f = { api, apiTodo, invalidateTodoCache, esc, jsStr, ptypeOptions, ptypeLabel, ptypeSelectHTML, addPtypeQuick, aliasName, batchLabelsText, dashAgg, tabDataKey, batchTabCount, pageSlice, fgCandItemsHTML, fmtTime, sha8, safeUrl, issueGroupBodyHTML, prAuthorCell, mbrColsFor, MBR_COLSETS, linkTargetRoute, goBack, scrollRestore, fgLinkTip, fmtTodoCount, todoAge, todoRoleOf, todoGroupCollapsed, pageTodos, prQueryFilter, caseNumColor, caseFullColor, ownerCell, statsQuery, loadMemberStats, pickAccBatch, accLibIssueStat, accLibLatestAt, accOwnerOptions, accDefaultFilter, accLibFilterMatch, accIssueTypeTag, accCaseLine, accDemoTab, accCustomOpts, accAccByCell, accFieldVal, accCaseDatalist, canAccEdit, accStatusTag, tag };',
+    code + '\nglobalThis.__f = { api, apiTodo, invalidateTodoCache, esc, jsStr, ptypeOptions, ptypeLabel, ptypeSelectHTML, addPtypeQuick, aliasName, batchLabelsText, dashAgg, tabDataKey, batchTabCount, pageSlice, groupByLibRows, auditDefaultFromStr, auditMonthRangeStr, fgCandItemsHTML, fmtTime, sha8, safeUrl, issueGroupBodyHTML, prAuthorCell, mbrColsFor, MBR_COLSETS, linkTargetRoute, goBack, scrollRestore, fgLinkTip, fmtTodoCount, todoAge, todoRoleOf, todoGroupCollapsed, pageTodos, prQueryFilter, caseNumColor, caseFullColor, ownerCell, statsQuery, loadMemberStats, pickAccBatch, accLibIssueStat, accLibLatestAt, accOwnerOptions, accDefaultFilter, accLibFilterMatch, accIssueTypeTag, accCaseLine, accDemoTab, accCustomOpts, accAccByCell, accFieldVal, accCaseDatalist, canAccEdit, accStatusTag, tag };',
     ctx,
   );
   return ctx;
@@ -392,6 +395,25 @@ test('pageSlice：按页切片，页码越界自动收敛', () => {
   const q4 = {};
   assert.equal(pageSlice([], q4).length, 0);
   assert.equal(q4.page, 1, '空列表也有第 1 页');
+
+  // 修复确认页分页+按库分组：2282 组大列表切到每页 50 后，DOM 行数（含组头）有严格上界
+  const { groupByLibRows } = makeSandbox().__f;
+  const groups2282 = Array.from({ length: 2282 }, (_, i) => ({ id: String(i), library_name: 'lib-' + (i % 30) }));
+  const q5 = { page: 1, page_size: 50 };
+  const pageItems = pageSlice(groups2282, q5);
+  assert.equal(pageItems.length, 50);
+  const totals = {};
+  groups2282.forEach((g) => { totals[g.library_name] = (totals[g.library_name] || 0) + 1; });
+  const rows = groupByLibRows(pageItems, totals, {});
+  assert.ok(rows.length <= 50 + 30, `当页总行数（含库组头）应有界: ${rows.length}`);
+  assert.equal(rows.filter((r) => !r.__grp).length, 50);
+  const grp0 = rows.find((r) => r.__grp);
+  assert.equal(grp0.__n, totals[grp0.__grp], '组头计数应显示该库全部匹配数而非当页切片数');
+  // 折叠态只保留组头不展开行；未知库名归入「(未知库)」
+  const cRows = groupByLibRows([{ id: 'x', library_name: 'lib-A' }, { id: 'y', library_name: '' }], { 'lib-A': 10 }, { 'lib-A': true });
+  assert.equal(cRows.length, 3); // lib-A 组头（折叠仅 1 行）+ (未知库) 组头及其 1 行（共 2 行）
+  assert.equal(cRows[0].__n, 10);
+  assert.equal(cRows[1].__grp, '(未知库)');
 });
 
 // ---------- fgCandItemsHTML（修复组详情候选面板懒渲染） ----------
@@ -652,6 +674,19 @@ test('todoAge：刚刚/N 小时/N 天', () => {
   assert.equal(todoAge(now - 86399), '23 小时');
   assert.equal(todoAge(now - 86400), '1 天');
   assert.equal(todoAge(now - 3 * 86400), '3 天');
+
+  // 审计默认近 30 天起始日期与归档月份首尾日期（含闰年 2 月）
+  const { auditDefaultFromStr, auditMonthRangeStr } = makeSandbox().__f;
+  assert.equal(auditDefaultFromStr(new Date('2026-12-24T12:00:00').getTime()), '2026-11-24');
+  const r1 = auditMonthRangeStr('2026-11');
+  assert.equal(r1.from, '2026-11-01');
+  assert.equal(r1.to, '2026-11-30');
+  const r2 = auditMonthRangeStr('2028-02');
+  assert.equal(r2.from, '2028-02-01');
+  assert.equal(r2.to, '2028-02-29');
+  const rb = auditMonthRangeStr('bad');
+  assert.equal(rb.from, '');
+  assert.equal(rb.to, '');
 });
 
 test('todoRoleOf：D=dev T=test R=review，F1=验收测试/F2=供应商反馈，异常回退 review', () => {

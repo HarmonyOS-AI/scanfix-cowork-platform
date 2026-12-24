@@ -52,6 +52,7 @@ func main() {
 	store.UploadDir = filepath.Join(filepath.Dir(cfg.Server.DBPath), "uploads")
 
 	st := store.New(database)
+	st.SetAuditArchive(cfg.Server.AuditArchiveDir, cfg.Server.AuditHotDays, cfg.AuditAutoEnabled())
 	if n, err := st.ResetStalePrechecks(context.Background()); err != nil {
 		slog.Error("重置卡死预审失败", "err", err.Error())
 	} else if n > 0 {
@@ -99,6 +100,7 @@ func main() {
 	defer stop()
 	bk.Start(ctx)
 	st.StartResolvedTodoPruner(ctx) // 后台异步清理超期（7 天）已消除待办留痕，与前端「保留 7 天」口径对齐
+	st.StartAuditArchiver(ctx)      // 后台按月归档超期审计到独立归档库文件（数据留存不丢失），主库只留热窗口
 
 	// 同步器：定时拉私仓 mirror、识别修复 commit；产物解析走 parser.ParseBatch。
 	gm := gitfetch.NewManager(cfg.Git.ReposDir, cfg.Git.Username, cfg.Git.Token, cfg.Git.BlobFilter)

@@ -48,7 +48,7 @@ scanfix 是 VOD-SCAN 扫描修复协作平台，把以下流程搬到线上：
 
 `config.example.json` 的配置段：
 
-- `server`：监听地址、DB/备份路径、备份周期与保留数、会话 TTL、日志、TLS 和 HTTP→HTTPS 跳转。
+- `server`：监听地址、DB/备份路径、备份周期与保留数、审计归档（`audit_archive_dir` 默认 `<db目录>/audit-archive`、`audit_hot_days` 默认 30、`audit_auto_run` 默认 true；**归档目录不在主库 VACUUM INTO 快照内，须纳入宿主机目录级备份**）、会话 TTL、日志、TLS 和 HTTP→HTTPS 跳转。
 - `users`：**仅当 DB `users` 表为空时**作为启动种子，密码当场 bcrypt 哈希入库；已有账号后此段不再生效，可删除。日常账号管理走 admin 页面或账号 API。
 - `tokens`：我方运维自动化 token，role 必须为 `admin`，不走 DB 用户停用/改密语义。
 - `git`：GitCode 用户名/token、mirror 目录、partial clone 的 `blob_filter`（默认 `blob:limit=1m`，`off` 禁用）。

@@ -7,13 +7,18 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 )
 
 // Store 数据访问层。
 type Store struct {
-	DB *sql.DB
+	DB              *sql.DB
+	auditArchiveDir string
+	auditHotDays    int
+	auditAutoRun    bool
+	archMaxUntil    int64
 }
 
 // New 创建 Store。
@@ -801,6 +806,7 @@ type AuditFilter struct {
 }
 
 // AuditLog 审计列表（筛选 + 排序白名单，默认 created_at DESC）。
+// 配置归档目录后走「主库热数据 + 命中月份归档文件」合并查询（未填 from 默认只查热窗口），未配置走原单库查询。
 func (s *Store) AuditLog(ctx context.Context, limit int, sort string, desc bool, f AuditFilter) ([]AuditRow, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 200
@@ -813,6 +819,9 @@ func (s *Store) AuditLog(ctx context.Context, limit int, sort string, desc bool,
 	dir := "ASC"
 	if desc {
 		dir = "DESC"
+	}
+	if s.auditArchiveDir != "" {
+		return s.queryAuditMerged(ctx, limit, col, dir, f, time.Now())
 	}
 	cond := `1=1`
 	args := []any{}

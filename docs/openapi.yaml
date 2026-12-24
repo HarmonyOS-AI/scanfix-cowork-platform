@@ -807,7 +807,7 @@ paths:
   /api/admin/audit-log:
     get:
       tags: [配置与管理]
-      summary: 审计日志（admin；?limit=&username=&action=(模糊)&entity=(实体类型精确)&from=&to=(Unix秒)）
+      summary: 审计日志（admin/viewer；?limit=&username=&action=(模糊)&entity=(实体类型精确)&from=&to=(Unix秒)；启用归档后未填 from 默认近 30 天只查主库，填 from 跨历史按月自动合并归档文件）
       responses:
         '200': { description: 审计行数组 }
     delete:
@@ -815,6 +815,19 @@ paths:
       summary: 清理审计日志（admin；?before=<Unix 秒> 物理删除该时刻之前记录；清理动作本身写一条审计）
       responses:
         '200': { description: '{purged}' }
+  /api/admin/audit-archives:
+    get:
+      tags: [配置与管理]
+      summary: 审计归档月份文件清单（admin/viewer 只读；返回 month/rows/min_created_at/max_created_at/size_bytes/archived_until）
+      responses:
+        '200': { description: 归档月份清单数组 }
+  /api/admin/audit-archives/run:
+    post:
+      tags: [配置与管理]
+      summary: 触发后台异步执行一轮超期审计按月归档（admin；先归档校验再删主库，数据完整留存；立即返回 202，已在运行返回 409）
+      responses:
+        '202': { description: '{started: true} 后台已启动' }
+        '409': { description: 归档任务进行中 }
   /api/fix-groups/{id}/precheck:
     post:
       tags: [修复组]
