@@ -466,7 +466,7 @@ func (s *Store) ListAcceptance(ctx context.Context, sc LibScope) ([]AccLibRow, e
 			return a
 		}
 		// scanCols=0 表示总数+确认数两列；其余类别同理，仅用内部分表名常量
-		frows, err := s.DB.QueryContext(ctx, `SELECT batch_id, COUNT(*), COALESCE(SUM(dev_confirmed_at IS NOT NULL OR test_confirmed_at IS NOT NULL),0) FROM whitebox_findings WHERE deleted_at IS NULL GROUP BY batch_id`)
+		frows, err := s.DB.QueryContext(ctx, `SELECT batch_id, COUNT(*), COALESCE(SUM(dev_confirmed_at IS NOT NULL OR test_confirmed_at IS NOT NULL),0) FROM whitebox_findings INDEXED BY idx_wf_stats_cov WHERE deleted_at IS NULL GROUP BY batch_id`)
 		if err != nil {
 			return nil, err
 		}
@@ -485,14 +485,14 @@ func (s *Store) ListAcceptance(ctx context.Context, sc LibScope) ([]AccLibRow, e
 			return nil, err
 		}
 		for _, ct := range []struct {
-			table string
-			set   func(*bAgg, int, int)
+			table, ix string
+			set       func(*bAgg, int, int)
 		}{
-			{"whitebox_demos", func(a *bAgg, t, c int) { a.wd, a.wdc = t, c }},
-			{"blackbox_cases", func(a *bAgg, t, c int) { a.bb, a.bbc = t, c }},
-			{"graybox_cases", func(a *bAgg, t, c int) { a.gb, a.gbc = t, c }},
+			{"whitebox_demos", "idx_wd_stats_cov", func(a *bAgg, t, c int) { a.wd, a.wdc = t, c }},
+			{"blackbox_cases", "idx_bb_stats_cov", func(a *bAgg, t, c int) { a.bb, a.bbc = t, c }},
+			{"graybox_cases", "idx_gb_stats_cov", func(a *bAgg, t, c int) { a.gb, a.gbc = t, c }},
 		} {
-			crows, err := s.DB.QueryContext(ctx, `SELECT batch_id, COUNT(*), COALESCE(SUM(dev_at IS NOT NULL OR test_at IS NOT NULL),0) FROM `+ct.table+` WHERE deleted_at IS NULL GROUP BY batch_id`)
+			crows, err := s.DB.QueryContext(ctx, `SELECT batch_id, COUNT(*), COALESCE(SUM(dev_at IS NOT NULL OR test_at IS NOT NULL),0) FROM `+ct.table+` INDEXED BY `+ct.ix+` WHERE deleted_at IS NULL GROUP BY batch_id`)
 			if err != nil {
 				return nil, err
 			}

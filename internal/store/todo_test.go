@@ -139,6 +139,48 @@ func TestTodoLifecycle(t *testing.T) {
 	if d5link != "#/issue/"+fid+"/fix" {
 		t.Fatalf("D5 链接应直达修复与验证 tab: %s", d5link)
 	}
+
+	// 7 天保留清理：分批只删超期 resolved，open、近期 resolved、无时间戳旧行均保留
+	nowSec := time.Now().Unix()
+	oldTs := nowSec - 10*86400
+	newTs := nowSec - 2*86400
+	for i := 0; i < 5; i++ {
+		if _, err := s.DB.Exec(`INSERT INTO todo_items(id,dedup_key,type,username,object_type,object_id,title,link,first_seen_at,last_seen_at,status,resolved_at)
+			VALUES(?,?,'D3','retU','case',?,'t','#',1,1,'resolved',?)`,
+			"ret-old-"+string(rune('a'+i)), "ret-k-old-"+string(rune('a'+i)), "o"+string(rune('1'+i)), oldTs); err != nil {
+			t.Fatalf("造超期 resolved 失败: %v", err)
+		}
+	}
+	if _, err := s.DB.Exec(`INSERT INTO todo_items(id,dedup_key,type,username,object_type,object_id,title,link,first_seen_at,last_seen_at,status,resolved_at) VALUES
+		('ret-new','ret-k-new','D3','retU','case','oN','t','#',?,?,'resolved',?),
+		('ret-zero','ret-k-zero','D3','retU','case','oZ','t','#',?,?,'resolved',0),
+		('ret-open','ret-k-open','D3','retU','case','oO','t','#',?,?, 'open',NULL)`,
+		nowSec, nowSec, newTs, nowSec, nowSec, nowSec, nowSec); err != nil {
+		t.Fatalf("造对照待办失败: %v", err)
+	}
+	cutoff := nowSec - 7*86400
+	delSum := int64(0)
+	for round := 0; round < 10; round++ {
+		n, err := s.PruneResolvedTodosBatch(ctx, cutoff, 2) // 小批 2 行测试分批循环
+		if err != nil {
+			t.Fatalf("分批清理失败: %v", err)
+		}
+		delSum += n
+		if n < 2 {
+			break
+		}
+	}
+	if delSum != 5 {
+		t.Fatalf("应恰好删除 5 条超期 resolved，实际 %d", delSum)
+	}
+	var kept int
+	s.DB.QueryRow(`SELECT COUNT(*) FROM todo_items WHERE id LIKE 'ret-%'`).Scan(&kept)
+	if kept != 3 { // ret-new、ret-zero、ret-open 保留
+		t.Fatalf("保留行数应为 3，实际 %d", kept)
+	}
+	if todoCountOf(t, s, "retU", "D3") != 1 {
+		t.Fatalf("open 行被误删")
+	}
 }
 
 // TestTodoVendorIsolation 供应商隔离 + 未指派不产生事件：供应商库待办只派本方责任人；

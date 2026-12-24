@@ -240,4 +240,138 @@ func TestLibraryProgressCaseTriple(t *testing.T) {
 	if checked < 3 { // 3 个活批（第 4 个软删批被排除）
 		t.Fatalf("批次摘要核对样本不足: %d", checked)
 	}
+
+	// StatsFunnel 用例线/矩阵 与旧 SQL（逐行 EXISTS + 每批 7 子查询）公式对照
+	fsAll, err := s.StatsFunnel(ctx, store.LibScope{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		tbl, ctype, comp string
+		got              store.LineFunnel
+	}{
+		{"whitebox_demos", "demo", "compile_status", fsAll.Demo},
+		{"blackbox_cases", "blackbox", "demo_compile_status", fsAll.Blackbox},
+		{"graybox_cases", "graybox", "", fsAll.Graybox},
+	} {
+		cexp := "0"
+		if tc.comp != "" {
+			cexp = `COALESCE(SUM(CASE WHEN ` + tc.comp + `='success' THEN 1 ELSE 0 END),0)`
+		}
+		var wT, wC, wD, wP, wL int
+		q := `SELECT COUNT(*), ` + cexp + `, COALESCE(SUM(dev_result='通过'),0), COALESCE(SUM(test_result='通过'),0),
+			COALESCE(SUM(CASE WHEN EXISTS(SELECT 1 FROM case_issue_links cl WHERE cl.case_type='` + tc.ctype + `' AND cl.case_id=` + tc.tbl + `.id) THEN 1 ELSE 0 END),0)
+			FROM ` + tc.tbl + ` WHERE deleted_at IS NULL AND batch_id IN (SELECT id FROM scan_batches WHERE deleted_at IS NULL)`
+		if err := s.DB.QueryRow(q).Scan(&wT, &wC, &wD, &wP, &wL); err != nil {
+			t.Fatal(err)
+		}
+		if tc.comp == "" {
+			wC = wT
+		}
+		if tc.got.Total != wT || tc.got.CompileOK != wC || tc.got.DevPass != wD || tc.got.TestPass != wP || tc.got.LinkedIssue != wL {
+			t.Fatalf("漏斗 %s 口径不符: got=%+v want=(%d,%d,%d,%d,%d)", tc.tbl, tc.got, wT, wC, wD, wP, wL)
+		}
+	}
+	type refMat struct {
+		lib, label             string
+		dT, bT, gT, cT, cD, cP int
+	}
+	var refMats []refMat
+	mrefRows, err := s.DB.Query(`SELECT COALESCE(lib.name,''), b.branch_name,
+		(SELECT COUNT(*) FROM whitebox_demos d WHERE d.batch_id=b.id AND d.deleted_at IS NULL),
+		(SELECT COUNT(*) FROM blackbox_cases c WHERE c.batch_id=b.id AND c.deleted_at IS NULL),
+		(SELECT COUNT(*) FROM graybox_cases g WHERE g.batch_id=b.id AND g.deleted_at IS NULL),
+		(SELECT COUNT(*) FROM whitebox_demos d WHERE d.batch_id=b.id AND d.deleted_at IS NULL)
+		  + (SELECT COUNT(*) FROM blackbox_cases c WHERE c.batch_id=b.id AND c.deleted_at IS NULL)
+		  + (SELECT COUNT(*) FROM graybox_cases g WHERE g.batch_id=b.id AND g.deleted_at IS NULL),
+		(SELECT COUNT(*) FROM whitebox_demos WHERE batch_id=b.id AND deleted_at IS NULL AND dev_result='通过')
+		  + (SELECT COUNT(*) FROM blackbox_cases WHERE batch_id=b.id AND deleted_at IS NULL AND dev_result='通过')
+		  + (SELECT COUNT(*) FROM graybox_cases WHERE batch_id=b.id AND deleted_at IS NULL AND dev_result='通过'),
+		(SELECT COUNT(*) FROM whitebox_demos WHERE batch_id=b.id AND deleted_at IS NULL AND test_result='通过')
+		  + (SELECT COUNT(*) FROM blackbox_cases WHERE batch_id=b.id AND deleted_at IS NULL AND test_result='通过')
+		  + (SELECT COUNT(*) FROM graybox_cases WHERE batch_id=b.id AND deleted_at IS NULL AND test_result='通过')
+		FROM scan_batches b LEFT JOIN libraries lib ON lib.id=b.library_id WHERE b.deleted_at IS NULL ORDER BY lib.name, b.created_at`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for mrefRows.Next() {
+		var rm refMat
+		if err := mrefRows.Scan(&rm.lib, &rm.label, &rm.dT, &rm.bT, &rm.gT, &rm.cT, &rm.cD, &rm.cP); err != nil {
+			t.Fatal(err)
+		}
+		refMats = append(refMats, rm)
+	}
+	mrefRows.Close()
+	if len(fsAll.Matrix) != len(refMats) {
+		t.Fatalf("漏斗矩阵行数不符: got=%d want=%d", len(fsAll.Matrix), len(refMats))
+	}
+	for i, mr := range fsAll.Matrix {
+		rm := refMats[i]
+		if mr.Library != rm.lib || mr.BatchLabel != rm.label || mr.DemoTotal != rm.dT || mr.BbTotal != rm.bT || mr.GbTotal != rm.gT || mr.CaseTotal != rm.cT || mr.CaseDevPass != rm.cD || mr.CaseTestPass != rm.cP {
+			t.Fatalf("漏斗矩阵第 %d 行用例口径不符: got=%+v want=%+v", i, mr, rm)
+		}
+	}
+	// scoped 漏斗核对（仅 libID）：白盒总数与矩阵行数应等于该库活批数据
+	var wfLib int
+	s.DB.QueryRow(`SELECT COUNT(*) FROM whitebox_findings f JOIN scan_batches b ON b.id=f.batch_id AND b.deleted_at IS NULL WHERE f.deleted_at IS NULL AND b.library_id=?`, libID).Scan(&wfLib)
+	fsScoped, err := s.StatsFunnel(ctx, store.LibScope{Scoped: true, IDs: []string{libID}})
+	if err != nil || fsScoped.Whitebox.Total != wfLib {
+		t.Fatalf("scoped StatsFunnel 白盒总数不符: got=%d want=%d err=%v", fsScoped.Whitebox.Total, wfLib, err)
+	}
+	var bCntLib int
+	s.DB.QueryRow(`SELECT COUNT(*) FROM scan_batches WHERE library_id=? AND deleted_at IS NULL`, libID).Scan(&bCntLib)
+	if len(fsScoped.Matrix) != bCntLib {
+		t.Fatalf("scoped StatsFunnel 矩阵批数不符: got=%d want=%d", len(fsScoped.Matrix), bCntLib)
+	}
+
+	// ListAllFindings 两段式 rowid 分页 vs 单步直查（不同排序与分页边界）
+	for _, tc := range []struct {
+		f        store.FindingFilter
+		orderSQL string
+	}{
+		{store.FindingFilter{Page: 1, PageSize: 2}, `f.updated_at DESC, f.finding_key`},
+		{store.FindingFilter{Page: 2, PageSize: 2}, `f.updated_at DESC, f.finding_key`},
+		{store.FindingFilter{Page: 1, PageSize: 3, Sort: "title", Desc: false}, `f.title ASC, f.finding_key`},
+	} {
+		gotPage, err := s.ListAllFindings(ctx, tc.f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rowsRef, err := s.DB.Query(`SELECT f.id FROM whitebox_findings f JOIN scan_batches b ON b.id=f.batch_id JOIN libraries l ON l.id=b.library_id WHERE f.deleted_at IS NULL AND b.deleted_at IS NULL AND l.deleted_at IS NULL ORDER BY `+tc.orderSQL+` LIMIT ? OFFSET ?`, tc.f.PageSize, (tc.f.Page-1)*tc.f.PageSize)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var refIDs []string
+		for rowsRef.Next() {
+			var id string
+			rowsRef.Scan(&id)
+			refIDs = append(refIDs, id)
+		}
+		rowsRef.Close()
+		var gotIDs []string
+		for _, it := range gotPage.Items {
+			gotIDs = append(gotIDs, it.ID)
+		}
+		if !reflect.DeepEqual(gotIDs, refIDs) {
+			t.Fatalf("两段式分页 IDs 不符 (page=%d sort=%s): got=%v want=%v", tc.f.Page, tc.f.Sort, gotIDs, refIDs)
+		}
+	}
+
+	// Derived 综合状态慢路径：全量结果与分页切片自洽、返回行 DerivedStatus 已填充且匹配筛选条件
+	allD, err := s.ListAllFindings(ctx, store.FindingFilter{Derived: []string{"待确认", "需复核"}, Page: 1, PageSize: 1000})
+	if err != nil || allD.Total != len(allD.Items) {
+		t.Fatalf("Derived 全量结果不符: total=%d n=%d err=%v", allD.Total, len(allD.Items), err)
+	}
+	pD1, err := s.ListAllFindings(ctx, store.FindingFilter{Derived: []string{"待确认", "需复核"}, Page: 1, PageSize: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pD1.Total != allD.Total || len(pD1.Items) > 2 {
+		t.Fatalf("Derived 分页 total 不一致: p1.total=%d all.total=%d", pD1.Total, allD.Total)
+	}
+	for i, it := range pD1.Items {
+		if it.DerivedStatus != allD.Items[i].DerivedStatus || it.ID != allD.Items[i].ID {
+			t.Fatalf("Derived 分页顺序与全量不一致 idx=%d", i)
+		}
+	}
 }

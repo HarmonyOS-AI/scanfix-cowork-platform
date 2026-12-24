@@ -156,4 +156,25 @@ func TestStatsMembersAutoPRAttributedToAuthor(t *testing.T) {
 	if m["张示例"] == nil || m["张示例"].PRsSubmitted != 1 || m["张示例"].PRsAuthored != 1 {
 		t.Fatalf("自动 PR 应归作者张示例（录入+作者各 1）: %+v", m["张示例"])
 	}
+
+	// 成员统计覆盖索引查询（INDEXED BY）与无 hint 原 SQL 口径对照（mergeAlias=false 直接按原始键核对）
+	rawM, err := st.StatsMembers(ctx, 0, 0, LibScope{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := st.DB.Query(`SELECT CASE WHEN submitted_by='auto' THEN pr_author ELSE submitted_by END, COUNT(*) FROM upstream_prs WHERE deleted_at IS NULL AND (CASE WHEN submitted_by='auto' THEN pr_author ELSE submitted_by END) IS NOT NULL AND (CASE WHEN submitted_by='auto' THEN pr_author ELSE submitted_by END)<>'' GROUP BY 1`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var u string
+		var n int
+		if err := rows.Scan(&u, &n); err != nil {
+			t.Fatal(err)
+		}
+		if rawM[u] == nil || rawM[u].PRsSubmitted != n {
+			t.Fatalf("PRsSubmitted 覆盖索引与无 hint 不符 user=%s got=%+v want=%d", u, rawM[u], n)
+		}
+	}
 }

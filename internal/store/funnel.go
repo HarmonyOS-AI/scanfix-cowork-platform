@@ -73,14 +73,32 @@ func (s *Store) StatsFunnel(ctx context.Context, sc LibScope) (*FunnelStats, err
 		return fs, nil // 空交集直接零统计，避免 loadChainsBatch 把空切片当全量加载
 	}
 
-	// 可见集内全部未删问题（带批次/库归属）
-	fArgs := []any{}
-	fCond := sc.SQL("b.library_id", &fArgs)
+	// 可见非删批次 → 库映射（后续问题列表与用例按批聚合都经它在 Go 归并，避免对大表做 JOIN 回表）
+	bArgs := []any{}
+	bCond := sc.SQL("b.library_id", &bArgs)
+	brows0, err := s.DB.QueryContext(ctx, `SELECT b.id, b.library_id FROM scan_batches b WHERE b.deleted_at IS NULL`+bCond, bArgs...)
+	if err != nil {
+		return nil, err
+	}
+	batchLib := map[string]string{}
+	for brows0.Next() {
+		var bid, lid string
+		if err := brows0.Scan(&bid, &lid); err != nil {
+			brows0.Close()
+			return nil, err
+		}
+		batchLib[bid] = lid
+	}
+	brows0.Close()
+	if err := brows0.Err(); err != nil {
+		return nil, err
+	}
+
+	// 可见集内全部未删问题（纯覆盖索引扫描，库归属经 batchLib 映射；软删批次不在 batchLib 自动排除）
 	rows, err := s.DB.QueryContext(ctx, `
-		SELECT f.id,f.finding_key,f.batch_id,b.library_id,
-		       COALESCE(f.dev_verdict,'待确认')
-		FROM whitebox_findings f JOIN scan_batches b ON b.id=f.batch_id AND b.deleted_at IS NULL
-		WHERE f.deleted_at IS NULL`+fCond, fArgs...)
+		SELECT f.id,f.finding_key,f.batch_id,COALESCE(f.dev_verdict,'待确认')
+		FROM whitebox_findings f INDEXED BY idx_wf_stats_cov
+		WHERE f.deleted_at IS NULL`)
 	if err != nil {
 		return nil, err
 	}
@@ -88,11 +106,14 @@ func (s *Store) StatsFunnel(ctx context.Context, sc LibScope) (*FunnelStats, err
 	all := []frow{}
 	for rows.Next() {
 		var f frow
-		if err := rows.Scan(&f.id, &f.key, &f.batchID, &f.libID, &f.dev); err != nil {
+		if err := rows.Scan(&f.id, &f.key, &f.batchID, &f.dev); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		all = append(all, f)
+		if lid, ok := batchLib[f.batchID]; ok {
+			f.libID = lid
+			all = append(all, f)
+		}
 	}
 	rows.Close()
 
@@ -104,9 +125,12 @@ func (s *Store) StatsFunnel(ctx context.Context, sc LibScope) (*FunnelStats, err
 			chainIDs[i] = all[i].id
 		}
 	}
-	chains, err := s.loadChainsBatch(ctx, chainIDs)
-	if err != nil {
-		return nil, err
+	chains := map[string]*findingChain{}
+	if !sc.Scoped || len(chainIDs) > 0 {
+		chains, err = s.loadChainsBatch(ctx, chainIDs)
+		if err != nil {
+			return nil, err
+		}
 	}
 	// 每条问题派生综合状态，累计漏斗 + 矩阵
 	type matAgg struct {
@@ -159,48 +183,78 @@ func (s *Store) StatsFunnel(ctx context.Context, sc LibScope) (*FunnelStats, err
 		}
 	}
 
-	// 用例线漏斗（白盒 demo/黑盒/灰盒 三线同口径；矩阵用例总数也含 demo）
-	// 可见集过滤：用例经批次挂库（权限 G4）
-	batchScope := func(args *[]any) string {
-		return ` AND batch_id IN (SELECT id FROM scan_batches WHERE deleted_at IS NULL` + sc.SQL("library_id", args) + `)`
+	// 用例线漏斗 + 过程矩阵：每表一次按 batch_id 纯覆盖索引聚合（含编译/开发/测试 SUM），
+	// 汇总与矩阵全部复用同一 per-batch 结果；关联问题数由小表 case_issue_links 按 DISTINCT case_id 聚合（等价原逐行 EXISTS）。
+	type cbStat struct{ total, comp, devPass, testPass int }
+	cbByTable := map[string]map[string]cbStat{}
+	type caseCfg struct {
+		table, caseType, ix, compCol string
 	}
-	caseStats := func(table, caseType string, lf *LineFunnel) error {
-		tArgs := []any{}
-		if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table+` WHERE deleted_at IS NULL`+batchScope(&tArgs), tArgs...).Scan(&lf.Total); err != nil {
-			return err
+	cfgs := []caseCfg{
+		{"whitebox_demos", "demo", "idx_wd_stats_cov", "compile_status"},
+		{"blackbox_cases", "blackbox", "idx_bb_stats_cov", "demo_compile_status"},
+		{"graybox_cases", "graybox", "idx_gb_stats_cov", ""}, // 灰盒强制编译，产物存在即通过
+	}
+	lfByType := map[string]*LineFunnel{"demo": &fs.Demo, "blackbox": &fs.Blackbox, "graybox": &fs.Graybox}
+	for _, cc := range cfgs {
+		compExpr := `COUNT(*)` // 灰盒编译即总数
+		if cc.compCol != "" {
+			compExpr = `COALESCE(SUM(` + cc.compCol + `='success'),0)`
 		}
-		// 「已关联问题」= case_issue_links 存在记录（EXISTS 天然防一用例多 link 重复计数，修正点 10）
-		linkedSQL := `EXISTS(SELECT 1 FROM case_issue_links cl WHERE cl.case_type='` + caseType + `' AND cl.case_id=` + table + `.id)`
-		compileCol := map[string]string{"whitebox_demos": "compile_status", "blackbox_cases": "demo_compile_status", "graybox_cases": "''"}[table] // 灰盒强制编译，产物存在即通过
-		qArgs := []any{}
-		q := `SELECT
-			COALESCE(SUM(CASE WHEN ` + compileCol + `='success' THEN 1 ELSE 0 END),0),
-			COALESCE(SUM(CASE WHEN dev_result='通过' THEN 1 ELSE 0 END),0),
-			COALESCE(SUM(CASE WHEN test_result='通过' THEN 1 ELSE 0 END),0),
-			COALESCE(SUM(CASE WHEN ` + linkedSQL + ` THEN 1 ELSE 0 END),0)
-			FROM ` + table + ` WHERE deleted_at IS NULL` + batchScope(&qArgs)
-		if table == "graybox_cases" {
-			lf.CompileOK = lf.Total
-			gArgs := []any{}
-			return s.DB.QueryRowContext(ctx, `SELECT
-				COALESCE(SUM(CASE WHEN dev_result='通过' THEN 1 ELSE 0 END),0),
-				COALESCE(SUM(CASE WHEN test_result='通过' THEN 1 ELSE 0 END),0),
-				COALESCE(SUM(CASE WHEN `+linkedSQL+` THEN 1 ELSE 0 END),0)
-				FROM graybox_cases WHERE deleted_at IS NULL`+batchScope(&gArgs), gArgs...).Scan(&lf.DevPass, &lf.TestPass, &lf.LinkedIssue)
+		cr, err := s.DB.QueryContext(ctx, `SELECT batch_id, COUNT(*), `+compExpr+`,
+			COALESCE(SUM(dev_result='通过'),0), COALESCE(SUM(test_result='通过'),0)
+			FROM `+cc.table+` INDEXED BY `+cc.ix+` WHERE deleted_at IS NULL GROUP BY batch_id`)
+		if err != nil {
+			return nil, err
 		}
-		return s.DB.QueryRowContext(ctx, q, qArgs...).Scan(&lf.CompileOK, &lf.DevPass, &lf.TestPass, &lf.LinkedIssue)
+		bm := map[string]cbStat{}
+		lf := lfByType[cc.caseType]
+		for cr.Next() {
+			var bid string
+			var st cbStat
+			if err := cr.Scan(&bid, &st.total, &st.comp, &st.devPass, &st.testPass); err != nil {
+				cr.Close()
+				return nil, err
+			}
+			bm[bid] = st
+			if _, ok := batchLib[bid]; ok {
+				lf.Total += st.total
+				lf.CompileOK += st.comp
+				lf.DevPass += st.devPass
+				lf.TestPass += st.testPass
+			}
+		}
+		cr.Close()
+		if err := cr.Err(); err != nil {
+			return nil, err
+		}
+
+		// 已关联问题（DISTINCT case_id 去重，与 SUM(EXISTS) 等价：同一用例多 link 只计一次）
+		lr, err := s.DB.QueryContext(ctx, `SELECT t.batch_id, COUNT(DISTINCT t.id)
+			FROM case_issue_links cl JOIN `+cc.table+` t ON t.id=cl.case_id AND t.deleted_at IS NULL
+			WHERE cl.case_type=? GROUP BY t.batch_id`, cc.caseType)
+		if err != nil {
+			return nil, err
+		}
+		for lr.Next() {
+			var bid string
+			var n int
+			if err := lr.Scan(&bid, &n); err != nil {
+				lr.Close()
+				return nil, err
+			}
+			if _, ok := batchLib[bid]; ok {
+				lf.LinkedIssue += n
+			}
+		}
+		lr.Close()
+		if err := lr.Err(); err != nil {
+			return nil, err
+		}
+		cbByTable[cc.table] = bm
 	}
-	if err := caseStats("whitebox_demos", "demo", &fs.Demo); err != nil {
-		return nil, err
-	}
-	if err := caseStats("blackbox_cases", "blackbox", &fs.Blackbox); err != nil {
-		return nil, err
-	}
-	if err := caseStats("graybox_cases", "graybox", &fs.Graybox); err != nil {
-		return nil, err
-	}
-	// 用例随修复闭环四级（2026-10-27 用例卡尾段展开，与白盒问题漏斗对齐）：按关联问题的最高综合状态
-	// 分档计数——≥修复完成/≥验证通过/≥已合入/≥原库测试通过（一用例只计一次，取各链接问题里的最高阶段）
+
+	// 用例随修复闭环四级（按关联问题的最高综合状态分档，一用例只计一次）
 	closedCounts := func(table, caseType string) ([4]int, error) {
 		var out [4]int
 		cArgs := []any{caseType}
@@ -255,25 +309,11 @@ func (s *Store) StatsFunnel(ctx context.Context, sc LibScope) (*FunnelStats, err
 		tt.lf.Closed = cc[1] // 兼容字段：原「随修复闭环」= 验证通过及以后
 	}
 
-	// 按库过程矩阵（批次粒度行；可见集过滤）
+	// 按库过程矩阵（批次粒度行；用例计数直接复用上面的批次聚合结果，不再每批跑 7 个相关子查询）
 	mArgs := []any{}
 	mCond := sc.SQL("b.library_id", &mArgs)
 	mrows, err := s.DB.QueryContext(ctx, `
-		SELECT b.id, COALESCE(lib.name,''), b.branch_name,
-		       (SELECT COUNT(*) FROM whitebox_demos d WHERE d.batch_id=b.id AND d.deleted_at IS NULL),
-		       (SELECT COUNT(*) FROM blackbox_cases c WHERE c.batch_id=b.id AND c.deleted_at IS NULL),
-		       (SELECT COUNT(*) FROM graybox_cases g WHERE g.batch_id=b.id AND g.deleted_at IS NULL),
-		       (SELECT COUNT(*) FROM whitebox_demos d WHERE d.batch_id=b.id AND d.deleted_at IS NULL) +
-		       (SELECT COUNT(*) FROM blackbox_cases c WHERE c.batch_id=b.id AND c.deleted_at IS NULL) +
-		       (SELECT COUNT(*) FROM graybox_cases g WHERE g.batch_id=b.id AND g.deleted_at IS NULL),
-		       (SELECT COALESCE(SUM(x.n),0) FROM (
-		          SELECT CASE WHEN dev_result='通过' THEN 1 ELSE 0 END n FROM whitebox_demos WHERE batch_id=b.id AND deleted_at IS NULL
-		          UNION ALL SELECT CASE WHEN dev_result='通过' THEN 1 ELSE 0 END FROM blackbox_cases WHERE batch_id=b.id AND deleted_at IS NULL
-		          UNION ALL SELECT CASE WHEN dev_result='通过' THEN 1 ELSE 0 END FROM graybox_cases WHERE batch_id=b.id AND deleted_at IS NULL) x),
-		       (SELECT COALESCE(SUM(x.n),0) FROM (
-		          SELECT CASE WHEN test_result='通过' THEN 1 ELSE 0 END n FROM whitebox_demos WHERE batch_id=b.id AND deleted_at IS NULL
-		          UNION ALL SELECT CASE WHEN test_result='通过' THEN 1 ELSE 0 END FROM blackbox_cases WHERE batch_id=b.id AND deleted_at IS NULL
-		          UNION ALL SELECT CASE WHEN test_result='通过' THEN 1 ELSE 0 END FROM graybox_cases WHERE batch_id=b.id AND deleted_at IS NULL) x)
+		SELECT b.id, COALESCE(lib.name,''), b.branch_name
 		FROM scan_batches b LEFT JOIN libraries lib ON lib.id=b.library_id
 		WHERE b.deleted_at IS NULL`+mCond+` ORDER BY lib.name, b.created_at`, mArgs...)
 	if err != nil {
@@ -283,9 +323,16 @@ func (s *Store) StatsFunnel(ctx context.Context, sc LibScope) (*FunnelStats, err
 	for mrows.Next() {
 		var r MatrixRow
 		var batchID string
-		if err := mrows.Scan(&batchID, &r.Library, &r.BatchLabel, &r.DemoTotal, &r.BbTotal, &r.GbTotal, &r.CaseTotal, &r.CaseDevPass, &r.CaseTestPass); err != nil {
+		if err := mrows.Scan(&batchID, &r.Library, &r.BatchLabel); err != nil {
 			return nil, err
 		}
+		dm := cbByTable["whitebox_demos"][batchID]
+		bb := cbByTable["blackbox_cases"][batchID]
+		gb := cbByTable["graybox_cases"][batchID]
+		r.DemoTotal, r.BbTotal, r.GbTotal = dm.total, bb.total, gb.total
+		r.CaseTotal = dm.total + bb.total + gb.total
+		r.CaseDevPass = dm.devPass + bb.devPass + gb.devPass
+		r.CaseTestPass = dm.testPass + bb.testPass + gb.testPass
 		if m := mat[batchID]; m != nil {
 			r.Found, r.Valid, r.FixDone, r.Verified = m.found, m.valid, m.fixDone, m.verified
 			r.PRSubmitted, r.Merged, r.UpstreamPassed = m.prSub, m.merged, m.upPassed
@@ -512,7 +559,7 @@ func (s *Store) AllLibraryProgress(ctx context.Context, sc LibScope) (map[string
 	frows, err := s.DB.QueryContext(ctx, `SELECT batch_id, COUNT(*),
 		COALESCE(SUM(dev_confirmed_at IS NOT NULL),0),
 		COALESCE(SUM(dev_verdict='是问题'),0)
-		FROM whitebox_findings WHERE deleted_at IS NULL GROUP BY batch_id`)
+		FROM whitebox_findings INDEXED BY idx_wf_stats_cov WHERE deleted_at IS NULL GROUP BY batch_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -575,6 +622,7 @@ func (s *Store) AllLibraryProgress(ctx context.Context, sc LibScope) (map[string
 			p.GbLibIssue += a.libIssue
 		}},
 	} {
+		covIx := map[string]string{"whitebox_demos": "idx_wd_stats_cov", "blackbox_cases": "idx_bb_stats_cov", "graybox_cases": "idx_gb_stats_cov"}[tt.table]
 		r2, err := s.DB.QueryContext(ctx, `SELECT batch_id, COUNT(*),
 			COALESCE(SUM(dev_result='通过'),0),
 			COALESCE(SUM(test_result='通过'),0),
@@ -582,7 +630,7 @@ func (s *Store) AllLibraryProgress(ctx context.Context, sc LibScope) (map[string
 			COALESCE(SUM(COALESCE(dev_result,'待测试')!='待测试'),0),
 			COALESCE(SUM(test_result='不通过'),0),
 			COALESCE(SUM(dev_confirm_type='库问题'),0)
-			FROM `+tt.table+` WHERE deleted_at IS NULL GROUP BY batch_id`)
+			FROM `+tt.table+` INDEXED BY `+covIx+` WHERE deleted_at IS NULL GROUP BY batch_id`)
 		if err != nil {
 			return nil, err
 		}
@@ -723,8 +771,16 @@ func (s *Store) StatsMembers(ctx context.Context, from, to int64, sc LibScope, m
 	qs = append(qs,
 		q{"test_suite_cases", "dev_by", "dev_at", suiteFrag, func(m *MemberStats, n int) { m.SuiteDev = n }},
 		q{"test_suite_cases", "test_by", "test_at", suiteFrag, func(m *MemberStats, n int) { m.SuiteTest = n }})
+	memberCovIx := map[string]string{
+		"whitebox_findings": "idx_wf_stats_cov", "whitebox_demos": "idx_wd_stats_cov",
+		"blackbox_cases": "idx_bb_stats_cov", "graybox_cases": "idx_gb_stats_cov",
+	}
 	for _, qq := range qs {
-		sqlq := `SELECT ` + qq.userCol + `, COUNT(*) FROM ` + qq.sql + `
+		fromTbl := qq.sql
+		if ix, ok := memberCovIx[qq.sql]; ok {
+			fromTbl += " INDEXED BY " + ix // 固定覆盖计划，防优化器因部分唯一索引预估行数偏小而选回表索引
+		}
+		sqlq := `SELECT ` + qq.userCol + `, COUNT(*) FROM ` + fromTbl + `
 			WHERE deleted_at IS NULL AND ` + qq.userCol + ` IS NOT NULL AND ` + qq.userCol + `<>''` + qq.scopeFrag
 		args := append([]any{}, scopeArgs...)
 		if from > 0 {

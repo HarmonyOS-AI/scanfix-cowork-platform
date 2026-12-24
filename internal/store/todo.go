@@ -6,6 +6,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -52,6 +53,79 @@ func (s *Store) InvalidateTodoCache() {
 	if todoBase != nil && todoBase.st == s {
 		todoBase = nil
 	}
+}
+
+// 已消除待办保留策略：前端待办页只展示「近 7 天已消除」，后台与之对齐每批小事务异步物理清理，
+// 避免历史 resolved 行无限堆积膨胀 todo_items（生产曾积到 20 万条，前端文案写保留 7 天但后端未清理）。
+var (
+	resolvedTodoRetention     = 7 * 24 * time.Hour
+	resolvedTodoInitialDelay  = 30 * time.Second // 避开启动迁移与首轮同步窗口
+	resolvedTodoPruneInterval = time.Hour
+	resolvedTodoPruneBatch    = 5000
+	resolvedTodoPrunePause    = 100 * time.Millisecond
+)
+
+// PruneResolvedTodosBatch 删除一批超期 resolved 待办（独立短事务 + BUSY 退避），返回删除行数。
+// 严格只删 status='resolved' 且 resolved_at>0 且早于 before 的行；open 行与无有效时间戳行绝不触碰。
+func (s *Store) PruneResolvedTodosBatch(ctx context.Context, before int64, limit int) (int64, error) {
+	if limit <= 0 {
+		limit = resolvedTodoPruneBatch
+	}
+	var affected int64
+	err := RetryBusy(ctx, 2, func() error {
+		res, err := s.DB.ExecContext(ctx, `DELETE FROM todo_items WHERE rowid IN (
+			SELECT rowid FROM todo_items WHERE status='resolved' AND resolved_at > 0 AND resolved_at < ? LIMIT ?)`, before, limit)
+		if err != nil {
+			return err
+		}
+		affected, err = res.RowsAffected()
+		return err
+	})
+	return affected, err
+}
+
+// StartResolvedTodoPruner 启动后台定期清理协程（随 ctx 取消退出）：首轮延迟避开启动高峰，之后分批清到无超期行为止，
+// 批间停顿让出写锁给在线用户，清空后按 interval 周期巡检。
+func (s *Store) StartResolvedTodoPruner(ctx context.Context) {
+	go func() {
+		initTimer := time.NewTimer(resolvedTodoInitialDelay)
+		defer initTimer.Stop()
+		select {
+		case <-ctx.Done():
+			return
+		case <-initTimer.C:
+		}
+		for {
+			cutoff := time.Now().Add(-resolvedTodoRetention).Unix()
+			for {
+				n, err := s.PruneResolvedTodosBatch(ctx, cutoff, resolvedTodoPruneBatch)
+				if err != nil {
+					if ctx.Err() != nil {
+						return
+					}
+					slog.Warn("已消除待办超期清理失败，下一周期重试", "err", err.Error())
+					break
+				}
+				if n < int64(resolvedTodoPruneBatch) {
+					break // 本轮超期存量已清完
+				}
+				pauseTimer := time.NewTimer(resolvedTodoPrunePause)
+				select {
+				case <-ctx.Done():
+					pauseTimer.Stop()
+					return
+				case <-pauseTimer.C:
+				}
+			}
+			loopTimer := time.NewTimer(resolvedTodoPruneInterval)
+			select {
+			case <-ctx.Done():
+				loopTimer.Stop()
+				return
+			case <-loopTimer.C:
+			}
+		}
+	}()
 }
 
 // loadTodoBaseLocked 读取（或重建）归属解析器与库信息 5 秒快照；调用方必须持有 todoMu。

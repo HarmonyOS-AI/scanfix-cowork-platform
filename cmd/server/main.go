@@ -98,6 +98,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	bk.Start(ctx)
+	st.StartResolvedTodoPruner(ctx) // 后台异步清理超期（7 天）已消除待办留痕，与前端「保留 7 天」口径对齐
 
 	// 同步器：定时拉私仓 mirror、识别修复 commit；产物解析走 parser.ParseBatch。
 	gm := gitfetch.NewManager(cfg.Git.ReposDir, cfg.Git.Username, cfg.Git.Token, cfg.Git.BlobFilter)

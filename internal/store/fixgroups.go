@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 )
 
@@ -64,8 +65,8 @@ type FixGroup struct {
 	PRBaseBranch  string `json:"pr_base_branch"` // 目标分支（并组后为代表值，完整列表经 upstream_prs 反查）
 	PRCommitCount int    `json:"pr_commit_count"`
 	PRStatus      string `json:"pr_status"` // 组内最新 PR 的状态（评审中/已合入/已关闭；无 PR 为空）
-	VendorID      string `json:"-"`        // 归属库供应商（writable 计算用，不下发）
-	Writable      bool   `json:"writable"` // 当前身份对本行可写（权限 G4 下发；api 层按 CanWriteLibrary 填）
+	VendorID      string `json:"-"`         // 归属库供应商（writable 计算用，不下发）
+	Writable      bool   `json:"writable"`  // 当前身份对本行可写（权限 G4 下发；api 层按 CanWriteLibrary 填）
 }
 
 var validTargetTypes = map[string]bool{
@@ -131,6 +132,9 @@ func (s *Store) ListFixGroups(ctx context.Context, libraryID, status string, sc 
 // queryFixGroups 修复组查询共用实现（列表与单组详情同口径，单组直查避免拉全量再内存找）。
 // withAIResult=false（列表）时剔除 ai_precheck_result 大字段（含 AI 预审原文；详情页单独取，2026-10-23 列表瘦身）。
 func (s *Store) queryFixGroups(ctx context.Context, cond string, args []any, withAIResult bool) ([]FixGroup, error) {
+	if !withAIResult {
+		return s.queryFixGroupsList(ctx, cond, args)
+	}
 	aiCol := ""
 	if withAIResult {
 		aiCol = `COALESCE(g.ai_precheck_result,''),`
@@ -175,6 +179,155 @@ func (s *Store) queryFixGroups(ctx context.Context, cond string, args []any, wit
 		out = append(out, g)
 	}
 	return out, rows.Err()
+}
+
+// queryFixGroupsList 修复组列表快路径：主查询只取组基础列（不每行跑 5 个子查询 + GROUP_CONCAT），
+// 再各用一次轻量小表查询在 Go 预聚合 commit 数/分支标签/作者与最新 PR 状态（口径与原相关子查询一致）。
+func (s *Store) queryFixGroupsList(ctx context.Context, cond string, args []any) ([]FixGroup, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT g.id,g.library_id,COALESCE(lib.name,''),g.title,COALESCE(g.status,''),
+		       COALESCE(g.dev_confirmed_by,''),COALESCE(g.dev_confirmed_at,0),
+		       COALESCE(g.ai_precheck_status,''),g.created_at,
+		       COALESCE(g.source,'commit'),COALESCE(g.pr_url,''),COALESCE(g.pr_number,0),
+		       COALESCE(g.pr_base_branch,''),COALESCE(g.pr_commit_count,0),COALESCE(lib.vendor_id,'')
+		FROM fix_groups g LEFT JOIN libraries lib ON lib.id=g.library_id
+		WHERE `+cond+` ORDER BY g.created_at DESC`, args...)
+	if err != nil {
+		return nil, err
+	}
+	out := []FixGroup{}
+	wanted := map[string]bool{}
+	for rows.Next() {
+		var g FixGroup
+		if err := rows.Scan(&g.ID, &g.LibraryID, &g.LibraryName, &g.Title, &g.Status,
+			&g.DevConfirmedBy, &g.DevConfirmedAt, &g.AIPrecheckStatus, &g.CreatedAt,
+			&g.Source, &g.PRURL, &g.PRNumber, &g.PRBaseBranch, &g.PRCommitCount, &g.VendorID); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		g.BatchLabels = []string{}
+		g.Authors = []string{}
+		out = append(out, g)
+		wanted[g.ID] = true
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(out) == 0 {
+		return out, nil
+	}
+
+	bNames := map[string]string{}
+	brows, err := s.DB.QueryContext(ctx, `SELECT id, COALESCE(branch_name,'') FROM scan_batches`)
+	if err != nil {
+		return nil, err
+	}
+	for brows.Next() {
+		var id, br string
+		if err := brows.Scan(&id, &br); err != nil {
+			brows.Close()
+			return nil, err
+		}
+		bNames[id] = br
+	}
+	brows.Close()
+
+	type fgAgg struct {
+		commits              int
+		branches, cAuthors   map[string]bool
+		pAuthors             map[string]bool
+		hasCAuthor, prStDone bool
+		prStatus             string
+	}
+	agg := map[string]*fgAgg{}
+	getA := func(gid string) *fgAgg {
+		a := agg[gid]
+		if a == nil {
+			a = &fgAgg{branches: map[string]bool{}, cAuthors: map[string]bool{}, pAuthors: map[string]bool{}}
+			agg[gid] = a
+		}
+		return a
+	}
+
+	// 只预聚合列表实际命中的组：用临时集合过滤（commit/PR 表本身小，一次全扫后在 Go 侧跳过非目标组更省 SQL 往返）
+	crows, err := s.DB.QueryContext(ctx, `SELECT COALESCE(fix_group_id,''), batch_id, author_name FROM fix_commits WHERE deleted_at IS NULL`)
+	if err != nil {
+		return nil, err
+	}
+	for crows.Next() {
+		var gid string
+		var bid, au sql.NullString
+		if err := crows.Scan(&gid, &bid, &au); err != nil {
+			crows.Close()
+			return nil, err
+		}
+		if !wanted[gid] {
+			continue
+		}
+		a := getA(gid)
+		a.commits++
+		if bid.Valid {
+			if br, ok := bNames[bid.String]; ok && br != "" {
+				a.branches[br] = true
+			}
+		}
+		if au.Valid {
+			a.hasCAuthor = true
+			if au.String != "" {
+				a.cAuthors[au.String] = true
+			}
+		}
+	}
+	crows.Close()
+
+	prows, err := s.DB.QueryContext(ctx, `SELECT COALESCE(fix_group_id,''), COALESCE(pr_author,''), COALESCE(status,'') FROM upstream_prs WHERE deleted_at IS NULL AND fix_group_id IS NOT NULL ORDER BY created_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	for prows.Next() {
+		var gid, pa, st string
+		if err := prows.Scan(&gid, &pa, &st); err != nil {
+			prows.Close()
+			return nil, err
+		}
+		if !wanted[gid] {
+			continue
+		}
+		a := getA(gid)
+		if !a.prStDone { // ORDER BY created_at DESC 首条即最新 PR（与原相关子查询 LIMIT 1 同口径）
+			a.prStDone = true
+			a.prStatus = st
+		}
+		if pa != "" {
+			a.pAuthors[pa] = true
+		}
+	}
+	prows.Close()
+
+	joinSorted := func(m map[string]bool) string {
+		ks := make([]string, 0, len(m))
+		for k := range m {
+			ks = append(ks, k)
+		}
+		sort.Strings(ks)
+		return strings.Join(ks, ",")
+	}
+	for i := range out {
+		a := agg[out[i].ID]
+		if a == nil {
+			continue
+		}
+		out[i].CommitCount = a.commits
+		out[i].BatchLabels = splitNonEmpty(joinSorted(a.branches))
+		if a.hasCAuthor { // 原 COALESCE(GROUP_CONCAT(commit author), GROUP_CONCAT(PR author))：有非 NULL commit author 时不回退
+			out[i].Authors = splitNonEmpty(joinSorted(a.cAuthors))
+		} else {
+			out[i].Authors = splitNonEmpty(joinSorted(a.pAuthors))
+		}
+		out[i].PRStatus = a.prStatus
+	}
+	return out, nil
 }
 
 // OpenFixGroupIDs 库下未关闭（修复完成之外）未删组 id 列表，按 created_at DESC（与 ListFixGroups 同序）。

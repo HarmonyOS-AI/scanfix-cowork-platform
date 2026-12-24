@@ -61,6 +61,56 @@ func TestIsBusyAndRetryBusy(t *testing.T) {
 	if !errors.Is(err, context.Canceled) || calls != 1 {
 		t.Fatalf("ctx 取消后应立即停止重试: calls=%d err=%v", calls, err)
 	}
+
+	// 后台定期清理协程：小批参数下自动清空超期 resolved、保留 open，并随 ctx 取消退出
+	d, err := db.Open(filepath.Join(t.TempDir(), "prune.db"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	s := New(d)
+	old := time.Now().Add(-10 * 24 * time.Hour).Unix()
+	for i := 0; i < 6; i++ {
+		if _, err := d.Exec(`INSERT INTO todo_items(id,dedup_key,type,username,object_type,object_id,title,link,first_seen_at,last_seen_at,status,resolved_at)
+			VALUES(?,?,'T1','pu','case',?,'t','#',1,1,'resolved',?)`, string(rune('a'+i)), string(rune('A'+i)), string(rune('1'+i)), old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := d.Exec(`INSERT INTO todo_items(id,dedup_key,type,username,object_type,object_id,title,link,first_seen_at,last_seen_at,status)
+		VALUES('op1','opk1','T1','pu','case','ox','t','#',1,1,'open')`); err != nil {
+		t.Fatal(err)
+	}
+	keepVars := []time.Duration{resolvedTodoInitialDelay, resolvedTodoPruneInterval, resolvedTodoPrunePause}
+	keepBatch := resolvedTodoPruneBatch
+	defer func() {
+		resolvedTodoInitialDelay, resolvedTodoPruneInterval, resolvedTodoPrunePause = keepVars[0], keepVars[1], keepVars[2]
+		resolvedTodoPruneBatch = keepBatch
+	}()
+	resolvedTodoInitialDelay = 5 * time.Millisecond
+	resolvedTodoPruneInterval = 10 * time.Millisecond
+	resolvedTodoPrunePause = time.Millisecond
+	resolvedTodoPruneBatch = 2
+
+	pctx, pcancel := context.WithCancel(context.Background())
+	s.StartResolvedTodoPruner(pctx)
+	deadline := time.Now().Add(3 * time.Second)
+	var left int
+	for time.Now().Before(deadline) {
+		if err := d.QueryRow(`SELECT COUNT(*) FROM todo_items WHERE status='resolved'`).Scan(&left); err == nil && left == 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	pcancel()
+	time.Sleep(20 * time.Millisecond) // 给协程收到取消信号退出的时间
+	if left != 0 {
+		t.Fatalf("后台协程应清空超期 resolved，剩余 %d", left)
+	}
+	var openLeft int
+	d.QueryRow(`SELECT COUNT(*) FROM todo_items WHERE status='open'`).Scan(&openLeft)
+	if openLeft != 1 {
+		t.Fatalf("后台协程不得删除 open 行，剩余 open=%d", openLeft)
+	}
 }
 
 func TestApplyTodoTypeUnchangedTakesNoWriteLock(t *testing.T) {

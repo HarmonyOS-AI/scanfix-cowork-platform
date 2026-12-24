@@ -175,34 +175,73 @@ func (s *Store) loadChainsBatch(ctx context.Context, findingIDs []string) (map[s
 		groupStatus[gid] = st
 	}
 	grows.Close()
-	// 2) 验证测试集：json_each 精确匹配 → 每条问题的 total/pass（同库范围）
-	verifyFilter := ""
-	vargs := []any{}
-	if len(findingIDs) > 0 {
-		verifyFilter = ` AND f.id IN (SELECT value FROM json_each(?))`
-		vargs = append(vargs, toJSON(findingIDs))
+	// 2) 验证测试集：只从极小的 test_suite_cases 侧展开 json_each(related)，再按 (库, finding_key) 在 Go 映射到问题。
+	// 旧写法从全量 findings JOIN 同库所有批次再连 json_each，产生「问题数×批次数」中间集（全量实测 500ms+）。
+	browsV, err := s.DB.QueryContext(ctx, `SELECT id, library_id FROM scan_batches WHERE deleted_at IS NULL`)
+	if err != nil {
+		return nil, err
 	}
+	bLibV := map[string]string{}
+	for browsV.Next() {
+		var bid, lid string
+		if err := browsV.Scan(&bid, &lid); err != nil {
+			browsV.Close()
+			return nil, err
+		}
+		bLibV[bid] = lid
+	}
+	browsV.Close()
+
+	fidSQL := `SELECT f.id, f.batch_id, f.finding_key FROM whitebox_findings f`
+	fidArgs := []any{}
+	if len(findingIDs) > 0 {
+		fidSQL += ` WHERE f.deleted_at IS NULL AND f.id IN (SELECT value FROM json_each(?))`
+		fidArgs = append(fidArgs, toJSON(findingIDs))
+	} else {
+		fidSQL += ` INDEXED BY idx_wf_stats_cov WHERE f.deleted_at IS NULL`
+	}
+	fidRows, err := s.DB.QueryContext(ctx, fidSQL, fidArgs...)
+	if err != nil {
+		return nil, err
+	}
+	byLibKey := map[string][]string{}
+	for fidRows.Next() {
+		var fid, bid, fkey string
+		if err := fidRows.Scan(&fid, &bid, &fkey); err != nil {
+			fidRows.Close()
+			return nil, err
+		}
+		if lid, ok := bLibV[bid]; ok {
+			byLibKey[lid+"\x00"+fkey] = append(byLibKey[lid+"\x00"+fkey], fid)
+		}
+	}
+	fidRows.Close()
+
 	vrows, err := s.DB.QueryContext(ctx, `
-		SELECT f.id, COUNT(*), COALESCE(SUM(CASE WHEN tc.test_result='通过' THEN 1 ELSE 0 END),0)
-		FROM whitebox_findings f
-		JOIN scan_batches fb ON fb.id=f.batch_id AND fb.deleted_at IS NULL
-		JOIN scan_batches b ON b.library_id=fb.library_id AND b.deleted_at IS NULL
-		JOIN test_suites ts ON ts.batch_id=b.id AND ts.deleted_at IS NULL
-		JOIN test_suite_cases tc ON tc.suite_id=ts.id AND tc.deleted_at IS NULL
-		JOIN json_each(tc.related) je ON je.value=f.finding_key
-		WHERE f.deleted_at IS NULL`+verifyFilter+` GROUP BY f.id`, vargs...)
+		SELECT b.library_id, je.value, COALESCE(tc.test_result,'')
+		FROM test_suite_cases tc
+		JOIN test_suites ts ON ts.id=tc.suite_id AND ts.deleted_at IS NULL
+		JOIN scan_batches b ON b.id=ts.batch_id AND b.deleted_at IS NULL
+		JOIN json_each(tc.related) je
+		WHERE tc.deleted_at IS NULL`)
 	if err != nil {
 		return nil, err
 	}
 	verifyByFinding := map[string][2]int{}
 	for vrows.Next() {
-		var fid string
-		var total, pass int
-		if err := vrows.Scan(&fid, &total, &pass); err != nil {
+		var lid, key, tr string
+		if err := vrows.Scan(&lid, &key, &tr); err != nil {
 			vrows.Close()
 			return nil, err
 		}
-		verifyByFinding[fid] = [2]int{total, pass}
+		for _, fid := range byLibKey[lid+"\x00"+key] {
+			v := verifyByFinding[fid]
+			v[0]++
+			if tr == "通过" {
+				v[1]++
+			}
+			verifyByFinding[fid] = v
+		}
 	}
 	vrows.Close()
 	// 3) 最新 PR（经 dev 组关联）：拉 PR 全表小数据在 Go 里算
@@ -253,7 +292,7 @@ func (s *Store) loadChainsBatch(ctx context.Context, findingIDs []string) (map[s
 		rows.Close()
 	}
 	// 4) 最新修复轮次状态（反哺综合状态）
-	rounds, err := s.latestRoundStatusBatch(ctx, allIDs)
+	rounds, err := s.latestRoundStatusBatch(ctx, findingIDs) // nil=不过滤，避免漏斗全量场景把上万 ID 拼进 json_each
 	if err != nil {
 		return nil, err
 	}
@@ -817,14 +856,20 @@ func (s *Store) ListAllFindings(ctx context.Context, f FindingFilter) (*PagedFin
 	       COALESCE(l.dev_owner,''),COALESCE(l.test_owner,''),COALESCE(f.updated_at,0),COALESCE(l.vendor_id,'') `
 	order := ` ORDER BY ` + sortCol + ` ` + dir + `, f.finding_key`
 
+	// 覆盖索引版 FROM/WHERE（COUNT 与慢路径窄列扫描固定走 idx_wf_stats_cov，不回大表）
+	fromCov := "FROM whitebox_findings f INDEXED BY idx_wf_stats_cov\n\t\tJOIN scan_batches b ON b.id=f.batch_id\n\t\tJOIN libraries l ON l.id=b.library_id\n\t\tWHERE " + cond
+
 	if len(f.Derived) == 0 {
 		// 快路径：COUNT + 分页下推
 		var total int
-		if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) `+fromJoins, args...).Scan(&total); err != nil {
+		if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) `+fromCov, args...).Scan(&total); err != nil {
 			return nil, err
 		}
-		qargs := append(append([]any{}, args...), f.PageSize, (f.Page-1)*f.PageSize)
-		rows, err := s.DB.QueryContext(ctx, selectCols+fromJoins+order+` LIMIT ? OFFSET ?`, qargs...)
+		// 两段式分页：内层只按过滤+排序取当页 rowid（排序载荷从 25 列宽行降为单列 rowid），外层再按 rowid 取当页完整行
+		innerQ := `SELECT f.rowid ` + fromJoins + order + ` LIMIT ? OFFSET ?`
+		pageSQL := selectCols + fromJoins + ` AND f.rowid IN (` + innerQ + `)` + order
+		qargs := append(append(append([]any{}, args...), args...), f.PageSize, (f.Page-1)*f.PageSize)
+		rows, err := s.DB.QueryContext(ctx, pageSQL, qargs...)
 		if err != nil {
 			return nil, err
 		}
@@ -839,31 +884,57 @@ func (s *Store) ListAllFindings(ctx context.Context, f FindingFilter) (*PagedFin
 		return &PagedFindings{Total: total, Items: out}, nil
 	}
 
-	// 慢路径（有综合状态筛选）：全量派生后内存过滤分页
-	rows, err := s.DB.QueryContext(ctx, selectCols+fromJoins+order, args...)
+	// 慢路径（有综合状态筛选）：窄覆盖索引扫描 ID/判定/复核标记 → 全量派生筛出匹配 ID → 只按当页 ID 取完整行
+	srows, err := s.DB.QueryContext(ctx, `SELECT f.id, COALESCE(f.dev_verdict,'待确认'), COALESCE(f.needs_review,0) `+fromCov+order, args...)
 	if err != nil {
 		return nil, err
 	}
-	out, err := scanRows(rows)
-	rows.Close()
-	if err != nil {
-		return nil, err
+	type srow struct {
+		id, dev string
+		nrev    bool
 	}
-	if err := derive(out); err != nil {
-		return nil, err
+	cands := []srow{}
+	for srows.Next() {
+		var sr srow
+		var nrev int
+		if err := srows.Scan(&sr.id, &sr.dev, &nrev); err != nil {
+			srows.Close()
+			return nil, err
+		}
+		sr.nrev = nrev != 0
+		cands = append(cands, sr)
+	}
+	srows.Close()
+
+	chains := map[string]*findingChain{}
+	if len(cands) > 0 {
+		ids := make([]string, len(cands))
+		for i := range cands {
+			ids[i] = cands[i].id
+		}
+		chains, err = s.loadChainsBatch(ctx, ids)
+		if err != nil {
+			return nil, err
+		}
 	}
 	set := map[string]bool{}
 	for _, v := range f.Derived {
 		set[v] = true
 	}
-	filtered := []Finding{}
-	for _, x := range out {
-		// 「需复核」为虚拟综合状态：匹配 needs_review 标记（产物更新且已有确认），与派生状态并列可同选
-		if set[x.DerivedStatus] || (set["需复核"] && x.NeedsReview) {
-			filtered = append(filtered, x)
+	filteredIDs := []string{}
+	derivedMap := map[string]string{}
+	for _, c := range cands {
+		ch := chains[c.id]
+		if ch == nil {
+			ch = &findingChain{}
+		}
+		st := deriveFindingStatus(c.dev, ch.GroupStatuses, ch.VerifyTotal, ch.VerifyPass, ch.LatestPRStatus, ch.LatestUpstreamRes, ch.LatestRound)
+		derivedMap[c.id] = st
+		if set[st] || (set["需复核"] && c.nrev) {
+			filteredIDs = append(filteredIDs, c.id)
 		}
 	}
-	total := len(filtered)
+	total := len(filteredIDs)
 	start := (f.Page - 1) * f.PageSize
 	if start > total {
 		start = total
@@ -872,5 +943,22 @@ func (s *Store) ListAllFindings(ctx context.Context, f FindingFilter) (*PagedFin
 	if end > total {
 		end = total
 	}
-	return &PagedFindings{Total: total, Items: filtered[start:end]}, nil
+	pageIDs := filteredIDs[start:end]
+	out := []Finding{}
+	if len(pageIDs) > 0 {
+		pageFrom := `FROM whitebox_findings f JOIN scan_batches b ON b.id=f.batch_id JOIN libraries l ON l.id=b.library_id WHERE f.deleted_at IS NULL`
+		rows, err := s.DB.QueryContext(ctx, selectCols+pageFrom+` AND f.id IN (SELECT value FROM json_each(?))`+order, toJSON(pageIDs))
+		if err != nil {
+			return nil, err
+		}
+		out, err = scanRows(rows)
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+		for i := range out {
+			out[i].DerivedStatus = derivedMap[out[i].ID]
+		}
+	}
+	return &PagedFindings{Total: total, Items: out}, nil
 }

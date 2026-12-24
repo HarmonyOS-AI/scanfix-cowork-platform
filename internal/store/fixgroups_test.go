@@ -153,6 +153,52 @@ func TestMergeGroupInto(t *testing.T) {
 		t.Errorf("不存在 source: ok=%v err=%v, want ok=false err=nil", ok3, err)
 	}
 
+	// 列表预聚合（queryFixGroupsList）与详情旧子查询（GetFixGroup）全字段交叉核对（含多分支 commit 标签与作者回退）
+	bn1, bn2 := "br-fg-1", "br-fg-2"
+	b1Obj, err := st.CreateBatch(ctx, lib.ID, BatchInput{BranchName: &bn1}, "tester")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b2Obj, err := st.CreateBatch(ctx, lib.ID, BatchInput{BranchName: &bn2}, "tester")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b1, b2 := b1Obj.ID, b2Obj.ID
+	if _, err := st.DB.Exec(`INSERT INTO fix_commits(id,fix_group_id,batch_id,sha,author_name) VALUES
+		('fc-l1',?,?,'sha-l1','张三'),('fc-l2',?,?,'sha-l2','李四'),('fc-l3',?,?,'sha-l3',NULL)`,
+		target, b1, target, b2, target, b1); err != nil {
+		t.Fatalf("造 fix_commits 失败: %v", err)
+	}
+	listFG, err := st.ListFixGroups(ctx, "", "", LibScope{})
+	if err != nil || len(listFG) != 1 {
+		t.Fatalf("ListFixGroups: n=%d err=%v", len(listFG), err)
+	}
+	detailFG, err := st.GetFixGroup(ctx, target)
+	if err != nil || detailFG == nil {
+		t.Fatalf("GetFixGroup: %v", err)
+	}
+	sameSet := func(a, b []string) bool {
+		if len(a) != len(b) {
+			return false
+		}
+		m := map[string]int{}
+		for _, s := range a {
+			m[s]++
+		}
+		for _, s := range b {
+			m[s]--
+			if m[s] < 0 {
+				return false
+			}
+		}
+		return true
+	}
+	if listFG[0].CommitCount != detailFG.CommitCount || !sameSet(listFG[0].BatchLabels, detailFG.BatchLabels) || !sameSet(listFG[0].Authors, detailFG.Authors) || listFG[0].PRStatus != detailFG.PRStatus {
+		t.Fatalf("ListFixGroups 预聚合口径与详情子查询不符:\nlist=(%d,%v,%v,%q)\ndetail=(%d,%v,%v,%q)",
+			listFG[0].CommitCount, listFG[0].BatchLabels, listFG[0].Authors, listFG[0].PRStatus,
+			detailFG.CommitCount, detailFG.BatchLabels, detailFG.Authors, detailFG.PRStatus)
+	}
+
 	// 跨库并组 → 报错
 	libB := seedLib(t, st, ctx, "libB", "https://gitcode.com/acme/bbb")
 	gB, err := st.CreatePRGroup(ctx, libB.ID, "B组", "https://gitcode.com/acme/bbb/merge_requests/9", 9, "master", 1)

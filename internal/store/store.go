@@ -726,10 +726,10 @@ func (s *Store) Stats(ctx context.Context, sc LibScope) (*Stats, error) {
 	if err := q(`SELECT COUNT(*) FROM scan_batches WHERE deleted_at IS NULL`+bCond, bArgs, &st.Batches); err != nil {
 		return nil, err
 	}
-	// 白盒与用例均单表单遍条件聚合（命中 idx_*_stats_cov 覆盖索引，替代 13 次独立全量 COUNT 回表）
+	// 白盒与用例均单表单遍条件聚合（INDEXED BY 固定走覆盖索引免回表，替代 13 次独立全量 COUNT）
 	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*),
 		COALESCE(SUM(dev_confirmed_at IS NOT NULL),0), COALESCE(SUM(dev_verdict='是问题'),0)
-		FROM whitebox_findings WHERE deleted_at IS NULL`+fCond, fArgs...).Scan(&st.Findings, &st.FindingsDevDone, &st.FindingsValid); err != nil {
+		FROM whitebox_findings INDEXED BY idx_wf_stats_cov WHERE deleted_at IS NULL`+fCond, fArgs...).Scan(&st.Findings, &st.FindingsDevDone, &st.FindingsValid); err != nil {
 		return nil, err
 	}
 	if err := q(`SELECT COUNT(*) FROM fix_groups WHERE deleted_at IS NULL AND status='待确认'`+bCond, bArgs, &st.FixGroupsPending); err != nil {
@@ -741,9 +741,10 @@ func (s *Store) Stats(ctx context.Context, sc LibScope) (*Stats, error) {
 	if err := q(`SELECT COUNT(*) FROM upstream_prs WHERE deleted_at IS NULL AND status='评审中'`+bCond, bArgs, &st.PRsReviewing); err != nil {
 		return nil, err
 	}
-	// 三类用例总数与待测试数（条目表均经批次挂库，复用 fCond 可见集口径；一表一条聚合 SQL）
+	// 三类用例总数与待测试数（条目表均经批次挂库，复用 fCond 可见集口径；一表一条覆盖聚合 SQL）
+	covIdx := map[string]string{"whitebox_demos": "idx_wd_stats_cov", "blackbox_cases": "idx_bb_stats_cov", "graybox_cases": "idx_gb_stats_cov"}
 	caseQ := func(table string, total, pend *int) error {
-		return s.DB.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(COALESCE(test_result,'待测试')='待测试'),0) FROM `+table+` WHERE deleted_at IS NULL`+fCond, fArgs...).Scan(total, pend)
+		return s.DB.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(COALESCE(test_result,'待测试')='待测试'),0) FROM `+table+` INDEXED BY `+covIdx[table]+` WHERE deleted_at IS NULL`+fCond, fArgs...).Scan(total, pend)
 	}
 	if err := caseQ("whitebox_demos", &st.DemosTotal, &st.DemosPending); err != nil {
 		return nil, err

@@ -78,7 +78,7 @@ func (s *Store) ListPRs(ctx context.Context, libraryID string, sc LibScope) ([]U
 		args = append(args, libraryID)
 	}
 	rows, err := s.DB.QueryContext(ctx, `
-		SELECT `+prCols+` FROM upstream_prs p
+		SELECT `+prCols+` FROM upstream_prs p INDEXED BY idx_pr_sort
 		LEFT JOIN libraries lib ON lib.id=p.library_id
 		LEFT JOIN fix_groups g ON g.id=p.fix_group_id
 		WHERE `+cond+` ORDER BY p.created_at DESC`, args...)

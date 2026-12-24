@@ -89,8 +89,9 @@ CREATE TABLE IF NOT EXISTS whitebox_findings (
 CREATE UNIQUE INDEX IF NOT EXISTS uq_wb_findings ON whitebox_findings(batch_id, finding_key) WHERE deleted_at IS NULL;
 -- upsert 软删复活查询不带 deleted_at 条件，需非部分索引命中（否则全表扫描）
 CREATE INDEX IF NOT EXISTS idx_wb_findings_lookup ON whitebox_findings(batch_id, finding_key);
--- 统计聚合覆盖索引（含 deleted_at 与 SUM 列，避免逐行回大表读 raw/TEXT 页）
-CREATE INDEX IF NOT EXISTS idx_wf_stats_cov ON whitebox_findings(batch_id, deleted_at, dev_confirmed_at, test_confirmed_at, dev_verdict);
+-- 统计/漏斗/成员产出聚合覆盖索引（含 deleted_at 与所有聚合/筛选列，配合 INDEXED BY 保证免回表）
+CREATE INDEX IF NOT EXISTS idx_wf_stats_cov ON whitebox_findings(batch_id, deleted_at, dev_confirmed_at, test_confirmed_at, dev_verdict, id, finding_key, dev_confirmed_by, test_confirmed_by, needs_review);
+CREATE INDEX IF NOT EXISTS idx_wf_list_sort ON whitebox_findings(deleted_at, updated_at DESC, finding_key);
 
 -- 白盒 Bug Demo（BUG-DEMO-{key}）
 CREATE TABLE IF NOT EXISTS whitebox_demos (
@@ -126,7 +127,7 @@ CREATE TABLE IF NOT EXISTS whitebox_demos (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_wb_demos ON whitebox_demos(batch_id, case_key) WHERE deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_wb_demos_lookup ON whitebox_demos(batch_id, case_key);
-CREATE INDEX IF NOT EXISTS idx_wd_stats_cov ON whitebox_demos(batch_id, deleted_at, test_result, dev_result, dev_confirm_type, dev_at, test_at);
+CREATE INDEX IF NOT EXISTS idx_wd_stats_cov ON whitebox_demos(batch_id, deleted_at, test_result, dev_result, dev_confirm_type, dev_at, test_at, compile_status, dev_by, test_by);
 
 -- 白盒复核台账（review-ledger.json：每条原始 Finding 的复核处置决策，纯产物无人工列）
 CREATE TABLE IF NOT EXISTS whitebox_review_ledger (
@@ -201,7 +202,7 @@ CREATE TABLE IF NOT EXISTS blackbox_cases (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_bb_cases ON blackbox_cases(batch_id, case_key) WHERE deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_bb_cases_lookup ON blackbox_cases(batch_id, case_key);
-CREATE INDEX IF NOT EXISTS idx_bb_stats_cov ON blackbox_cases(batch_id, deleted_at, test_result, dev_result, dev_confirm_type, dev_at, test_at);
+CREATE INDEX IF NOT EXISTS idx_bb_stats_cov ON blackbox_cases(batch_id, deleted_at, test_result, dev_result, dev_confirm_type, dev_at, test_at, demo_compile_status, dev_by, test_by);
 
 -- 灰盒用例（GB-C01-001）
 CREATE TABLE IF NOT EXISTS graybox_cases (
@@ -235,7 +236,7 @@ CREATE TABLE IF NOT EXISTS graybox_cases (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_gb_cases ON graybox_cases(batch_id, case_key) WHERE deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_gb_cases_lookup ON graybox_cases(batch_id, case_key);
-CREATE INDEX IF NOT EXISTS idx_gb_stats_cov ON graybox_cases(batch_id, deleted_at, test_result, dev_result, dev_confirm_type, dev_at, test_at);
+CREATE INDEX IF NOT EXISTS idx_gb_stats_cov ON graybox_cases(batch_id, deleted_at, test_result, dev_result, dev_confirm_type, dev_at, test_at, dev_by, test_by);
 
 -- 用例↔问题 M:N 关联（迁移 0023，todo/20260924.md M8）：转出=role source；关联既有问题=role related。
 -- 对称 M:N（迁移 0025）：转出/关联只是来源标记、基数一致——允许一转多、source+related 共存；
@@ -309,6 +310,7 @@ CREATE TABLE IF NOT EXISTS fix_links (
 );
 CREATE INDEX IF NOT EXISTS ix_fix_links_owner ON fix_links(owner_type, owner_id);
 CREATE INDEX IF NOT EXISTS ix_fix_links_target ON fix_links(target_type, target_id);
+CREATE INDEX IF NOT EXISTS idx_fl_chain_cov ON fix_links(target_type, source, owner_type, owner_id, target_id);
 
 -- 验证测试集（解析自分支 fix_verify/test-cases.json）
 CREATE TABLE IF NOT EXISTS test_suites (
@@ -367,6 +369,7 @@ CREATE TABLE IF NOT EXISTS upstream_prs (
 );
 CREATE INDEX IF NOT EXISTS ix_upstream_prs_lib ON upstream_prs(library_id) WHERE deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS ix_upstream_prs_group ON upstream_prs(fix_group_id) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_pr_sort ON upstream_prs(deleted_at, created_at);
 
 -- 审计日志（失败不影响主流程；统计归因不依赖本表）
 -- library_id：写时反规范化（权限设计 §4，二期按库过滤审计用；平台级操作 NULL）
@@ -603,6 +606,7 @@ CREATE TABLE IF NOT EXISTS todo_items (
 CREATE UNIQUE INDEX IF NOT EXISTS uq_todo_dedup ON todo_items(dedup_key) WHERE status='open';
 CREATE INDEX IF NOT EXISTS ix_todo_user ON todo_items(username,status,first_seen_at);
 CREATE INDEX IF NOT EXISTS ix_todo_lib ON todo_items(library_id,status);
+CREATE INDEX IF NOT EXISTS idx_todo_resolved_at ON todo_items(resolved_at) WHERE status='resolved';
 CREATE TRIGGER IF NOT EXISTS trg_todo_items_updated AFTER UPDATE ON todo_items
   FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
   BEGIN UPDATE todo_items SET updated_at = strftime('%s','now') WHERE id = NEW.id; END;

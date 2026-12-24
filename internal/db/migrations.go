@@ -1003,6 +1003,33 @@ var migrations = []migration{
 			return nil
 		},
 	},
+	{
+		// 全接口读优化收敛 + 待办已消除留痕清理索引：扩展 0043 四覆盖索引以同时供漏斗/成员统计走索引内扫描（配合代码 INDEXED BY 固定覆盖计划），
+		// 并补 fix_links 链加载、问题列表 rowid 分页排序、PR 列表排序与 resolved 待办 7 天保留清理的部分索引。先 DROP 同名旧定义再重建保证幂等收敛。
+		ID: "0044_all_read_covering",
+		Up: func(ctx context.Context, d *sql.DB) error {
+			stmts := []string{
+				`DROP INDEX IF EXISTS idx_wf_stats_cov`,
+				`DROP INDEX IF EXISTS idx_wd_stats_cov`,
+				`DROP INDEX IF EXISTS idx_bb_stats_cov`,
+				`DROP INDEX IF EXISTS idx_gb_stats_cov`,
+				`CREATE INDEX IF NOT EXISTS idx_wf_stats_cov ON whitebox_findings(batch_id, deleted_at, dev_confirmed_at, test_confirmed_at, dev_verdict, id, finding_key, dev_confirmed_by, test_confirmed_by, needs_review)`,
+				`CREATE INDEX IF NOT EXISTS idx_wd_stats_cov ON whitebox_demos(batch_id, deleted_at, test_result, dev_result, dev_confirm_type, dev_at, test_at, compile_status, dev_by, test_by)`,
+				`CREATE INDEX IF NOT EXISTS idx_bb_stats_cov ON blackbox_cases(batch_id, deleted_at, test_result, dev_result, dev_confirm_type, dev_at, test_at, demo_compile_status, dev_by, test_by)`,
+				`CREATE INDEX IF NOT EXISTS idx_gb_stats_cov ON graybox_cases(batch_id, deleted_at, test_result, dev_result, dev_confirm_type, dev_at, test_at, dev_by, test_by)`,
+				`CREATE INDEX IF NOT EXISTS idx_fl_chain_cov ON fix_links(target_type, source, owner_type, owner_id, target_id)`,
+				`CREATE INDEX IF NOT EXISTS idx_wf_list_sort ON whitebox_findings(deleted_at, updated_at DESC, finding_key)`,
+				`CREATE INDEX IF NOT EXISTS idx_pr_sort ON upstream_prs(deleted_at, created_at)`,
+				`CREATE INDEX IF NOT EXISTS idx_todo_resolved_at ON todo_items(resolved_at) WHERE status='resolved'`,
+			}
+			for _, q := range stmts {
+				if _, err := d.ExecContext(ctx, q); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	},
 }
 
 // runMigrations 按 schema_migrations 台账幂等重放未应用的迁移；迁移前对当前库做 VACUUM INTO 快照。
