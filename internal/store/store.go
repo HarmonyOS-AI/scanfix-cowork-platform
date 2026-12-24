@@ -726,16 +726,13 @@ func (s *Store) Stats(ctx context.Context, sc LibScope) (*Stats, error) {
 	if err := q(`SELECT COUNT(*) FROM scan_batches WHERE deleted_at IS NULL`+bCond, bArgs, &st.Batches); err != nil {
 		return nil, err
 	}
-	if err := q(`SELECT COUNT(*) FROM whitebox_findings WHERE deleted_at IS NULL`+fCond, fArgs, &st.Findings); err != nil {
-		return nil, err
-	}
-	if err := q(`SELECT COUNT(*) FROM whitebox_findings WHERE deleted_at IS NULL AND dev_confirmed_at IS NOT NULL`+fCond, fArgs, &st.FindingsDevDone); err != nil {
+	// 白盒与用例均单表单遍条件聚合（命中 idx_*_stats_cov 覆盖索引，替代 13 次独立全量 COUNT 回表）
+	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*),
+		COALESCE(SUM(dev_confirmed_at IS NOT NULL),0), COALESCE(SUM(dev_verdict='是问题'),0)
+		FROM whitebox_findings WHERE deleted_at IS NULL`+fCond, fArgs...).Scan(&st.Findings, &st.FindingsDevDone, &st.FindingsValid); err != nil {
 		return nil, err
 	}
 	if err := q(`SELECT COUNT(*) FROM fix_groups WHERE deleted_at IS NULL AND status='待确认'`+bCond, bArgs, &st.FixGroupsPending); err != nil {
-		return nil, err
-	}
-	if err := q(`SELECT COUNT(*) FROM whitebox_findings WHERE deleted_at IS NULL AND dev_verdict='是问题'`+fCond, fArgs, &st.FindingsValid); err != nil {
 		return nil, err
 	}
 	if err := q(`SELECT COUNT(*) FROM upstream_prs WHERE deleted_at IS NULL`+bCond, bArgs, &st.PRsTotal); err != nil {
@@ -744,12 +741,9 @@ func (s *Store) Stats(ctx context.Context, sc LibScope) (*Stats, error) {
 	if err := q(`SELECT COUNT(*) FROM upstream_prs WHERE deleted_at IS NULL AND status='评审中'`+bCond, bArgs, &st.PRsReviewing); err != nil {
 		return nil, err
 	}
-	// 三类用例总数与待测试数（条目表均经批次挂库，复用 fCond 可见集口径）
+	// 三类用例总数与待测试数（条目表均经批次挂库，复用 fCond 可见集口径；一表一条聚合 SQL）
 	caseQ := func(table string, total, pend *int) error {
-		if err := q(`SELECT COUNT(*) FROM `+table+` WHERE deleted_at IS NULL`+fCond, fArgs, total); err != nil {
-			return err
-		}
-		return q(`SELECT COUNT(*) FROM `+table+` WHERE deleted_at IS NULL AND COALESCE(test_result,'待测试')='待测试'`+fCond, fArgs, pend)
+		return s.DB.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(COALESCE(test_result,'待测试')='待测试'),0) FROM `+table+` WHERE deleted_at IS NULL`+fCond, fArgs...).Scan(total, pend)
 	}
 	if err := caseQ("whitebox_demos", &st.DemosTotal, &st.DemosPending); err != nil {
 		return nil, err

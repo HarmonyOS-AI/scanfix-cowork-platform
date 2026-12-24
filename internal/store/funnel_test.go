@@ -131,4 +131,113 @@ func TestLibraryProgressCaseTriple(t *testing.T) {
 	if !reflect.DeepEqual(p, ap) {
 		t.Fatalf("AllLibraryProgress 与单库全字段口径不一致:\nsingle=%+v\nall=%+v", p, ap)
 	}
+
+	// 覆盖索引批量聚合改造的多批次/多库/软删批次回归：逐批 += 归并不得漏批、串库或纳入软删批
+	batch2 := mustBatch(t, s, libID, "br_0.77_0825")
+	libID2 := mustLib(t, s, "other-lib")
+	batch3 := mustBatch(t, s, libID2, "br_other")
+	mustBatch(t, s, libID, "br_soft_deleted")
+	for i, sqlq := range []string{
+		`INSERT INTO whitebox_findings(id,batch_id,finding_key,title,dev_confirmed_at,dev_verdict) VALUES('f-b2','` + batch2 + `','K2','t2',100,'是问题'),('f-b3','` + batch3 + `','K3','t3',NULL,'是问题')`,
+		`INSERT INTO blackbox_cases(id,batch_id,case_key,title,test_result,dev_confirm_type,dev_at) VALUES('c-b2','` + batch2 + `','BB2','bt2','不通过','库问题',100),('c-b3','` + batch3 + `','BB3','bt3','通过',NULL,NULL)`,
+	} {
+		if _, err := s.DB.Exec(sqlq); err != nil {
+			t.Fatalf("造多批测试数据 %d 失败: %v", i, err)
+		}
+	}
+	// 第四个批次造数据后软删，整批应不计入任何进度/统计
+	var softBatch string
+	if err := s.DB.QueryRow(`SELECT id FROM scan_batches WHERE branch_name='br_soft_deleted'`).Scan(&softBatch); err != nil {
+		t.Fatal(err)
+	}
+	mustDemoCase(t, s, softBatch, "BUG-DEMO-DEL")
+	if _, err := s.DB.Exec(`UPDATE scan_batches SET deleted_at=strftime('%s','now') WHERE id=?`, softBatch); err != nil {
+		t.Fatal(err)
+	}
+
+	pMulti, err := s.LibraryProgress(ctx, libID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	allScoped, err := s.AllLibraryProgress(ctx, store.LibScope{Scoped: true, IDs: []string{libID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(allScoped) != 1 || !reflect.DeepEqual(pMulti, allScoped[libID]) {
+		t.Fatalf("多批次/软删批次后 scoped AllLibraryProgress 与单库不一致:\nsingle=%+v\nall=%+v", pMulti, allScoped[libID])
+	}
+	allOther, _ := s.AllLibraryProgress(ctx, store.LibScope{Scoped: true, IDs: []string{libID2}})
+	pOther, _ := s.LibraryProgress(ctx, libID2)
+	if !reflect.DeepEqual(pOther, allOther[libID2]) {
+		t.Fatalf("他库进度不得混入本库（跨批累加隔离）:\nsingle=%+v\nall=%+v", pOther, allOther[libID2])
+	}
+
+	// Stats 合并单遍条件聚合 vs 原始分项 COUNT 口径核对（含软删批次排除、NULL test_result 归为待测试）
+	st, err := s.Stats(ctx, store.LibScope{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fScope := ` AND batch_id IN (SELECT id FROM scan_batches WHERE deleted_at IS NULL)`
+	var fTot, fDev, fValid int
+	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM whitebox_findings WHERE deleted_at IS NULL` + fScope).Scan(&fTot); err != nil {
+		t.Fatal(err)
+	}
+	s.DB.QueryRow(`SELECT COUNT(*) FROM whitebox_findings WHERE deleted_at IS NULL AND dev_confirmed_at IS NOT NULL` + fScope).Scan(&fDev)
+	s.DB.QueryRow(`SELECT COUNT(*) FROM whitebox_findings WHERE deleted_at IS NULL AND dev_verdict='是问题'` + fScope).Scan(&fValid)
+	if st.Findings != fTot || st.FindingsDevDone != fDev || st.FindingsValid != fValid {
+		t.Fatalf("Stats 白盒口径不符: got=(%d,%d,%d) want=(%d,%d,%d)", st.Findings, st.FindingsDevDone, st.FindingsValid, fTot, fDev, fValid)
+	}
+	for _, tc := range []struct {
+		tbl       string
+		tot, pend int
+	}{
+		{"whitebox_demos", st.DemosTotal, st.DemosPending},
+		{"blackbox_cases", st.BlackboxTotal, st.BlackboxPending},
+		{"graybox_cases", st.GrayboxTotal, st.GrayboxPending},
+	} {
+		var wt, wp int
+		s.DB.QueryRow(`SELECT COUNT(*) FROM ` + tc.tbl + ` WHERE deleted_at IS NULL` + fScope).Scan(&wt)
+		s.DB.QueryRow(`SELECT COUNT(*) FROM ` + tc.tbl + ` WHERE deleted_at IS NULL AND COALESCE(test_result,'待测试')='待测试'` + fScope).Scan(&wp)
+		if tc.tot != wt || tc.pend != wp {
+			t.Fatalf("Stats %s 口径不符: got=(%d,%d) want=(%d,%d)", tc.tbl, tc.tot, tc.pend, wt, wp)
+		}
+	}
+
+	// ListAcceptance 批次 Items/Confirmed/Complete 与原 12 相关子查询公式逐批核对
+	accRows, err := s.ListAcceptance(ctx, store.LibScope{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checked := 0
+	for _, lr := range accRows {
+		for _, ab := range lr.Batches {
+			var oi, oc, ocomp int
+			err := s.DB.QueryRow(`
+				SELECT (SELECT COUNT(*) FROM whitebox_findings WHERE batch_id=? AND deleted_at IS NULL)
+					 + (SELECT COUNT(*) FROM whitebox_demos WHERE batch_id=? AND deleted_at IS NULL)
+					 + (SELECT COUNT(*) FROM blackbox_cases WHERE batch_id=? AND deleted_at IS NULL)
+					 + (SELECT COUNT(*) FROM graybox_cases WHERE batch_id=? AND deleted_at IS NULL),
+					 (SELECT COUNT(*) FROM whitebox_findings WHERE batch_id=? AND deleted_at IS NULL AND (dev_confirmed_at IS NOT NULL OR test_confirmed_at IS NOT NULL))
+					 + (SELECT COUNT(*) FROM whitebox_demos WHERE batch_id=? AND deleted_at IS NULL AND (dev_at IS NOT NULL OR test_at IS NOT NULL))
+					 + (SELECT COUNT(*) FROM blackbox_cases WHERE batch_id=? AND deleted_at IS NULL AND (dev_at IS NOT NULL OR test_at IS NOT NULL))
+					 + (SELECT COUNT(*) FROM graybox_cases WHERE batch_id=? AND deleted_at IS NULL AND (dev_at IS NOT NULL OR test_at IS NOT NULL)),
+					 (SELECT COUNT(*) FROM whitebox_findings WHERE batch_id=? AND deleted_at IS NULL)>0
+				 AND (SELECT COUNT(*) FROM whitebox_demos WHERE batch_id=? AND deleted_at IS NULL)>0
+				 AND (SELECT COUNT(*) FROM blackbox_cases WHERE batch_id=? AND deleted_at IS NULL)>0
+				 AND (SELECT COUNT(*) FROM graybox_cases WHERE batch_id=? AND deleted_at IS NULL)>0`,
+				ab.ID, ab.ID, ab.ID, ab.ID,
+				ab.ID, ab.ID, ab.ID, ab.ID,
+				ab.ID, ab.ID, ab.ID, ab.ID).Scan(&oi, &oc, &ocomp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ab.Items != oi || ab.Confirmed != oc || ab.Complete != (ocomp != 0) {
+				t.Fatalf("批次 %s 摘要口径不符: got=(%d,%d,%v) want=(%d,%d,%v)", ab.ID, ab.Items, ab.Confirmed, ab.Complete, oi, oc, ocomp != 0)
+			}
+			checked++
+		}
+	}
+	if checked < 3 { // 3 个活批（第 4 个软删批被排除）
+		t.Fatalf("批次摘要核对样本不足: %d", checked)
+	}
 }

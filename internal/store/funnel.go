@@ -482,24 +482,51 @@ func (s *Store) AllLibraryProgress(ctx context.Context, sc LibScope) (map[string
 		}
 		return r.Err()
 	}
-	// 白盒问题一次条件聚合，替代总数/已确认/有效三轮扫描。
-	frows, err := s.DB.QueryContext(ctx, `SELECT b.library_id, COUNT(*),
-		COALESCE(SUM(CASE WHEN f.dev_confirmed_at IS NOT NULL THEN 1 ELSE 0 END),0),
-		COALESCE(SUM(CASE WHEN f.dev_verdict='是问题' THEN 1 ELSE 0 END),0)
-		FROM whitebox_findings f JOIN scan_batches b ON b.id=f.batch_id AND b.deleted_at IS NULL
-		WHERE f.deleted_at IS NULL GROUP BY b.library_id`)
+	// 按 batch_id 纯覆盖索引聚合（不带 JOIN、免回大表读 raw/TEXT 列），再经批次→库映射归并到可见库。
+	// pending = total - tested（COALESCE(test_result,'待测试') 的严格互补，省去一轮重复 SUM 表达式）。
+	b2lRows, err := s.DB.QueryContext(ctx, `SELECT id, library_id FROM scan_batches WHERE deleted_at IS NULL`)
+	if err != nil {
+		return nil, err
+	}
+	batchLib := map[string]string{}
+	for b2lRows.Next() {
+		var bid, lid string
+		if err := b2lRows.Scan(&bid, &lid); err != nil {
+			b2lRows.Close()
+			return nil, err
+		}
+		batchLib[bid] = lid
+	}
+	b2lRows.Close()
+	if err := b2lRows.Err(); err != nil {
+		return nil, err
+	}
+	forBatch := func(bid string) *LibraryProgress {
+		lid, ok := batchLib[bid]
+		if !ok {
+			return nil
+		}
+		return out[lid] // 非可见库不在 out 中，自然跳过
+	}
+
+	frows, err := s.DB.QueryContext(ctx, `SELECT batch_id, COUNT(*),
+		COALESCE(SUM(dev_confirmed_at IS NOT NULL),0),
+		COALESCE(SUM(dev_verdict='是问题'),0)
+		FROM whitebox_findings WHERE deleted_at IS NULL GROUP BY batch_id`)
 	if err != nil {
 		return nil, err
 	}
 	for frows.Next() {
-		var id string
+		var bid string
 		var total, confirmed, valid int
-		if err := frows.Scan(&id, &total, &confirmed, &valid); err != nil {
+		if err := frows.Scan(&bid, &total, &confirmed, &valid); err != nil {
 			frows.Close()
 			return nil, err
 		}
-		if p, ok := out[id]; ok {
-			p.FindingsTotal, p.FindingsConfirmed, p.FindingsValid = total, confirmed, valid
+		if p := forBatch(bid); p != nil {
+			p.FindingsTotal += total
+			p.FindingsConfirmed += confirmed
+			p.FindingsValid += valid
 		}
 	}
 	if err := frows.Err(); err != nil {
@@ -507,49 +534,66 @@ func (s *Store) AllLibraryProgress(ctx context.Context, sc LibScope) (map[string
 		return nil, err
 	}
 	frows.Close()
-	// 每类用例一次条件聚合，同时产出基础计数和两行三列口径，替代每表五轮扫描。
+
 	type caseAgg struct {
-		total, devPass, testPass, pending int
-		tested, deved, testFail, libIssue int
+		total, devPass, testPass int
+		tested, deved, testFail  int
+		libIssue                 int
 	}
 	for _, tt := range []struct {
 		table string
 		set   func(*LibraryProgress, caseAgg)
 	}{
 		{"whitebox_demos", func(p *LibraryProgress, a caseAgg) {
-			p.DemoTotal, p.DemoDev, p.DemoTest, p.DemoPending = a.total, a.devPass, a.testPass, a.pending
-			p.DemoTested, p.DemoDeved, p.DemoTestFail, p.DemoLibIssue = a.tested, a.deved, a.testFail, a.libIssue
+			p.DemoTotal += a.total
+			p.DemoDev += a.devPass
+			p.DemoTest += a.testPass
+			p.DemoPending += a.total - a.tested
+			p.DemoTested += a.tested
+			p.DemoDeved += a.deved
+			p.DemoTestFail += a.testFail
+			p.DemoLibIssue += a.libIssue
 		}},
 		{"blackbox_cases", func(p *LibraryProgress, a caseAgg) {
-			p.BbTotal, p.BbDev, p.BbTest, p.BbPending = a.total, a.devPass, a.testPass, a.pending
-			p.BbTested, p.BbDeved, p.BbTestFail, p.BbLibIssue = a.tested, a.deved, a.testFail, a.libIssue
+			p.BbTotal += a.total
+			p.BbDev += a.devPass
+			p.BbTest += a.testPass
+			p.BbPending += a.total - a.tested
+			p.BbTested += a.tested
+			p.BbDeved += a.deved
+			p.BbTestFail += a.testFail
+			p.BbLibIssue += a.libIssue
 		}},
 		{"graybox_cases", func(p *LibraryProgress, a caseAgg) {
-			p.GbTotal, p.GbDev, p.GbTest, p.GbPending = a.total, a.devPass, a.testPass, a.pending
-			p.GbTested, p.GbDeved, p.GbTestFail, p.GbLibIssue = a.tested, a.deved, a.testFail, a.libIssue
+			p.GbTotal += a.total
+			p.GbDev += a.devPass
+			p.GbTest += a.testPass
+			p.GbPending += a.total - a.tested
+			p.GbTested += a.tested
+			p.GbDeved += a.deved
+			p.GbTestFail += a.testFail
+			p.GbLibIssue += a.libIssue
 		}},
 	} {
-		r2, err := s.DB.QueryContext(ctx, `SELECT b.library_id, COUNT(*),
-			COALESCE(SUM(CASE WHEN x.dev_result='通过' THEN 1 ELSE 0 END),0),
-			COALESCE(SUM(CASE WHEN x.test_result='通过' THEN 1 ELSE 0 END),0),
-			COALESCE(SUM(CASE WHEN COALESCE(x.test_result,'待测试')='待测试' THEN 1 ELSE 0 END),0),
-			COALESCE(SUM(CASE WHEN COALESCE(x.test_result,'待测试')!='待测试' THEN 1 ELSE 0 END),0),
-			COALESCE(SUM(CASE WHEN COALESCE(x.dev_result,'待测试')!='待测试' THEN 1 ELSE 0 END),0),
-			COALESCE(SUM(CASE WHEN x.test_result='不通过' THEN 1 ELSE 0 END),0),
-			COALESCE(SUM(CASE WHEN x.dev_confirm_type='库问题' THEN 1 ELSE 0 END),0)
-			FROM `+tt.table+` x JOIN scan_batches b ON b.id=x.batch_id AND b.deleted_at IS NULL
-			WHERE x.deleted_at IS NULL GROUP BY b.library_id`)
+		r2, err := s.DB.QueryContext(ctx, `SELECT batch_id, COUNT(*),
+			COALESCE(SUM(dev_result='通过'),0),
+			COALESCE(SUM(test_result='通过'),0),
+			COALESCE(SUM(COALESCE(test_result,'待测试')!='待测试'),0),
+			COALESCE(SUM(COALESCE(dev_result,'待测试')!='待测试'),0),
+			COALESCE(SUM(test_result='不通过'),0),
+			COALESCE(SUM(dev_confirm_type='库问题'),0)
+			FROM `+tt.table+` WHERE deleted_at IS NULL GROUP BY batch_id`)
 		if err != nil {
 			return nil, err
 		}
 		for r2.Next() {
-			var id string
+			var bid string
 			var a caseAgg
-			if err := r2.Scan(&id, &a.total, &a.devPass, &a.testPass, &a.pending, &a.tested, &a.deved, &a.testFail, &a.libIssue); err != nil {
+			if err := r2.Scan(&bid, &a.total, &a.devPass, &a.testPass, &a.tested, &a.deved, &a.testFail, &a.libIssue); err != nil {
 				r2.Close()
 				return nil, err
 			}
-			if p, ok := out[id]; ok {
+			if p := forBatch(bid); p != nil {
 				tt.set(p, a)
 				p.CaseTotal += a.total
 				p.CaseDevPass += a.devPass

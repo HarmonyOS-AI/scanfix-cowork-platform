@@ -428,41 +428,96 @@ func (s *Store) ListAcceptance(ctx context.Context, sc LibScope) ([]AccLibRow, e
 		if err := rows.Err(); err != nil {
 			return nil, err
 		}
-		// ponytail: 批次摘要用相关子查询（每批 10 次扫表）；批次量上千再改四表 GROUP BY batch_id 一次聚合。
+		// 批次摘要：先取可见批次基础列，再用 4 条按 batch_id 覆盖索引单遍聚合替代「382 批 × 12 个相关子查询」
 		args = []any{}
 		cond = `b.deleted_at IS NULL` + sc.SQL("b.library_id", &args)
 		rows, err = s.DB.QueryContext(ctx, `
-			SELECT b.id,b.library_id,b.branch_name,COALESCE(b.framework_version,''),COALESCE(b.batch_date,''),b.created_at,
-			  (SELECT COUNT(*) FROM whitebox_findings f WHERE f.batch_id=b.id AND f.deleted_at IS NULL)
-			  + (SELECT COUNT(*) FROM whitebox_demos d WHERE d.batch_id=b.id AND d.deleted_at IS NULL)
-			  + (SELECT COUNT(*) FROM blackbox_cases c WHERE c.batch_id=b.id AND c.deleted_at IS NULL)
-			  + (SELECT COUNT(*) FROM graybox_cases g WHERE g.batch_id=b.id AND g.deleted_at IS NULL),
-			  (SELECT COUNT(*) FROM whitebox_findings f WHERE f.batch_id=b.id AND f.deleted_at IS NULL AND (f.dev_confirmed_at IS NOT NULL OR f.test_confirmed_at IS NOT NULL))
-			  + (SELECT COUNT(*) FROM whitebox_demos d WHERE d.batch_id=b.id AND d.deleted_at IS NULL AND (d.dev_at IS NOT NULL OR d.test_at IS NOT NULL))
-			  + (SELECT COUNT(*) FROM blackbox_cases c WHERE c.batch_id=b.id AND c.deleted_at IS NULL AND (c.dev_at IS NOT NULL OR c.test_at IS NOT NULL))
-			  + (SELECT COUNT(*) FROM graybox_cases g WHERE g.batch_id=b.id AND g.deleted_at IS NULL AND (g.dev_at IS NOT NULL OR g.test_at IS NOT NULL)),
-			  (SELECT COUNT(*) FROM whitebox_findings f WHERE f.batch_id=b.id AND f.deleted_at IS NULL) > 0
-			  AND (SELECT COUNT(*) FROM whitebox_demos d WHERE d.batch_id=b.id AND d.deleted_at IS NULL) > 0
-			  AND (SELECT COUNT(*) FROM blackbox_cases c WHERE c.batch_id=b.id AND c.deleted_at IS NULL) > 0
-			  AND (SELECT COUNT(*) FROM graybox_cases g WHERE g.batch_id=b.id AND g.deleted_at IS NULL) > 0
+			SELECT b.id,b.library_id,b.branch_name,COALESCE(b.framework_version,''),COALESCE(b.batch_date,''),b.created_at
 			FROM scan_batches b WHERE `+cond+` ORDER BY b.created_at DESC`, args...)
 		if err != nil {
 			return nil, err
 		}
+		type baseBatch struct {
+			id, libID, branch, fw, date string
+			created                     int64
+		}
+		baseBatches := []baseBatch{}
 		for rows.Next() {
-			var b AccBatchInfo
-			var complete int
-			if err := rows.Scan(&b.ID, &b.LibraryID, &b.BranchName, &b.FrameworkVersion, &b.BatchDate, &b.CreatedAt,
-				&b.Items, &b.Confirmed, &complete); err != nil {
+			var bb baseBatch
+			if err := rows.Scan(&bb.id, &bb.libID, &bb.branch, &bb.fw, &bb.date, &bb.created); err != nil {
 				rows.Close()
 				return nil, err
 			}
-			b.Complete = complete != 0
-			batchesByLib[b.LibraryID] = append(batchesByLib[b.LibraryID], b)
+			baseBatches = append(baseBatches, bb)
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
 			return nil, err
+		}
+
+		type bAgg struct{ wf, wd, bb, gb, wfc, wdc, bbc, gbc int }
+		aggByBatch := map[string]*bAgg{}
+		aggOf := func(bid string) *bAgg {
+			a := aggByBatch[bid]
+			if a == nil {
+				a = &bAgg{}
+				aggByBatch[bid] = a
+			}
+			return a
+		}
+		// scanCols=0 表示总数+确认数两列；其余类别同理，仅用内部分表名常量
+		frows, err := s.DB.QueryContext(ctx, `SELECT batch_id, COUNT(*), COALESCE(SUM(dev_confirmed_at IS NOT NULL OR test_confirmed_at IS NOT NULL),0) FROM whitebox_findings WHERE deleted_at IS NULL GROUP BY batch_id`)
+		if err != nil {
+			return nil, err
+		}
+		for frows.Next() {
+			var bid string
+			var total, conf int
+			if err := frows.Scan(&bid, &total, &conf); err != nil {
+				frows.Close()
+				return nil, err
+			}
+			a := aggOf(bid)
+			a.wf, a.wfc = total, conf
+		}
+		frows.Close()
+		if err := frows.Err(); err != nil {
+			return nil, err
+		}
+		for _, ct := range []struct {
+			table string
+			set   func(*bAgg, int, int)
+		}{
+			{"whitebox_demos", func(a *bAgg, t, c int) { a.wd, a.wdc = t, c }},
+			{"blackbox_cases", func(a *bAgg, t, c int) { a.bb, a.bbc = t, c }},
+			{"graybox_cases", func(a *bAgg, t, c int) { a.gb, a.gbc = t, c }},
+		} {
+			crows, err := s.DB.QueryContext(ctx, `SELECT batch_id, COUNT(*), COALESCE(SUM(dev_at IS NOT NULL OR test_at IS NOT NULL),0) FROM `+ct.table+` WHERE deleted_at IS NULL GROUP BY batch_id`)
+			if err != nil {
+				return nil, err
+			}
+			for crows.Next() {
+				var bid string
+				var total, conf int
+				if err := crows.Scan(&bid, &total, &conf); err != nil {
+					crows.Close()
+					return nil, err
+				}
+				ct.set(aggOf(bid), total, conf)
+			}
+			crows.Close()
+			if err := crows.Err(); err != nil {
+				return nil, err
+			}
+		}
+		for _, bb := range baseBatches {
+			b := AccBatchInfo{ID: bb.id, LibraryID: bb.libID, BranchName: bb.branch, FrameworkVersion: bb.fw, BatchDate: bb.date, CreatedAt: bb.created}
+			if a := aggByBatch[bb.id]; a != nil {
+				b.Items = a.wf + a.wd + a.bb + a.gb
+				b.Confirmed = a.wfc + a.wdc + a.bbc + a.gbc
+				b.Complete = a.wf > 0 && a.wd > 0 && a.bb > 0 && a.gb > 0
+			}
+			batchesByLib[bb.libID] = append(batchesByLib[bb.libID], b)
 		}
 	}
 	for _, l := range libs {

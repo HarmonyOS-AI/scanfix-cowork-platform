@@ -89,6 +89,8 @@ CREATE TABLE IF NOT EXISTS whitebox_findings (
 CREATE UNIQUE INDEX IF NOT EXISTS uq_wb_findings ON whitebox_findings(batch_id, finding_key) WHERE deleted_at IS NULL;
 -- upsert 软删复活查询不带 deleted_at 条件，需非部分索引命中（否则全表扫描）
 CREATE INDEX IF NOT EXISTS idx_wb_findings_lookup ON whitebox_findings(batch_id, finding_key);
+-- 统计聚合覆盖索引（含 deleted_at 与 SUM 列，避免逐行回大表读 raw/TEXT 页）
+CREATE INDEX IF NOT EXISTS idx_wf_stats_cov ON whitebox_findings(batch_id, deleted_at, dev_confirmed_at, test_confirmed_at, dev_verdict);
 
 -- 白盒 Bug Demo（BUG-DEMO-{key}）
 CREATE TABLE IF NOT EXISTS whitebox_demos (
@@ -124,6 +126,7 @@ CREATE TABLE IF NOT EXISTS whitebox_demos (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_wb_demos ON whitebox_demos(batch_id, case_key) WHERE deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_wb_demos_lookup ON whitebox_demos(batch_id, case_key);
+CREATE INDEX IF NOT EXISTS idx_wd_stats_cov ON whitebox_demos(batch_id, deleted_at, test_result, dev_result, dev_confirm_type, dev_at, test_at);
 
 -- 白盒复核台账（review-ledger.json：每条原始 Finding 的复核处置决策，纯产物无人工列）
 CREATE TABLE IF NOT EXISTS whitebox_review_ledger (
@@ -198,6 +201,7 @@ CREATE TABLE IF NOT EXISTS blackbox_cases (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_bb_cases ON blackbox_cases(batch_id, case_key) WHERE deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_bb_cases_lookup ON blackbox_cases(batch_id, case_key);
+CREATE INDEX IF NOT EXISTS idx_bb_stats_cov ON blackbox_cases(batch_id, deleted_at, test_result, dev_result, dev_confirm_type, dev_at, test_at);
 
 -- 灰盒用例（GB-C01-001）
 CREATE TABLE IF NOT EXISTS graybox_cases (
@@ -231,6 +235,7 @@ CREATE TABLE IF NOT EXISTS graybox_cases (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_gb_cases ON graybox_cases(batch_id, case_key) WHERE deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_gb_cases_lookup ON graybox_cases(batch_id, case_key);
+CREATE INDEX IF NOT EXISTS idx_gb_stats_cov ON graybox_cases(batch_id, deleted_at, test_result, dev_result, dev_confirm_type, dev_at, test_at);
 
 -- 用例↔问题 M:N 关联（迁移 0023，todo/20260924.md M8）：转出=role source；关联既有问题=role related。
 -- 对称 M:N（迁移 0025）：转出/关联只是来源标记、基数一致——允许一转多、source+related 共存；

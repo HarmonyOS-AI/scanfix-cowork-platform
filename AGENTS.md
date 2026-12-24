@@ -288,7 +288,7 @@ SCANFIX_BASE=http://localhost:8082 python3 test-report/e2e.py
 
 具体规则：
 
-- 主键 TEXT UUID，时间列 Unix 秒；软删 `deleted_at`，自然键用部分唯一索引；**若 upsert 为软删复活故意不带 `deleted_at IS NULL` 查自然键，必须另配同列非部分普通索引（迁移 0042 `idx_*_lookup`），否则部分唯一索引不命中 → 每行全表扫描+临时排序 → 单批写锁超 120s（2026-12-23 生产 SQLITE_BUSY 实证根因）**；空值用 `nz()/nzi()` 存 NULL；`updated_at` 由触发器维护。
+- 主键 TEXT UUID，时间列 Unix 秒；软删 `deleted_at`，自然键用部分唯一索引；**若 upsert 为软删复活故意不带 `deleted_at IS NULL` 查自然键，必须另配同列非部分普通索引（迁移 0042 `idx_*_lookup`），否则部分唯一索引不命中 → 每行全表扫描+临时排序 → 单批写锁超 120s（2026-12-23 生产 SQLITE_BUSY 实证根因）**；空值用 `nz()/nzi()` 存 NULL；`updated_at` 由触发器维护。统计 `COUNT`/`GROUP BY batch_id` 若 `deleted_at` 不在索引列中，即使命中 `WHERE deleted_at IS NULL` 的部分唯一索引也会被判为非覆盖而逐行回大表（1.66GB 库 5.5 万行 COUNT 实测 110ms）；工作台进度/验收摘要/概览统计统一走迁移 0043 的 `idx_*_stats_cov`（`batch_id, deleted_at, SUM列...`）按 `batch_id` 单遍聚合再归并，禁止改回多子查询或 JOIN 分组全扫。
 - schema 先于迁移执行。被迁移 DROP/替换的列或索引必须同步从 schema 删除；依赖后加列的索引只能放迁移里，否则老库启动会先炸在 schema。
 - `Up` 与迁移登记不在同一事务，因此 `Up` 必须能安全重跑（如容忍 duplicate column/no such column）。迁移前快照失败只告警、不阻断启动，不能把“已尝试快照”误当成绝对保障。
 - 不要用 `--push-db/--pull-db` 做日常结构变更或数据回填，整库覆盖会丢生产增量。

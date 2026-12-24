@@ -984,6 +984,25 @@ var migrations = []migration{
 			return nil
 		},
 	},
+	{
+		// 工作台进度/项目验收/概览统计聚合原走非覆盖索引逐行回表查 deleted_at 及大 TEXT 列（1.66GB 库单表 COUNT 110ms），
+		// 或每批 12 个相关子查询。补 (batch_id, deleted_at, 聚合列...) 覆盖索引，使按 batch_id 单遍 GROUP BY 全走索引内扫描免回表。
+		ID: "0043_stats_covering_indexes",
+		Up: func(ctx context.Context, d *sql.DB) error {
+			stmts := []string{
+				`CREATE INDEX IF NOT EXISTS idx_wf_stats_cov ON whitebox_findings(batch_id, deleted_at, dev_confirmed_at, test_confirmed_at, dev_verdict)`,
+				`CREATE INDEX IF NOT EXISTS idx_wd_stats_cov ON whitebox_demos(batch_id, deleted_at, test_result, dev_result, dev_confirm_type, dev_at, test_at)`,
+				`CREATE INDEX IF NOT EXISTS idx_bb_stats_cov ON blackbox_cases(batch_id, deleted_at, test_result, dev_result, dev_confirm_type, dev_at, test_at)`,
+				`CREATE INDEX IF NOT EXISTS idx_gb_stats_cov ON graybox_cases(batch_id, deleted_at, test_result, dev_result, dev_confirm_type, dev_at, test_at)`,
+			}
+			for _, q := range stmts {
+				if _, err := d.ExecContext(ctx, q); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	},
 }
 
 // runMigrations 按 schema_migrations 台账幂等重放未应用的迁移；迁移前对当前库做 VACUUM INTO 快照。
