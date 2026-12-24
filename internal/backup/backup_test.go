@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"sort"
 	"testing"
+	"time"
 
 	"scanfix/internal/backup"
 
@@ -91,6 +92,136 @@ func TestRunOnceSnapshot(t *testing.T) {
 	if err != nil || len(list) != 1 || list[0].Name != dbName {
 		t.Errorf("List 异常: %+v err=%v", list, err)
 	}
+
+	t.Run("并发 RunOnce 同秒互斥不报错", func(t *testing.T) {
+		d2 := openFileDB(t)
+		dir2 := t.TempDir()
+		svc2 := backup.New(d2, dir2, 10, 0)
+		errs := make(chan error, 2)
+		for i := 0; i < 2; i++ {
+			go func() {
+				_, err := svc2.RunOnce(context.Background())
+				errs <- err
+			}()
+		}
+		for i := 0; i < 2; i++ {
+			if err := <-errs; err != nil {
+				t.Fatalf("并发 RunOnce 应经互斥串行成功，实际报错: %v", err)
+			}
+		}
+		entries, _ := os.ReadDir(dir2)
+		for _, e := range entries {
+			if len(e.Name()) >= 12 && e.Name()[:12] == ".tmp-backup-" {
+				t.Fatalf("完成后不应残留临时备份目录: %s", e.Name())
+			}
+		}
+	})
+
+	t.Run("启动补备检查", func(t *testing.T) {
+		appFiles := func(dir string) []string {
+			fs, _ := filepath.Glob(filepath.Join(dir, "app-*.db"))
+			return fs
+		}
+		// 轮询直到找到新落位（非预造文件）且能作为 SQLite 打开查到 t 表数据的新快照，再取消 ctx，不靠固定 sleep 猜收尾
+		waitNewSnap := func(dir, preName string) (string, bool) {
+			deadline := time.Now().Add(4 * time.Second)
+			for time.Now().Before(deadline) {
+				for _, p := range appFiles(dir) {
+					if filepath.Base(p) == preName {
+						continue
+					}
+					snap, err := sql.Open("sqlite", "file:"+p+"?mode=ro")
+					if err != nil {
+						continue
+					}
+					var v string
+					qerr := snap.QueryRow(`SELECT v FROM t WHERE id=1`).Scan(&v)
+					snap.Close()
+					if qerr == nil && v == "hello" {
+						return filepath.Base(p), true
+					}
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			return "", false
+		}
+
+		// 新鲜常规备份：不在启动时立即补跑，而是在 latest+interval 到期点触发下一轮
+		t.Run("新鲜备份按剩余周期到期", func(t *testing.T) {
+			d2 := openFileDB(t)
+			dir2 := t.TempDir()
+			pre := "app-20261224-090000.db"
+			touchFake(t, dir2, pre)
+			now := time.Now()
+			if err := os.Chtimes(filepath.Join(dir2, pre), now, now); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			svc2 := backup.New(d2, dir2, 10, 700*time.Millisecond)
+			svc2.CatchupDelay = 0
+			startAt := time.Now()
+			svc2.Start(ctx)
+			time.Sleep(120 * time.Millisecond) // 远早于 700ms 到期点
+			if got := len(appFiles(dir2)); got != 1 {
+				t.Fatalf("新鲜备份未到期不应提前补跑，app 文件数=%d", got)
+			}
+			name, ok := waitNewSnap(dir2, pre)
+			cancel()
+			if !ok {
+				t.Fatal("到 latest+interval 后应自动触发下一次备份")
+			}
+			if elapsed := time.Since(startAt); elapsed < 600*time.Millisecond {
+				t.Fatalf("下一次备份不应早于最近备份 mtime+interval 太多，实际仅等待 %v（文件 %s）", elapsed, name)
+			}
+		})
+
+		// 应触发启动补备的四类目录形态：过期、仅有迁移快照、新鲜空壳文件（0B）、非标准文件名残留
+		cases := []struct {
+			name   string
+			preApp string
+			mtime  time.Time
+			empty  bool
+			extra  string
+		}{
+			{"过期常规备份", "app-20261220-000000.db", time.Now().Add(-2 * time.Hour), false, ""},
+			{"仅有迁移快照无常规", "", time.Time{}, false, "premigrate-0042-20261224.db"},
+			{"新鲜空壳常规文件不抑制", "app-20261224-090000.db", time.Now(), true, ""},
+			{"非标准文件名残留不抑制", "app-corrupt.db", time.Now(), false, ""},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				d2 := openFileDB(t)
+				dir2 := t.TempDir()
+				if tc.preApp != "" {
+					fp := filepath.Join(dir2, tc.preApp)
+					if tc.empty {
+						if err := os.WriteFile(fp, nil, 0o644); err != nil {
+							t.Fatal(err)
+						}
+					} else {
+						touchFake(t, dir2, tc.preApp)
+					}
+					if err := os.Chtimes(fp, tc.mtime, tc.mtime); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc.extra != "" {
+					touchFake(t, dir2, tc.extra)
+				}
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				svc2 := backup.New(d2, dir2, 10, time.Hour)
+				svc2.CatchupDelay = 0
+				svc2.Start(ctx)
+				_, ok := waitNewSnap(dir2, tc.preApp)
+				cancel()
+				if !ok {
+					t.Fatalf("%s 场景应触发启动补跑并生成可查询快照", tc.name)
+				}
+			})
+		}
+	})
 }
 
 // TestPruneAppKeep app-*.db 只留最近 keep 份（按文件名≈时间序），premigrate- 不受影响。

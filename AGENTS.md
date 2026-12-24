@@ -53,7 +53,7 @@ scanfix 是 VOD-SCAN 扫描修复协作平台，把以下流程搬到线上：
 - `tokens`：我方运维自动化 token，role 必须为 `admin`，不走 DB 用户停用/改密语义。
 - `git`：GitCode 用户名/token、mirror 目录、partial clone 的 `blob_filter`（默认 `blob:limit=1m`，`off` 禁用）。
 - `sync`：周期/每日定点同步、单轮超时、并发、commit 排除与作者白名单、全分支增量、PR 自动拉取与归组、组织自动发现。**PR 独立定时拉取 `pr_pull_times`**（HH:MM 列表，空=仅随全量同步；样例为 08:05~22:05 每小时一次，与全量同步 02:30 解耦）。
-- `opencode`：历史名称保留；实际可配置多个 pi/opencode CLI 后端，支持 `fallback` 或 `roundrobin`。样例为 kimi-for-coding 主、volceapi 备。
+- `opencode`：历史名称保留；实际可配置多个 pi/opencode CLI 后端，支持 `fallback` 或 `roundrobin`。样例与生产均为 `volceapi` 单后端（`deepseek-v4.1-flash`，走 pi CLI；`kimi-for-coding` 模型已于 12-18 退休移除）。生产服务器 pi 1.11.0 + Node v22.24.0，provider `volceapi`（`anthropic-messages`）在 `/home/admin/.pi/agent/models.json` 配置。
 - `aggregate`：commit 修复组的时间窗、文件 Jaccard 和标题相似度阈值，默认 72h / 0.5 / 0.7。
 
 ### 启动与后台任务
@@ -63,7 +63,7 @@ scanfix 是 VOD-SCAN 扫描修复协作平台，把以下流程搬到线上：
 1. `config.Load` 读取并校验配置。
 2. `db.Open` 建目录、启用 SQLite 参数、执行 schema，并应用未登记迁移；每条待应用迁移前尝试 `VACUUM INTO` 快照。
 3. 重置进程重启前遗留的预审/同步中状态；必要时迁入账号种子，并拒绝在无可用账号时启动。
-4. 创建 store/auth/backup，启动定时 `VACUUM INTO` 备份。
+4. 创建 store/auth/backup，启动定时 `VACUUM INTO` 备份（写临时目录后原子 rename，互斥串行；启动延迟 2 分钟后按最新常规 `app-*.db` mtime+周期精确排程，超期/缺失立即补跑、失败 15 分钟重试，避免 NewTicker 被重启清零导致备份断档）。
 5. 装配 git mirror 同步器、parser、commit 聚合器、pi 预审器；全量顺序为 **存量库同步更新 mirror → `DiscoverBatches` 自动发现 → 新批次库当轮补同步 → 末尾 PR 拉取/AI 并组（AfterSync）**，另有 PR 独立时点调度。
 6. 创建 API/SPA server；创建并注入 `exporttask.Worker`，恢复/清理导出任务并启动单 worker 队列。
 7. 按需准备自签名 TLS 证书，启动 HTTP/HTTPS 和可选跳转端口；收到信号后优雅关闭。
@@ -139,7 +139,7 @@ export_tasks / ai_merge_verdicts / audit_log / schema_migrations
 - 删除 PR 时，若组内无其他存活 PR：未确认组连组软删，已确认组回退修复中，并记录审计。
 - 白盒 L0/L1/L2 来自开发人工选择的 `dev_severity`，不是 Finding 原始字段；黑盒 level 才是扫描产物字段。
 - 删库/删批必须走 `store.cascadeDeleteBatches` 所在单事务级联软删，覆盖轮次、附件、链接、验收、反馈等子数据；删除默认验收批次会把 `libraries.default_batch_id` 置空。
-- 统计归因存业务表 `*_by/*_at`，不能依赖可清理的审计表；自动拉取 PR 的“录入产出”归 PR 作者；成员统计支持开发/测试/双角色视图。统计页四个漏斗、成员产出、按库矩阵共用归属方/类型/标签/开发/测试责任人筛选，后端与原可见库求交集，空匹配返回零统计；Excel 导出仍只按原归属方口径。工作台进度用条件聚合（问题一次、每类用例一次）。进度/概览/漏斗/成员统计及**项目验收主列表 `/api/acceptance`**有 API 5 秒短缓存（scope+筛选为 key；`cachedValue` 带 single-flight），业务写后主动失效，后台直写最多延迟 5 秒；改统计逻辑时注意缓存语义。
+- 统计归因存业务表 `*_by/*_at`，不能依赖可清理的审计表；自动拉取 PR 的“录入产出”归 PR 作者；成员统计支持开发/测试/双角色视图。统计页四个漏斗、成员产出、按库矩阵共用归属方/类型/标签/开发/测试责任人筛选，后端与原可见库求交集，空匹配返回零统计；Excel 导出仍只按原归属方口径。工作台进度用条件聚合（问题一次、每类用例一次）。进度/概览/漏斗/成员统计及**项目验收主列表 `/api/acceptance`**有 API 5 秒短缓存（scope+筛选为 key；`cachedValue` 带 single-flight），业务写后主动失效，重算正常时后台直写最多延迟 5 秒；重算失败/超时（10s）时降级返回同代次旧缓存并刷新服务时间，但距原始成功加载超过 5 分钟（`responseCacheMaxStale`）或发生业务写失效（清 map+epoch++）则不再兜底。改统计逻辑时注意缓存语义。
 - 待办中心（`internal/store/todo.go`，迁移 0033）：状态驱动，**无定时任务、读时重算**，失败降级读物化 `todo_items` 表；任何业务写后主动失效（处理完刷新即消，后台直写最多延迟 5 秒）。**归属=库开发/测试责任人，未指派或无法匹配活跃账号的库完全不产生普通待办（不兜底）**。生效类型 D2 修复未启动 / D3 用例开发确认 / D4 修复组待确认 / D5 复核失败 / D6 原库回退 / T1 用例待执行 / T2 轮次待复核 / R1 PR 待评审（reviewer 未指派归 admin）/ R2 账号申请，以及反馈 F1/F2；D1/T3/R3/A1 已裁剪、存量自动消除，勿重新引入。读端点强制本人；admin 可调 `/api/admin/todos/run` 手动全量补算。`RefreshUserTodos` 按当前用户归属库在 SQL 过滤生成候选（`todoCandidates(..., onlyUser)`，只回传本人相关行与本人有效问题的链；`onlyUser=""` 为 admin 全量 `ComputeTodos`），量大类型下推库过滤，R2/F1/F2 小集合留在 Go 侧过滤；**传给 `applyTodoType` 前必须按 `c.username==username` 兜底过滤本人**（R2/F1/F2 未下推 SQL，混入他人 username 会撞 `dedup_key` 唯一索引）。链加载 `loadChainsBatch` 最新 PR 用预建「组→最新 PR」map 查，**禁止按问题循环全量 PR（O(N×M) 曾单次吃 1.5s CPU，同时拖慢漏斗）**。本人读时重算的归属解析器（别名表）与库信息由 `loadTodoBaseLocked` 做 5s 只读快照共享（随 `todoFresh` 同步失效；**`ComputeTodos` 全量补算不用快照，每次实时取最新库归属**），别名查询在 `newTodoAssigner` 内一条 SQL 批量取最新（不再逐用户调 `UserDisplayName` 全表扫 `account_requests`）；R1 统一排除已软删库上的孤儿 PR。先在库外读快照算差集，**无增/改/消不开写事务**；`last_seen_at` 最多每小时刷新一次，标题/链接/状态变化仍立即写；写锁冲突经 `store.RetryBusy` 做 2 次尝试退避重试（仅包整体回滚的单事务）。
 - 项目验收（`internal/store/acceptance.go`，迁移 0034+0035+0036+0041，设计见本机 `todo/20261104-acceptance.md`）：库验收状态（`library_acceptances` 1:1，三态 未验收/通过/不通过）与验收问题（`acceptance_issues`）均挂**库**不挂批次。**编辑=admin/我方 test（`canManageAcceptance`，不走 CanWriteLibrary）；vendor_admin 本方库只读；vendor dev/test 也只读本方库并可导出，无编辑按钮、写仍 403**。置「通过」自动记验收人/时间，改回其他态清空；已通过的库仍可记录问题或打回。问题闭环不单独记人/时间（闭环变化即刷 updated_at/updated_by）。问题带 `issue_type`（交付件问题/用例问题）；用例问题另带分支/demo/用例编号，均存文本，批次删除不影响历史，最终类型非用例问题时后端自动清空三者。**验收判定 `verdict=是问题|非问题`、理由 `verdict_note`**：非问题理由必填并自动 `closed=1`，改回是问题自动 `closed=0`；非问题不计入问题总数、未闭环数和验收阻塞，但列表全部展示。非问题行只保留编辑/删除，所有改判经编辑表单完成，不另设按钮。admin 可批量指派测试验收人（`assignee`），指派独立于验收动作；「验收人」统一口径为指派优先、回退实际验收人。默认验收批次属库元数据，在「库与批次」页人工确认；未设置时前端按 确认数>批次日期>四类完整 挑显示候选并提示未确认。验收页主列表库为行，钻取 `#/acceptance/{libId}`，首次进入默认筛选标签「第一批」；导出行=库×问题，无问题库补空行。
 - 验收反馈与复核（`internal/store/feedback.go`，迁移 0037，设计文档不随公开仓库发布）：统一叫「反馈」，对象为库/验收问题；库级列表只含未关联问题的综合反馈，问题关联反馈只在对应问题详情展示。主题按最新更新时间降序，`feedback_no` 为库内创建序号。供应商对应责任人、vendor_admin 可提交和回复，admin/我方 test 可要求补充和完成复核。状态仅 待复核/待供应商反馈/已复核，消息只追加不可编辑删除，复核不自动改验收问题闭环或库验收状态。验收问题详情路由 `#/acceptance/{libId}/issues/{issueId}`；反馈图片用 `owner_type='feedback_message'`。F1=待复核（仅 admin/平台 test，动态读 指派的平台验收人→实际平台验收人→admin，历史反馈随改派迁移，**禁止回退供应商 test_owner**）；F2=待供应商补充（最近供应商作者→按作者角色回退库 dev/test 责任人→本方管理员）。创建/回复/复核审计必须带正文与关联对象。

@@ -75,28 +75,13 @@
     "debounce_minutes": 10,
     "backends": [
       {
-        "name": "pi-kimi",
-        "bin": "pi",
-        "args": [
-          "--provider",
-          "kimi-for-coding",
-          "--model",
-          "kimi-for-coding",
-          "-p",
-          "--no-session",
-          "--no-tools",
-          "--thinking",
-          "off"
-        ]
-      },
-      {
         "name": "pi-volce",
         "bin": "pi",
         "args": [
           "--provider",
           "volceapi",
           "--model",
-          "glm-5.2",
+          "deepseek-v4.1-flash",
           "-p",
           "--no-session",
           "--no-tools",

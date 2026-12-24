@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"scanfix/internal/config"
 	"scanfix/internal/gitfetch"
@@ -50,9 +51,9 @@ type Prechecker struct {
 	mergeMu sync.Mutex    // AI 同修复并组全局互斥（手动/自动入口共用，TryLock 模式撞锁即拒）
 
 	// 测试注入点（仅单测设置；nil=走生产实现）。AI 并组链路用：避免真实 AI 子进程与 GitCode 网络。
-	runJSONForTest     func(ctx context.Context, prompt string, v any) error                    // 替代 RunJSON
-	prBodyForTest      func(ctx context.Context, owner, repo string, num int) (string, error)   // 替代 Client.PRBody
-	mergeGroupsForTest func(ctx context.Context, targetID, sourceID string) (bool, error)       // 替代 MergeGroupInto
+	runJSONForTest     func(ctx context.Context, prompt string, v any) error                  // 替代 RunJSON
+	prBodyForTest      func(ctx context.Context, owner, repo string, num int) (string, error) // 替代 Client.PRBody
+	mergeGroupsForTest func(ctx context.Context, targetID, sourceID string) (bool, error)     // 替代 MergeGroupInto
 }
 
 type queuedGroup struct {
@@ -396,18 +397,63 @@ func (p *Prechecker) RunJSON(ctx context.Context, prompt string, v any) error {
 		out, err := exec.CommandContext(ctxB, b.Bin, args...).CombinedOutput()
 		cancel()
 		if err != nil {
-			slog.Error("AI 判定后端失败，尝试降级", "backend", b.Name, "err", err.Error())
-			errs = append(errs, b.Name+": "+err.Error())
+			msg := fmt.Sprintf("执行失败: %v", err)
+			if tail := outputTail(out, errorTailMaxRunes); tail != "" {
+				msg += "，输出尾部: " + tail
+			}
+			slog.Error("AI 判定后端失败，尝试降级", "backend", b.Name, "err", msg)
+			errs = append(errs, b.Name+": "+msg)
 			continue
 		}
 		if err := ParseJSONOutput(string(out), v); err != nil {
-			slog.Error("AI 判定输出解析失败，尝试降级", "backend", b.Name, "err", err.Error())
-			errs = append(errs, b.Name+": 输出解析失败")
+			msg := err.Error()
+			if tail := outputTail(out, errorTailMaxRunes); tail != "" {
+				msg += "，输出尾部: " + tail
+			}
+			slog.Error("AI 判定输出解析失败，尝试降级", "backend", b.Name, "err", msg)
+			errs = append(errs, b.Name+": 输出解析失败（"+msg+"）")
 			continue
 		}
 		return nil
 	}
 	return fmt.Errorf("全部后端失败: %s", strings.Join(errs, " | "))
+}
+
+const errorTailMaxRunes = 300
+
+// outputTail 提取子进程输出末尾摘要（压缩空白、剥离 ESC/控制/双向格式字符、按 rune 截断），供失败日志定位原因。
+// 只截取末尾 maxRunes*4 字节窗口处理：CLI 异常刷出数百 MB 输出时内存开销仍固定在 KB 级，不会放大故障内存峰值。
+func outputTail(out []byte, maxRunes int) string {
+	if maxRunes <= 0 || len(out) == 0 {
+		return ""
+	}
+	b := out
+	if len(b) > maxRunes*4 {
+		b = b[len(b)-maxRunes*4:]
+	}
+	var sb strings.Builder
+	sb.Grow(len(b))
+	prevSpace := true // 开头空白不落盘
+	for _, r := range string(b) {
+		switch {
+		case unicode.IsSpace(r):
+			if !prevSpace {
+				sb.WriteByte(' ')
+				prevSpace = true
+			}
+		case unicode.IsControl(r) || unicode.In(r, unicode.Cf):
+			continue
+		default:
+			sb.WriteRune(r)
+			prevSpace = false
+		}
+	}
+	s := strings.TrimRight(sb.String(), " ")
+	r := []rune(s)
+	if len(r) > maxRunes {
+		r = r[len(r)-maxRunes:]
+	}
+	return string(r)
 }
 
 // ParseJSONOutput 容错解析 AI 输出中的首个完整 JSON 对象（导出供复用）。
@@ -472,10 +518,16 @@ func (p *Prechecker) runBackend(ctx context.Context, b config.PrecheckBackend, p
 	out, err := cmd.CombinedOutput()
 	raw := string(out)
 	if err != nil {
+		if tail := outputTail(out, errorTailMaxRunes); tail != "" {
+			return nil, raw, fmt.Errorf("%s 执行失败: %w，输出尾部: %s", b.Bin, err, tail)
+		}
 		return nil, raw, fmt.Errorf("%s 执行失败: %w", b.Bin, err)
 	}
 	res, err := parseOutput(raw)
 	if err != nil {
+		if tail := outputTail(out, errorTailMaxRunes); tail != "" {
+			return nil, raw, fmt.Errorf("%w，输出尾部: %s", err, tail)
+		}
 		return nil, raw, err
 	}
 	return res, raw, nil

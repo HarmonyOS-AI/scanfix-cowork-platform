@@ -9,22 +9,26 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
 // Service 备份服务。
 type Service struct {
-	db       *sql.DB
-	dir      string
-	keep     int
-	interval time.Duration
+	db           *sql.DB
+	dir          string
+	keep         int
+	interval     time.Duration
+	mu           sync.Mutex    // 串行化手动/定时/补跑备份，防同秒文件名冲突
+	CatchupDelay time.Duration // 启动后首次备份检查延迟（避开启动同步高峰），默认 2 分钟；测试可改小
 }
 
 // New 创建备份服务。
 func New(db *sql.DB, dir string, keep int, interval time.Duration) *Service {
-	return &Service{db: db, dir: dir, keep: keep, interval: interval}
+	return &Service{db: db, dir: dir, keep: keep, interval: interval, CatchupDelay: 2 * time.Minute}
 }
 
 // FileInfo 备份文件信息。
@@ -34,42 +38,96 @@ type FileInfo struct {
 	ModTime int64  `json:"mod_time"` // Unix 秒时间戳
 }
 
+// appFileRe 严格常规备份文件名；临时文件、非标准残留与 premigrate-* 均不算常规备份。
+var appFileRe = regexp.MustCompile(`^app-\d{8}-\d{6}\.db$`)
+
+// backupRetryInterval 备份失败后重试间隔（不空等满 24h 周期）。
+const backupRetryInterval = 15 * time.Minute
+
 // RunOnce 执行一次备份，返回生成的 .db 文件名。
+// 先写同文件系统临时目录、VACUUM INTO 成功后原子 Rename 落位：进程中断或失败只留临时目录并被清理，
+// 不会以 app-*.db 名义留下半成品抑制后续补备或被 List 当成可用快照下载。
 func (s *Service) RunOnce(ctx context.Context) (dbName string, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if err = os.MkdirAll(s.dir, 0o755); err != nil {
 		return "", err
 	}
+	tmpDir, err := os.MkdirTemp(s.dir, ".tmp-backup-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(tmpDir)
+
 	ts := time.Now().Format("20060102-150405")
 	dbName = "app-" + ts + ".db"
-	dbPath := filepath.Join(s.dir, dbName)
-	if _, err = s.db.ExecContext(ctx, `VACUUM INTO ?`, dbPath); err != nil {
+	tmpPath := filepath.Join(tmpDir, dbName)
+	if _, err = s.db.ExecContext(ctx, `VACUUM INTO ?`, tmpPath); err != nil {
 		return "", fmt.Errorf("VACUUM INTO 失败: %w", err)
+	}
+	if err = os.Rename(tmpPath, filepath.Join(s.dir, dbName)); err != nil {
+		return "", fmt.Errorf("备份落位改名失败: %w", err)
 	}
 	s.prune()
 	return dbName, nil
 }
 
-// Start 启动定时备份 goroutine。
+// Start 启动定时备份 goroutine。单 timer 循环：启动先延迟 CatchupDelay 避开启动高峰，
+// 之后按最新常规备份 mtime + interval 计算下次到期点（未到期精确等待剩余时长，不随重启漂移）；
+// 超期/缺失立即补跑，成功后间隔 interval 再跑，失败 15 分钟后重试。这样即使 24h 内频繁重启也不会备份断档。
 func (s *Service) Start(ctx context.Context) {
 	if s.interval <= 0 {
 		return
 	}
+	delay := s.CatchupDelay
+	if delay < 0 {
+		delay = 0
+	}
 	go func() {
-		t := time.NewTicker(s.interval)
-		defer t.Stop()
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case <-t.C:
+			case <-timer.C:
+			}
+			now := time.Now()
+			latest := s.latestAppModTime()
+			var wait time.Duration
+			if !latest.IsZero() && now.Sub(latest) < s.interval {
+				wait = s.interval - now.Sub(latest)
+			} else {
 				if dbn, err := s.RunOnce(ctx); err != nil {
 					slog.Error("定时备份失败", "err", err.Error())
+					wait = backupRetryInterval
 				} else {
 					slog.Info("定时备份完成", "db", dbn)
+					wait = s.interval
 				}
 			}
+			timer.Reset(wait)
 		}
 	}()
+}
+
+// latestAppModTime 最新有效常规 app-*.db（严格文件名且非空）的 mtime；premigrate-* 迁移快照不计入。
+func (s *Service) latestAppModTime() time.Time {
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		return time.Time{}
+	}
+	var latest time.Time
+	for _, e := range entries {
+		if e.IsDir() || !appFileRe.MatchString(e.Name()) {
+			continue
+		}
+		info, err := e.Info()
+		if err == nil && info.Size() > 0 && info.ModTime().After(latest) {
+			latest = info.ModTime()
+		}
+	}
+	return latest
 }
 
 // List 列出备份文件（按名倒序，新在前）。

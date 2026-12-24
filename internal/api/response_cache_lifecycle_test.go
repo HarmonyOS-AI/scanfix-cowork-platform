@@ -21,8 +21,11 @@ func TestResponseCacheExpiryAndCapacity(t *testing.T) {
 	if _, err := s.cachedValue(ctx, "new", 10*time.Millisecond, load("new")); err != nil {
 		t.Fatal(err)
 	}
-	if len(s.responseCache) != 1 {
-		t.Fatalf("过期项应被清理，缓存键数=%d", len(s.responseCache))
+	if len(s.responseCache) != 2 {
+		t.Fatalf("过期项应保留作旧值兜底（重算失败时使用），缓存键数=%d", len(s.responseCache))
+	}
+	if _, ok := s.responseCache["expired"]; !ok {
+		t.Fatal("过期项在容量未超限时必须保留作旧值兜底")
 	}
 
 	for i := 0; i < 130; i++ {
