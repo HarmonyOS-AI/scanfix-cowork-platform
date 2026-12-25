@@ -120,6 +120,7 @@ function makeSandbox(overrides = {}) {
     document: { getElementById: () => null },
     URLSearchParams, // node 内置全局，沙盒需显式注入
     apiPost: async () => ({ types: [] }),
+    waitForServiceReady: async () => false, // 默认不进入长等待；升级过渡用例会显式覆盖
     tag: (cls, text) => `<span class="tag ${cls}">${text}</span>`,
     ...overrides,
   });
@@ -1160,7 +1161,7 @@ test('编辑验收问题保存：真实执行确认拦截与正常保存，不�
   assert.deepEqual(await run(true), { puts: 1, confirms: 1 });
 });
 
-test('API 401 错误保留状态码，导出预检不会误报已下载', async () => {
+test('API 401 状态码与升级过渡恢复：GET 断网/503 自动恢复重试、写请求绝不重放、不重登不丢页', async () => {
   const box = makeSandbox({
     me: { username: 'admin' },
     fetch: async () => ({ status: 401, ok: false, json: async () => ({}) }),
@@ -1169,6 +1170,160 @@ test('API 401 错误保留状态码，导出预检不会误报已下载', async 
   await vm.runInContext('__f.api("/x").catch((e) => { globalThis._err = e; })', box);
   assert.equal(vm.runInContext('_err.status', box), 401);
   assert.equal(vm.runInContext('me', box), null);
+
+  // 场景 1：GET 遇到进程替换 connection refused（fetch reject）→ 等恢复后自动重发成功，不触发 401/showLogin、不刷新路由
+  let netCalls = 0, netWaits = 0, netShowLogin = 0;
+  const getBox = makeSandbox({
+    me: { username: 'admin' },
+    fetch: async () => {
+      netCalls++;
+      if (netCalls === 1) throw new TypeError('fetch failed');
+      return { status: 200, ok: true, json: async () => ({ ok: true, n: 42 }) };
+    },
+    waitForServiceReady: async () => { netWaits++; return true; },
+    showLogin: () => { netShowLogin++; },
+  });
+  const got = await getBox.__f.api('/api/items');
+  assert.equal(got.n, 42);
+  assert.equal(netCalls, 2, 'GET 应在恢复后重发一次');
+  assert.equal(netWaits, 1, '应进入一次升级恢复等待');
+  assert.equal(netShowLogin, 0, '升级断网不应触发登录页');
+
+  // 场景 2：GET 收到「非应用错误体」的 503（如代理网关页/空体）→ 进入升级恢复并自动重试
+  let s503Calls = 0;
+  const b503 = makeSandbox({
+    me: { username: 'admin' },
+    fetch: async () => {
+      s503Calls++;
+      return s503Calls === 1
+        ? { status: 503, ok: false, json: async () => { throw new SyntaxError('not json'); } }
+        : { status: 200, ok: true, json: async () => ({ recovered: 1 }) };
+    },
+    waitForServiceReady: async () => true,
+  });
+  const r503 = await b503.__f.api('/api/items');
+  assert.equal(r503.recovered, 1);
+  assert.equal(s503Calls, 2);
+
+  // 场景 2b（防误判）：业务自身的 JSON 503（如 SQLITE_BUSY「数据库正忙」）与 502（如上游拉取失败）
+  // 绝不弹升级遮罩、绝不重试、完整保留后端原文错误与状态码
+  for (const tc of [
+    { status: 503, text: '数据库正忙，请稍后重试' },
+    { status: 502, text: '拉取 PR commits 失败: timeout' },
+  ]) {
+    let bizCalls = 0, bizWaits = 0;
+    const bBiz = makeSandbox({
+      me: { username: 'admin' },
+      fetch: async () => { bizCalls++; return { status: tc.status, ok: false, statusText: '', json: async () => ({ error: tc.text }) }; },
+      waitForServiceReady: async () => { bizWaits++; return true; },
+    });
+    let bErr = null;
+    await bBiz.__f.api('/api/busy').catch((e) => { bErr = e; });
+    assert.ok(bErr && bErr.message === tc.text, `${tc.status}: 必须原样透出业务错误文案，不得吞成升级提示`);
+    assert.equal(bErr.status, tc.status);
+    assert.equal(bErr.transient, undefined, '业务错误不得打 transient 标记');
+    assert.equal(bizWaits, 0, '业务 503/502 不得触发升级恢复遮罩');
+    assert.equal(bizCalls, 1, '业务 503/502 不得放大重试请求');
+
+    // 业务 503 写请求同理：直接报「数据库正忙」，不误导为「未确认送达」
+    let wWaits = 0;
+    const bBizW = makeSandbox({
+      me: { username: 'admin' },
+      fetch: async () => ({ status: 503, ok: false, json: async () => ({ error: tc.text }) }),
+      waitForServiceReady: async () => { wWaits++; return true; },
+    });
+    let wErr = null;
+    await bBizW.__f.api('/api/confirm', { method: 'PUT', body: '{}' }).catch((e) => { wErr = e; });
+    assert.equal(wErr.message, tc.text);
+    assert.equal(wWaits, 0, '业务 503 写请求也不得弹升级遮罩');
+  }
+
+  // 场景 3：非 GET（写操作）断网/网关 503 → 即使服务已恢复也绝不自动重放，抛 transient 错误让用户手动重试
+  for (const mode of ['net', 503]) {
+    let putCalls = 0;
+    const putBox = makeSandbox({
+      me: { username: 'admin' },
+      fetch: async () => {
+        putCalls++;
+        if (mode === 'net') throw new TypeError('socket hang up');
+        return { status: 503, ok: false, json: async () => ({}) };
+      },
+      waitForServiceReady: async () => true, // 服务已恢复，也不得自动重发写请求
+    });
+    let caught = null;
+    await putBox.__f.api('/api/confirm', { method: 'PUT', body: '{}' }).catch((e) => { caught = e; });
+    assert.ok(caught && caught.transient === true, `${mode}: 写失败应抛 transient 标记`);
+    assert.equal(putCalls, 1, `${mode}: 写请求严禁自动重放`);
+    assert.ok(caught.message.includes('内容已保留'), `${mode}: 提示语应告知内容已保留`);
+  }
+
+  // 场景 4：等待超时未恢复 → 不再盲目重试，GET 也抛 transient 由调用方处理
+  let timeoutCalls = 0;
+  const tBox = makeSandbox({
+    me: { username: 'admin' },
+    fetch: async () => { timeoutCalls++; throw new TypeError('fetch failed'); },
+    waitForServiceReady: async () => false,
+  });
+  let tErr = null;
+  await tBox.__f.api('/api/items').catch((e) => { tErr = e; });
+  assert.ok(tErr && tErr.transient === true && timeoutCalls === 1, '超时未恢复不应重发原请求');
+
+  // 场景 5：真实 waitForServiceReady + 遮罩函数（沙盒执行真实源码）：并发单飞共享、健康恢复关闭遮罩、超时退出
+  const els = {};
+  const maskEl = () => ({
+    id: 'upgradeMask', innerHTML: '',
+    cls: new Set(),
+    classList: { add: (c) => maskElCls.add(c), remove: (c) => maskElCls.delete(c) },
+  });
+  const maskElCls = new Set();
+  const elObj = maskEl();
+  const elapsedStub = { textContent: '0' };
+  let healthCalls = 0;
+  let healthHealthyAfter = 3; // 第 3 次探测恢复健康
+  const uBox = vm.createContext({
+    Date, setTimeout, clearTimeout, setInterval, clearInterval, AbortController, console,
+    fetch: async () => {
+      healthCalls++;
+      const ok = healthCalls >= healthHealthyAfter;
+      return { ok, json: async () => ({ status: ok ? 'ok' : 'starting' }) };
+    },
+    document: {
+      getElementById: (id) => (id === 'upgradeMask' ? (els.upgradeMask || null) : (id === 'upgradeElapsed' ? elapsedStub : null)),
+      createElement: () => elObj,
+      body: { appendChild: (n) => { els[n.id] = n; } },
+    },
+  });
+  const upgSrc = [
+    extractLine(SRC, 'const UPGRADE_MAX_WAIT_MS ='),
+    extractLine(SRC, 'let _upgWaitPromise ='),
+    extractLine(SRC, 'let _upgTimer ='),
+    extractFn(SRC, 'function showUpgradeOverlay('),
+    extractFn(SRC, 'function hideUpgradeOverlay('),
+    extractFn(SRC, 'function dismissUpgradeOverlay('),
+    extractFn(SRC, 'async function probeHealthOnce('),
+    extractFn(SRC, 'function waitForServiceReady('),
+  ].join('\n');
+  vm.runInContext(upgSrc + '\nglobalThis.runWait = waitForServiceReady;', uBox);
+  const [rA, rB] = await Promise.all([uBox.runWait(5000), uBox.runWait(5000)]);
+  assert.equal(rA, true);
+  assert.equal(rB, true);
+  assert.equal(healthCalls, 3, '并发两个等待必须单飞共享同一次探测循环');
+  assert.ok(!maskElCls.has('show'), '恢复后遮罩必须关闭');
+  assert.ok(els.upgradeMask.innerHTML.includes('平台正在升级或重启'), '遮罩文案应说明升级/重启');
+
+  // 二次展示复用旧 DOM 时秒数必须先归零（不闪出上次累计秒数）
+  elapsedStub.textContent = '37';
+  healthHealthyAfter = healthCalls + 1;
+  assert.equal(await uBox.runWait(5000), true);
+  assert.equal(elapsedStub.textContent, '0', '第二次展示遮罩应立即把秒数重置为 0');
+
+  // 超时分支：健康检查始终失败，在有限时间内退出且收起遮罩
+  healthHealthyAfter = 1e9;
+  const healthBefore = healthCalls;
+  const timedOut = await uBox.runWait(700);
+  assert.equal(timedOut, false, '持续不可达超过 maxWaitMs 应返回 false');
+  assert.ok(healthCalls - healthBefore >= 1, '超时前至少探测过一次');
+  assert.ok(!maskElCls.has('show'), '超时退出后也不遗留遮罩');
 });
 
 test('更新验收情况：此前验收人与当前操作人不一致时增强提醒', () => {

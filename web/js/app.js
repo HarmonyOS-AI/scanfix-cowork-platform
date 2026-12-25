@@ -17,19 +17,124 @@ function apiTodo(path, force = false) {
   return promise;
 }
 
+// ---------- 升级过渡态：请求遇连接失败 / 502 / 503 / 504 时保留当前页与未提交表单，自动探测恢复 ----------
+// 最长自动等待 3 分钟（覆盖常规重启与短时迁移）
+const UPGRADE_MAX_WAIT_MS = 180000;
+// 单飞：并发请求共用同一次恢复等待，避免遮罩叠罗汉与探测风暴
+let _upgWaitPromise = null;
+let _upgTimer = null;
+
+function showUpgradeOverlay() {
+  let el = document.getElementById('upgradeMask');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'upgradeMask';
+    el.className = 'upgrade-mask';
+    el.innerHTML = `<div class="upgrade-card" role="status" aria-live="polite">
+      <div class="upgrade-spin"></div>
+      <div class="upgrade-title">平台正在升级或重启</div>
+      <div class="upgrade-desc">服务暂时未响应，正在自动等待恢复，请稍候…</div>
+      <div class="upgrade-sub">当前页面和已填写未提交的内容已为您保留，请勿重复提交。</div>
+      <div class="upgrade-foot">已等待 <span id="upgradeElapsed">0</span> 秒
+        <button class="btn btn-sm" style="margin-left:12px" onclick="dismissUpgradeOverlay()">收起提示</button></div>
+    </div>`;
+    document.body.appendChild(el);
+  }
+  const prev = document.getElementById('upgradeElapsed');
+  if (prev) prev.textContent = '0'; // 复用旧 DOM 时先归零秒数，避免闪出上次的累计秒数
+  el.classList.add('show');
+  const t0 = Date.now();
+  if (_upgTimer) clearInterval(_upgTimer);
+  _upgTimer = setInterval(() => {
+    const s = document.getElementById('upgradeElapsed');
+    if (s) s.textContent = String(Math.floor((Date.now() - t0) / 1000));
+  }, 1000);
+}
+
+function hideUpgradeOverlay() {
+  if (_upgTimer) { clearInterval(_upgTimer); _upgTimer = null; }
+  const el = document.getElementById('upgradeMask');
+  if (el) el.classList.remove('show');
+}
+
+// dismissUpgradeOverlay 只收起当前遮罩显示，后台仍继续等待恢复；恢复后 api 内部自动处理后续重试
+function dismissUpgradeOverlay() { hideUpgradeOverlay(); }
+
+async function probeHealthOnce() {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 4000);
+  try {
+    const r = await fetch('/api/health?ts=' + Date.now(), { cache: 'no-store', credentials: 'same-origin', signal: ctrl.signal });
+    if (!r || !r.ok) return false;
+    const d = await r.json().catch(() => null);
+    return !!(d && d.status === 'ok');
+  } catch { return false; } finally { clearTimeout(timer); }
+}
+
+// waitForServiceReady 显示非破坏性升级遮罩并轮询免登录 /api/health，服务恢复返回 true、超时返回 false。
+// 直接 fetch 而非 api()，避免探测请求自身再递归触发过渡等待。
+function waitForServiceReady(maxWaitMs = UPGRADE_MAX_WAIT_MS) {
+  if (_upgWaitPromise) return _upgWaitPromise;
+  _upgWaitPromise = (async () => {
+    showUpgradeOverlay();
+    const t0 = Date.now();
+    let delay = 500;
+    let ok = false;
+    try {
+      while (Date.now() - t0 < maxWaitMs) {
+        await new Promise((r) => setTimeout(r, delay));
+        delay = Math.min(2000, delay + 500);
+        if (await probeHealthOnce()) { ok = true; break; }
+      }
+    } finally {
+      hideUpgradeOverlay();
+      _upgWaitPromise = null;
+    }
+    return ok;
+  })();
+  return _upgWaitPromise;
+}
+
 async function api(path, opts = {}) {
-  const r = await fetch(path, {
-    headers: { 'Content-Type': 'application/json' },
-    credentials: 'same-origin',
-    ...opts,
-  });
-  if (r.status === 401 && me) { const err = new Error('未登录'); err.status = 401; me = null; showLogin(); throw err; }
-  const data = await r.json().catch(() => ({}));
-  // 首登强制改密：任何业务接口被 403 must_change_pw 拦截时跳改密卡
-  if (r.status === 403 && data.code === 'must_change_pw' && me) { showChpw(); }
-  if (!r.ok) { const err = new Error(data.error || r.statusText); err.status = r.status; throw err; }
-  if ((opts.method || 'GET').toUpperCase() !== 'GET') invalidateTodoCache();
-  return data;
+  const isGet = (opts.method || 'GET').toUpperCase() === 'GET';
+  for (let attempt = 0; ; attempt++) {
+    let r = null;
+    let netErr = false;
+    try {
+      r = await fetch(path, {
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        ...opts,
+      });
+    } catch {
+      netErr = true; // 进程替换瞬间连接拒绝/重置，浏览器 fetch 直接抛异常
+    }
+    const data = netErr ? null : await r.json().catch(() => null);
+    // 业务自身的 writeErr 统一返回 JSON {error: "..."}（如 SQLITE_BUSY 的 503「数据库正忙」、上游失败的 502 等），
+    // 这些绝不能当成升级遮罩重试（否则会吞掉真实原因并对已锁库放大重试）；只有连不上或「无业务 error 体的 502/503/504」
+    // （典型反向代理网关错误页/空响应）才按升级/重启过渡处理。
+    const appErrBody = !!(data && typeof data === 'object' && typeof data.error === 'string');
+    const transient = netErr || ((r.status === 502 || r.status === 503 || r.status === 504) && !appErrBody);
+    if (!transient) {
+      if (r.status === 401 && me) { const err = new Error('未登录'); err.status = 401; me = null; showLogin(); throw err; }
+      const body = (data && typeof data === 'object') ? data : {};
+      // 首登强制改密：任何业务接口被 403 must_change_pw 拦截时跳改密卡
+      if (r.status === 403 && body.code === 'must_change_pw' && me) { showChpw(); }
+      if (!r.ok) { const err = new Error(body.error || r.statusText); err.status = r.status; throw err; }
+      if (!isGet) invalidateTodoCache();
+      return body;
+    }
+    // 进入升级过渡等待：恢复后 GET 幂等可自动重试；写请求绝不自动重放（防重复写入），提示用户手动再点一次
+    const ready = await waitForServiceReady();
+    if (isGet && ready && attempt < 5) continue;
+    const msg = isGet
+      ? '平台升级或重启尚未完成，请稍后刷新页面重试'
+      : '平台升级或网络中断期间本次操作未确认送达，为避免重复提交未自动重发；您填写的内容已保留，恢复后请重新点击保存';
+    const err = new Error(msg);
+    err.status = netErr ? 0 : r.status;
+    err.transient = true;
+    throw err;
+  }
 }
 const apiPut = (p, body) => api(p, { method: 'PUT', body: JSON.stringify(body) });
 const apiPost = (p, body) => api(p, { method: 'POST', body: JSON.stringify(body || {}) });

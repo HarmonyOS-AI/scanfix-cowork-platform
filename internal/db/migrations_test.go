@@ -82,6 +82,27 @@ func TestRunMigrationsIdempotent(t *testing.T) {
 	if err := runMigrations(context.Background(), d, ""); err != nil {
 		t.Fatalf("二次空跑不应报错: %v", err)
 	}
+
+	// 模拟缺 0045 的存量库：只清台账重放 0045 能建出 auth_sessions，二次重放幂等不清空已有会话
+	if _, err := d.Exec(`DROP TABLE auth_sessions; DELETE FROM schema_migrations WHERE id='0045_auth_sessions'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := runMigrations(context.Background(), d, ""); err != nil {
+		t.Fatalf("0045 补跑失败: %v", err)
+	}
+	if _, err := d.Exec(`INSERT INTO auth_sessions(token_hash,username,expires_at) VALUES('h1','dev1',4102444800)`); err != nil {
+		t.Fatalf("0045 建表后不可写: %v", err)
+	}
+	if _, err := d.Exec(`DELETE FROM schema_migrations WHERE id='0045_auth_sessions'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := runMigrations(context.Background(), d, ""); err != nil {
+		t.Fatalf("0045 二次重放失败: %v", err)
+	}
+	var sessCnt int
+	if err := d.QueryRow(`SELECT COUNT(*) FROM auth_sessions WHERE token_hash='h1'`).Scan(&sessCnt); err != nil || sessCnt != 1 {
+		t.Fatalf("0045 重放不应破坏已有会话: cnt=%d err=%v", sessCnt, err)
+	}
 }
 
 func TestExportDownloadedMigrationBackfillsHistory(t *testing.T) {

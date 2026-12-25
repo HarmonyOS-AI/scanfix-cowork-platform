@@ -1030,6 +1030,28 @@ var migrations = []migration{
 			return nil
 		},
 	},
+	{
+		// 登录会话持久化表：解决重启后内存会话清空导致全员掉线的问题（会话只存 SHA-256 哈希）。
+		// 表结构同 schema.sql 末尾（IF NOT EXISTS 幂等；schema.sql 启动先执行，此迁移负责台账登记）。
+		ID: "0045_auth_sessions",
+		Up: func(ctx context.Context, d *sql.DB) error {
+			stmts := []string{
+				`CREATE TABLE IF NOT EXISTS auth_sessions (
+					token_hash TEXT PRIMARY KEY,
+					username   TEXT NOT NULL,
+					expires_at INTEGER NOT NULL,
+					created_at INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+				)`,
+				`CREATE INDEX IF NOT EXISTS ix_auth_sessions_expires ON auth_sessions(expires_at)`,
+			}
+			for _, q := range stmts {
+				if _, err := d.ExecContext(ctx, q); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	},
 }
 
 // runMigrations 按 schema_migrations 台账幂等重放未应用的迁移；迁移前对当前库做 VACUUM INTO 快照。

@@ -56,7 +56,7 @@
 - 账号存 `users`，密码只存 bcrypt 哈希；`org` 区分 ours/vendor，`vendor_id` 绑定供应商。
 - config `users` 仅在用户表为空时播种，已有 DB 用户后不再生效；config `tokens` 仅作我方 admin 运维 token。
 - 登录使用 HttpOnly、SameSite=Lax cookie，HTTPS 或反向代理声明 HTTPS 时增加 Secure。
-- 会话存进程内存并滑动续期；每个请求按 username 回查 DB，停用、改角色和供应商调整即时生效。
+- 会话持久化在 `auth_sessions` 表（仅存 token 的 SHA-256 哈希与 Unix 秒过期时间）+ 内存缓存滑动续期（每 5 分钟节流回写 DB，重启后查表恢复会话，重启不掉登录；登出/停用/过期同步删除持久化行）；每个请求按 username 回查 DB，停用、改角色和供应商调整即时生效。
 - 首登强制改密时只放行 me/logout/change-password。
 - 自己改密验旧密码；admin 可重置任意账号，vendor_admin 可重置本方 dev/test。
 - 账号申请支持我方 admin 和对应供应商 vendor_admin 分通道审批，供应商之间不可见。

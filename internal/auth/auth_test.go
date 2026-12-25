@@ -7,10 +7,13 @@ package auth_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -134,6 +137,60 @@ func TestLoginLogout(t *testing.T) {
 		t.Fatal("未标记首登改密的账号 MustChangePw 应为 false")
 	}
 
+	// 会话持久化跨进程（新 Manager 内存 map 为空、共享同一 SQLite）恢复：重启不掉登录
+	if _, err := s.DB.Exec(`UPDATE auth_sessions SET created_at=12345 WHERE username='dev1'`); err != nil {
+		t.Fatal(err)
+	}
+	mRestart := newManager(t, s, "1h")
+	idAfterRestart := mustResolve(t, mRestart, tok)
+	if idAfterRestart.Username != "dev1" || idAfterRestart.Role != "dev" {
+		t.Fatalf("重启后会话恢复身份不符: %+v", idAfterRestart)
+	}
+	var createdAt int64
+	if err := s.DB.QueryRow(`SELECT created_at FROM auth_sessions WHERE username='dev1'`).Scan(&createdAt); err != nil || createdAt != 12345 {
+		t.Fatalf("upsert 续期回写不应重置 created_at: got=%d err=%v", createdAt, err)
+	}
+	// DB 中只存 SHA-256 哈希（64 hex），不落明文 token（明文 48 hex）
+	var plainCnt, hashCnt int
+	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM auth_sessions WHERE token_hash=?`, tok).Scan(&plainCnt); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM auth_sessions WHERE username='dev1' AND length(token_hash)=64`).Scan(&hashCnt); err != nil {
+		t.Fatal(err)
+	}
+	if plainCnt != 0 || hashCnt != 1 {
+		t.Fatalf("auth_sessions 应只存哈希: plain=%d hash=%d", plainCnt, hashCnt)
+	}
+	// 在另一进程登出后，第三个全新 Manager 也不得再凭该 cookie 复活会话
+	mRestart.Logout(tok)
+	mThird := newManager(t, s, "1h")
+	if _, ok := mThird.Resolve(cookieReq(tok)); ok {
+		t.Fatal("另一实例登出并删除持久化记录后，新 Manager 不应再恢复该会话")
+	}
+
+	// 并发交错：缓存未命中恢复（restoreFromDB）与登出（removeSession）不得把已登出 token 复活回 DB
+	for round := 0; round < 15; round++ {
+		mA := newManager(t, s, "1h")
+		tokC := mustLogin(t, mA, "dev1", "pw-dev")
+		mB := newManager(t, s, "1h") // 空内存缓存，触发 DB 恢复路径
+		var wg sync.WaitGroup
+		for k := 0; k < 6; k++ {
+			wg.Add(1)
+			go func() { defer wg.Done(); _, _ = mB.Resolve(cookieReq(tokC)) }()
+		}
+		wg.Add(1)
+		go func() { defer wg.Done(); mB.Logout(tokC) }()
+		wg.Wait() // 不加任何兜底操作直接断言：所有并发操作结束后，已执行过的登出最终必然反映为 DB 无该行
+		sumC := sha256.Sum256([]byte(tokC))
+		var left int
+		if err := s.DB.QueryRow(`SELECT COUNT(*) FROM auth_sessions WHERE token_hash=?`, hex.EncodeToString(sumC[:])).Scan(&left); err != nil || left != 0 {
+			t.Fatalf("登出完成后持久化会话行不应残留: round=%d left=%d err=%v", round, left, err)
+		}
+		if _, ok := newManager(t, s, "1h").Resolve(cookieReq(tokC)); ok {
+			t.Fatalf("登出完成后新 Manager 不应恢复旧会话: round=%d", round)
+		}
+	}
+
 	// 登出后同 token 立即失效
 	m.Logout(tok)
 	if _, ok := m.Resolve(cookieReq(tok)); ok {
@@ -208,6 +265,10 @@ func TestDisabledSessionKilledImmediately(t *testing.T) {
 	if _, ok := m.Resolve(cookieReq(tok)); ok {
 		t.Fatal("会话被删除后，重新启用账号不应复活旧 token")
 	}
+	// 跨重启同样不可复活（持久化行也已随停用删除）
+	if _, ok := newManager(t, s, "1h").Resolve(cookieReq(tok)); ok {
+		t.Fatal("重启后也不应恢复已被停用清除的旧会话")
+	}
 	// 重新登录可拿到新会话
 	tok2 := mustLogin(t, m, "dev1", "pw-dev")
 	if tok2 == tok {
@@ -274,6 +335,15 @@ func TestSessionExpiryAndSlidingRenewal(t *testing.T) {
 	time.Sleep(500 * time.Millisecond)
 	if _, ok := m.Resolve(cookieReq(tok)); ok {
 		t.Fatal("静默超过 TTL 后会话应过期")
+	}
+
+	// 持久化会话的过期时间在重启后仍生效（过期记录不会被新 Manager 复活）
+	mShort := newManager(t, s, "1s")
+	tokShort := mustLogin(t, mShort, "dev1", "pw-dev")
+	time.Sleep(2100 * time.Millisecond) // 保证墙钟 Unix 秒跨过持久化 expires_at
+	mAfterRestart := newManager(t, s, "1h")
+	if _, ok := mAfterRestart.Resolve(cookieReq(tokShort)); ok {
+		t.Fatal("持久化会话过期后，重启的新 Manager 不应恢复该会话")
 	}
 }
 

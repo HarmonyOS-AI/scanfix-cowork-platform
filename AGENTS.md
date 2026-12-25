@@ -107,7 +107,7 @@ deploy/                     systemd 与 nginx 配置样例
 
 ## 4. 核心域模型与业务不变量
 
-当前 schema 有 **31 张表**（29 张业务表 + `audit_log` + `schema_migrations`），迁移注册表最新为 **0041_acceptance_issue_verdict**。结构关系速查：
+当前 schema 有 **32 张表**（`schema.sql` 建 32 张，含 `schema_migrations` 台账、`audit_log`、`auth_sessions` 登录会话表），迁移注册表最新为 **0045_auth_sessions**（0042~0044 为索引优化迁移）。结构关系速查：
 
 ```text
 libraries（A/B 仓、类型、标签、dev/test owner、reviewer、pkg、vendor_id、default_batch_id）
@@ -194,7 +194,8 @@ export_tasks / ai_merge_verdicts / audit_log / schema_migrations
 安全细则：
 
 - UI 使用 HttpOnly、SameSite=Lax cookie，HTTPS 或反向代理声明 `X-Forwarded-Proto=https` 时加 Secure；自动化用 `Authorization: Bearer` 或 `X-API-Token`。
-- 会话存进程内存并滑动续期，重启后需重新登录；每请求回查 DB 用户，停用/改角色即时生效。首登强制改密时只放行 me/logout/change-password。
+- 会话持久化在 SQLite `auth_sessions` 表（只存 token 的 SHA-256 哈希 + Unix 秒 `expires_at`）并以内存 map 做缓存：内存未命中（重启后）查表恢复、登出/停用/过期同步删表，重启不掉登录；滑动续期节流 5 分钟回写一次 DB。每请求回查 DB 用户，停用/改角色即时生效。首登强制改密时只放行 me/logout/change-password。
+- 部署升级前端过渡态：`api()` 遇到连接失败（fetch 抛错）或「无 JSON `error` 字段」的 502/503/504（代理网关错误页等）时进入 `waitForServiceReady`（单飞共享一次循环，非破坏性 `#upgradeMask` 遮罩，不销毁 DOM、不动表单），轮询免登录 `/api/health`；恢复后 **GET 幂等自动重试、非 GET 写请求绝不自动重放**（抛 `err.transient`，提示内容已保留让用户手动重试保存）。**带 JSON `{error}` 的业务 502/503（如 `SQLITE_BUSY` 的「数据库正忙」、上游拉取失败、服务未启用）必须原样报错、不弹遮罩、不重试**。重启会话保留依赖 `auth_sessions` 已落库。
 - DB 只存用户密码 bcrypt 哈希；GitCode token、运维 token 等明文凭据留在 config，不落业务表。
 - 所有 SQL 参数化，排序字段使用白名单；动态表名只能来自代码内固定映射。
 - 输出 HTML 用 `esc()`，URL 用 `safeUrl()`；不要把不可信字符串直接拼进 HTML/onclick。

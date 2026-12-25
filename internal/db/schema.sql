@@ -718,3 +718,12 @@ CREATE INDEX IF NOT EXISTS ix_export_tasks_status ON export_tasks(status,created
 CREATE TRIGGER IF NOT EXISTS trg_export_tasks_updated AFTER UPDATE ON export_tasks
   FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
   BEGIN UPDATE export_tasks SET updated_at = strftime('%s','now') WHERE id = NEW.id; END;
+
+-- ============ 登录会话持久化（迁移 0045）：进程重启不掉登录，支撑升级过渡自动恢复 ============
+CREATE TABLE IF NOT EXISTS auth_sessions (
+  token_hash TEXT PRIMARY KEY,              -- SHA-256(token) hex，不明文落库
+  username   TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,              -- Unix 秒（滑动续期节流回写）
+  created_at INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+);
+CREATE INDEX IF NOT EXISTS ix_auth_sessions_expires ON auth_sessions(expires_at);

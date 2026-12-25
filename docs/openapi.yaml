@@ -25,7 +25,7 @@ paths:
   /api/health:
     get:
       tags: [系统]
-      summary: 健康检查
+      summary: 健康检查（免登录、轻量无 SQL；前端升级过渡态用其探测服务恢复）
       responses:
         '200':
           description: ok
