@@ -92,6 +92,15 @@ func TestExportTaskHTTPFlowAndPermissions(t *testing.T) {
 	if err != nil || ready != 1 {
 		t.Fatalf("admin 下载他人任务不应清除本人提醒: ready=%d err=%v", ready, err)
 	}
+	code, body = env.do(t, "GET", "/api/export-tasks", vadev, nil)
+	var listWithReady struct {
+		Items      []store.ExportTask
+		CanViewAll bool
+		Ready      int
+	}
+	if code != 200 || json.Unmarshal(body, &listWithReady) != nil || listWithReady.Ready != 1 || listWithReady.CanViewAll {
+		t.Fatalf("下载前列表 ready 应为本人 1 且 can_view_all=false: %d %s", code, body)
+	}
 	code, body = env.do(t, "GET", "/api/export-tasks/"+task.ID+"/file", vadev, nil)
 	if code != 200 || len(body) == 0 {
 		t.Fatalf("本人下载=%d bytes=%d", code, len(body))
@@ -103,6 +112,10 @@ func TestExportTaskHTTPFlowAndPermissions(t *testing.T) {
 	ready, err = env.st.CountReadyExportTasks(ctx, "vadev")
 	if err != nil || ready != 0 {
 		t.Fatalf("下载后提醒应清零: ready=%d err=%v", ready, err)
+	}
+	code, body = env.do(t, "GET", "/api/export-tasks", vadev, nil)
+	if code != 200 || json.Unmarshal(body, &listWithReady) != nil || listWithReady.Ready != 0 {
+		t.Fatalf("下载后列表 ready 应为 0: %d %s", code, body)
 	}
 	code, body = env.do(t, "GET", "/api/export-tasks/"+task.ID+"/file", vadev, nil)
 	if code != 200 {

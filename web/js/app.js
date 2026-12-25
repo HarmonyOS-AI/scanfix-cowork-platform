@@ -942,21 +942,19 @@ function todoRoleOf(t) {
   return (t || '')[0] === 'D' ? 'dev' : (t || '')[0] === 'T' ? 'test' : 'review';
 }
 
-// refreshTodoBadge 侧栏 + 铃铛气泡（同源同数；0 隐藏；force=true 用于手动刷新）
-async function refreshTodoBadge(force = false) {
+// updateExportBadge 用已知的可下载任务数刷新导出角标（导出任务页复用已拉取的 d.ready，免二次请求）
+function updateExportBadge(ready) {
+  const eb = document.getElementById('navExportBadge');
+  if (!eb) return;
+  const n = typeof ready === 'number' ? ready : 0;
+  eb.classList.toggle('hidden', !n);
+  eb.textContent = fmtTodoCount(n);
+}
+// refreshTodoBadge（待办已下线）：不再请求 /api/todos/count、不触发任何待办重算；仅保留导出任务完成角标刷新。
+async function refreshTodoBadge() {
   try {
-    const d = await apiTodo('/api/todos/count', force);
-    [['navTodoBadge'], ['bellTodoBadge']].forEach(([id]) => {
-      const el = document.getElementById(id);
-      if (!el) return;
-      el.classList.toggle('hidden', !d.count);
-      el.textContent = fmtTodoCount(d.count);
-    });
-    const eb = document.getElementById('navExportBadge');
-    if (eb) {
-      eb.classList.toggle('hidden', !d.export_ready);
-      eb.textContent = fmtTodoCount(d.export_ready);
-    }
+    const d = await api('/api/export-tasks');
+    updateExportBadge(d && d.ready);
   } catch {}
 }
 
@@ -1236,7 +1234,7 @@ function route() {
     case 'prs': PG.prQuery = hQuery; return pagePRs();
     case 'acceptance': return parts[1] ? (parts[3] ? pageAccIssueDetail(parts[1], parts[3]) : pageAccDetail(parts[1])) : pageAcceptance();
     case 'stats': return pageStats();
-    case 'todos': return pageTodos();
+    case 'todos': location.replace('#/dash'); return; // 待办页已下线：替换当前历史项回工作台（防后退死循环），hashchange 再触发工作台渲染
     case 'exports': return pageExportTasks();
     case 'listconf': return pageListConf();
     case 'guide': return pageGuide();

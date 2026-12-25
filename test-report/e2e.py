@@ -1664,100 +1664,41 @@ def test_admin_audit(ui, page):
 
 
 # ====================================================================
-# 14b. admin：待办中心（铃铛 + 分组卡）
+# 14b. admin：待办入口下线验证（侧栏/铃铛移除 + 老书签重定向）
 # ====================================================================
 def test_todo_center(ui, page):
-    P = "待办中心 #/todos"
-    adm = api_as("admin")
-    finding_id, lib_id = "", ""
-    original_dev_owner = ""
-    finding_changed, owner_changed = False, False
+    """待办功能 UI 入口已下线（代码暂留）：验证侧栏导航/顶栏铃铛已移除，老书签 #/todos 替换当前历史项回工作台且不发 /api/todos 请求。"""
+    P = "待办入口下线"
     try:
-        # 正常夹具直接复用；不足两个类型时临时确认一条有效问题，保证可验证「其余组默认收起」。
-        st, todo_data = adm.get("/api/todos?page_size=500")
-        types = {x["type"] for x in todo_data.get("items", [])} if st == 200 else set()
-        if len(types) < 2:
-            f = FX["finding_ours_pending"]
-            if not f:
-                REC.skip(P, "分组卡默认折叠", "admin", "准备两类待办", "至少两组", "无待确认问题可临时造 D2")
-            else:
-                finding_id = f["id"]
-                lib_id = FX["b2l"].get(f["batch_id"], "")
-                st, lib = adm.get(f"/api/libraries/{lib_id}")
-                original_dev_owner = lib.get("dev_owner") or ""
-                st, body = adm.put(f"/api/libraries/{lib_id}", {"dev_owner": "admin"})
-                owner_changed = st == 200
-                if not owner_changed:
-                    REC.fail(P, "准备 D2 夹具", "admin", "临时指派开发责任人", "200",
-                             f"HTTP {st} {str(body)[:80]}")
-                else:
-                    st, body = adm.put(f"/api/findings/{finding_id}/dev-confirm",
-                                       {"verdict": "是问题", "severity": "L1"})
-                    finding_changed = st == 200
-                    if st != 200:
-                        REC.fail(P, "准备 D2 夹具", "admin", "临时确认有效问题", "200",
-                                 f"HTTP {st} {str(body)[:80]}")
-                    else:
-                        adm.post("/api/admin/todos/run")
-                        st, d2 = adm.get("/api/todos?type=D2&page_size=500")
-                        made = st == 200 and any(x.get("object_id") == finding_id for x in d2.get("items", []))
-                        (REC.ok if made else REC.fail)(P, "准备 D2 夹具", "admin", "确认有效问题并补算",
-                                                       "产生本人 D2", f"HTTP {st}，D2 命中={made}")
+        bell_cnt = cnt(page, "#todoBell")
+        nav_cnt = cnt(page, '[data-nav="todos"]')
+        removed_ok = (bell_cnt == 0 and nav_cnt == 0
+                      and cnt(page, "#navTodoBadge") == 0 and cnt(page, "#bellTodoBadge") == 0)
+        (REC.ok if removed_ok else REC.fail)(
+            P, "入口元素移除", "admin", "检查侧栏与顶栏 DOM", "无待办导航、无铃铛、无待办角标",
+            f"bell={bell_cnt} nav={nav_cnt}")
 
-        # 铃铛下拉与「查看全部」入口使用真实点击。
-        page.click("#todoBell")
-        page.wait_for_selector("#todoPanel .tp-all", state="visible")
-        panel_text = page.locator("#todoPanel").inner_text()
-        (REC.ok if "待办通知" in panel_text and "查看全部" in panel_text else REC.fail)(
-            P, "铃铛下拉", "admin", "点击顶栏铃铛", "显示待办面板与查看全部",
-            panel_text[:80].replace("\n", " "))
-        page.click("#todoPanel .tp-all")
-        page.wait_for_function("location.hash === '#/todos'")
-        wait_render(page)
-        page.wait_for_selector("#content .todo-seg", state="visible")
-        navigated = page.url.endswith("#/todos") and cnt(page, "#todoPanel") == 0
-        (REC.ok if navigated else REC.fail)(P, "查看全部跳转", "admin", "点击「查看全部」",
-                                            "进入 #/todos 且关闭下拉", page.url)
-
-        cards = page.locator("#content .card[data-tg]")
-        group_count = cards.count()
-        if group_count < 2:
-            REC.skip(P, "分组卡折叠/展开", "admin", "检查分组", "至少两组", f"实际 {group_count} 组")
-            return
-        default_ok = cards.nth(0).locator(".card-b").is_visible() and all(
-            not cards.nth(i).locator(".card-b").is_visible() for i in range(1, group_count))
-        states = [cards.nth(i).locator(".card-b").is_visible() for i in range(group_count)]
-        (REC.ok if default_ok else REC.fail)(P, "分组卡默认状态", "admin", "首次打开待办页",
-                                             "首组展开，其余收起", f"各组展开状态={states}")
-
-        second_key = cards.nth(1).get_attribute("data-tg")
-        cards.nth(1).locator(".card-h").click()
-        page.wait_for_selector(f'#content .card[data-tg="{second_key}"] .card-b', state="visible")
-        second_opened = page.locator(f'#content .card[data-tg="{second_key}"] .card-b').is_visible()
-        cards.nth(0).locator(".card-h").click()
-        page.wait_for_function(
-            "() => document.querySelector('#content .card[data-tg] .card-b')?.offsetParent === null")
-        first_closed = not page.locator("#content .card[data-tg]").first.locator(".card-b").is_visible()
-        (REC.ok if second_opened and first_closed else REC.fail)(
-            P, "分组卡点击切换", "admin", "展开第二组并收起首组", "两组状态均切换",
-            f"第二组展开={second_opened}，首组收起={first_closed}")
+        todo_reqs = []
+        def _on_req(req):
+            if "/api/todos" in req.url:
+                todo_reqs.append(req.url)
+        page.on("request", _on_req)
+        try:
+            page.evaluate("location.hash = '#/todos'")
+            page.wait_for_function("location.hash === '#/dash'", timeout=8000)
+            wait_render(page)
+            page.wait_for_timeout(300)
+            page.evaluate("location.hash = '#/todos'")
+            page.wait_for_function("location.hash === '#/dash'", timeout=8000)
+            page.wait_for_timeout(300)
+        finally:
+            page.remove_listener("request", _on_req)
+        ok = page.url.endswith("#/dash") and len(todo_reqs) == 0 and cnt(page, "#todoPanel") == 0
+        (REC.ok if ok else REC.fail)(
+            P, "老书签兼容跳转", "admin", "直接打开 #/todos", "跳工作台 #/dash 且零 /api/todos 请求",
+            f"url={page.url} todo_reqs={todo_reqs[:3]}")
     except Exception as e:
-        REC.fail(P, "整体", "admin", "铃铛与分组流程", "无异常", f"{type(e).__name__}: {e}")
-    finally:
-        # 只还原本场景改动；已消除待办留痕与审计记录属于正常业务历史。
-        if finding_changed:
-            st, _ = adm.put(f"/api/findings/{finding_id}/dev-confirm",
-                            {"verdict": "待确认", "problem_type": "", "severity": "", "note": "",
-                             "root_cause": "", "ref_links": "", "ptype_analysis": "",
-                             "impact_analysis": "", "priority_analysis": "", "fix_plan": ""})
-            (REC.ok if st == 200 else REC.fail)(P, "清理：问题确认还原", "admin", "改回待确认", "200",
-                                                f"HTTP {st}", note="临时 D2 数据清理")
-        if owner_changed:
-            st, _ = adm.put(f"/api/libraries/{lib_id}", {"dev_owner": original_dev_owner})
-            (REC.ok if st == 200 else REC.fail)(P, "清理：责任人还原", "admin", "恢复原开发责任人", "200",
-                                                f"HTTP {st}", note="临时 D2 数据清理")
-        if finding_changed or owner_changed:
-            adm.get("/api/todos/count")
+        REC.fail(P, "整体", "admin", "待办入口下线验证", "无异常", f"{type(e).__name__}: {e}")
 
 
 # ====================================================================

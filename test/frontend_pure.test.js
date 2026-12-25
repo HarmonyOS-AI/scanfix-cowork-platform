@@ -1315,18 +1315,43 @@ test('accStatusTag：通过=绿 t-ok / 不通过=红 t-bad / 其余（含空）=
   assert.ok(accStatusTag('').includes('t-gray'));
 });
 
-test('导航：修复确认/PR 评审与待办统一红色数字气泡', () => {
+test('导航：保留修复确认/PR 评审气泡；待办导航与顶栏铃铛下线且不再请求 /api/todos*', async () => {
   const html = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
   assert.ok(html.includes('title="修复确认"'));
   assert.ok(html.includes('title="PR 评审"'));
-  for (const id of ['navFgBadge', 'navPrBadge', 'navTodoBadge']) {
+  for (const id of ['navFgBadge', 'navPrBadge']) {
     assert.ok(html.includes(`class="todo-badge hidden" id="${id}"`), id);
+  }
+  // 待办导航、角标、铃铛按钮元素均已移除
+  for (const frag of ['data-nav="todos"', 'id="navTodoBadge"', 'id="todoBell"', 'id="bellTodoBadge"']) {
+    assert.ok(!html.includes(frag), '不应再包含已下线入口: ' + frag);
   }
   const badgeFn = extractFn(SRC, 'async function refreshNavBadge(');
   assert.ok(badgeFn.includes('fmtTodoCount(s.fix_groups_pending)'));
   assert.ok(badgeFn.includes('fmtTodoCount(s.prs_reviewing)'));
-  assert.ok(!badgeFn.includes('待确认`'));
-  assert.ok(!badgeFn.includes('待评审`'));
+
+  // 隔离沙盒真实执行 refreshTodoBadge / updateExportBadge：只拉 /api/export-tasks 的 ready，绝不调任何 /api/todos 接口
+  const calls = [];
+  const badgeEl = { textContent: '', toggled: null, classList: { toggle: (_c, v) => { badgeEl.toggled = v; } } };
+  const box = vm.createContext({
+    document: { getElementById: (id) => (id === 'navExportBadge' ? badgeEl : null) },
+    api: async (...args) => { calls.push(args); return { ready: 3 }; },
+    fmtTodoCount: (n) => String(n),
+  });
+  vm.runInContext(extractFn(SRC, 'function updateExportBadge(') + '\n'
+    + extractFn(SRC, 'async function refreshTodoBadge(') + '\nthis.runBadge = refreshTodoBadge; this.updateExportBadge = updateExportBadge;', box);
+  await box.runBadge();
+  assert.deepEqual(calls, [['/api/export-tasks']], '角标刷新只以单参数 GET 请求导出任务接口，不传布尔 opts');
+  assert.equal(badgeEl.textContent, '3');
+  assert.equal(badgeEl.toggled, false, '有完成导出时角标应显示');
+  box.updateExportBadge(0);
+  assert.equal(badgeEl.toggled, true, 'updateExportBadge(0) 应隐藏角标');
+  const exportTasksSrc = fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'export-tasks.js'), 'utf8');
+  assert.ok(exportTasksSrc.includes('updateExportBadge(d.ready)'), '导出任务页应复用列表响应的 ready 刷新角标');
+
+  // #/todos 老书签重定向必须替换当前历史项而非压栈，避免浏览器后退死循环
+  const appSrc = SRC;
+  assert.ok(appSrc.includes("case 'todos': location.replace('#/dash'); return;"), '#/todos 应使用 location.replace 重定向');
 });
 
 test('导航：侧栏适度收窄，管理入口统一命名为库与批次', () => {

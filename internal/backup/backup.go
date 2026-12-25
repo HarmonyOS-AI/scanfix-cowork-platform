@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -20,11 +21,15 @@ import (
 type Service struct {
 	db           *sql.DB
 	dir          string
+	archiveDir   string // 审计按月归档源目录（非空时每次 RunOnce 顺带镜像到 dir/audit-archive/）
 	keep         int
 	interval     time.Duration
 	mu           sync.Mutex    // 串行化手动/定时/补跑备份，防同秒文件名冲突
 	CatchupDelay time.Duration // 启动后首次备份检查延迟（避开启动同步高峰），默认 2 分钟；测试可改小
 }
+
+// SetArchiveSourceDir 设置审计按月归档源目录（独立于主库 VACUUM INTO 备份；空串不镜像）。
+func (s *Service) SetArchiveSourceDir(dir string) { s.archiveDir = dir }
 
 // New 创建备份服务。
 func New(db *sql.DB, dir string, keep int, interval time.Duration) *Service {
@@ -69,7 +74,87 @@ func (s *Service) RunOnce(ctx context.Context) (dbName string, err error) {
 		return "", fmt.Errorf("备份落位改名失败: %w", err)
 	}
 	s.prune()
+	if s.archiveDir != "" {
+		if err := s.mirrorAuditArchives(ctx); err != nil {
+			// 主库快照已完成落位：归档镜像失败只记错误不掩盖主库备份成功结果，下次定时/手动备份会重试
+			slog.Error("审计归档目录镜像备份失败（主库快照已正常完成）", "dir", s.archiveDir, "err", err.Error())
+		}
+	}
 	return dbName, nil
+}
+
+// mirrorAuditArchives 把审计归档目录的 audit-YYYY-MM.db 以只读连接 VACUUM INTO 一致性快照镜像到
+// <备份目录>/audit-archive/：每个文件先写临时目录再原子 Rename（归档后台追加写 WAL 时也能拿到一致快照）；
+// 子目录名不带 .db 后缀，List 跳过目录、prune 与外部清理脚本（只清 app-*.db/premigrate-*.db）均不会触碰。
+func (s *Service) mirrorAuditArchives(ctx context.Context) error {
+	entries, err := os.ReadDir(s.archiveDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	re := regexp.MustCompile(`^audit-\d{4}-\d{2}\.db$`)
+	names := []string{}
+	for _, e := range entries {
+		if !e.IsDir() && re.MatchString(e.Name()) {
+			names = append(names, e.Name())
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	dstDir := filepath.Join(s.dir, "audit-archive")
+	if err := os.MkdirAll(dstDir, 0o700); err != nil {
+		return err
+	}
+	_ = os.Chmod(dstDir, 0o700)
+	tmpDir, err := os.MkdirTemp(s.dir, ".tmp-aa-mirror-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmpDir)
+
+	// names 由 ReadDir 升序给出，倒序遍历使活跃当月优先；单个月份失败不阻塞其余月份，最后汇总报错
+	var errs []string
+	mirrored := 0
+	for i := len(names) - 1; i >= 0; i-- {
+		name := names[i]
+		srcPath, err := filepath.Abs(filepath.Join(s.archiveDir, name))
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("%s: %v", name, err))
+			continue
+		}
+		u := url.URL{Scheme: "file", Path: filepath.ToSlash(srcPath)}
+		u.RawQuery = "mode=ro&_pragma=busy_timeout(5000)"
+		srcDB, err := sql.Open("sqlite", u.String())
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("%s: %v", name, err))
+			continue
+		}
+		tmpOut := filepath.Join(tmpDir, name)
+		_, vErr := srcDB.ExecContext(ctx, `VACUUM INTO ?`, tmpOut)
+		srcDB.Close()
+		if vErr != nil {
+			errs = append(errs, fmt.Sprintf("%s VACUUM INTO: %v", name, vErr))
+			continue
+		}
+		// 先收紧权限再原子落位，避免目标文件短暂处于 umask 默认权限
+		if err := os.Chmod(tmpOut, 0o600); err != nil {
+			errs = append(errs, fmt.Sprintf("%s chmod: %v", name, err))
+			continue
+		}
+		if err := os.Rename(tmpOut, filepath.Join(dstDir, name)); err != nil {
+			errs = append(errs, fmt.Sprintf("%s rename: %v", name, err))
+			continue
+		}
+		mirrored++
+	}
+	slog.Info("审计归档备份镜像完成", "files", mirrored, "failed", len(errs), "dir", dstDir)
+	if len(errs) > 0 {
+		return fmt.Errorf("部分归档镜像失败（成功 %d 个）: %s", mirrored, strings.Join(errs, "; "))
+	}
+	return nil
 }
 
 // Start 启动定时备份 goroutine。单 timer 循环：启动先延迟 CatchupDelay 避开启动高峰，

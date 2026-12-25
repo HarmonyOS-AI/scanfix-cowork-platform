@@ -1149,7 +1149,7 @@ paths:
       tags: [导出]
       summary: 本人导出任务列表（admin 可 ?all=1 查看全部；按创建时间倒序）
       responses:
-        '200': { description: '{items, can_view_all}；不暴露服务器 file_path/filter_json/scope_json' }
+        '200': { description: '{items, can_view_all, ready}；ready 为本人未首次下载的可下载任务数（角标用，不受 all=1 影响）；不暴露服务器 file_path/filter_json/scope_json' }
   /api/export-tasks/{id}:
     get:
       tags: [导出]

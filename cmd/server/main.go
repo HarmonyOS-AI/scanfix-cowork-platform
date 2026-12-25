@@ -95,11 +95,11 @@ func main() {
 	}
 	am := auth.NewManager(cfg, st)
 	bk := backup.New(database, cfg.Server.BackupDir, cfg.Server.BackupKeep, cfg.BackupInterval())
+	bk.SetArchiveSourceDir(cfg.Server.AuditArchiveDir) // 每次定时/手动主库备份时把审计归档库一并快照镜像到 backups/audit-archive/
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	bk.Start(ctx)
-	st.StartResolvedTodoPruner(ctx) // 后台异步清理超期（7 天）已消除待办留痕，与前端「保留 7 天」口径对齐
 	st.StartAuditArchiver(ctx)      // 后台按月归档超期审计到独立归档库文件（数据留存不丢失），主库只留热窗口
 
 	// 同步器：定时拉私仓 mirror、识别修复 commit；产物解析走 parser.ParseBatch。

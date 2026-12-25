@@ -39,7 +39,7 @@ scanfix 的目标是把原本分散在线下和仓库中的协作过程统一沉
 | 修复组来源 | `commit` 与 `pr` 两类并存，默认开启 PR 驱动、关闭老 commit 增量扫描 |
 | AI | pi agent 子进程，多 provider fallback/roundrobin，失败降级人工 |
 | 权限 | 两阵营七角色，供应商库级隔离；项目验收使用独立权限门 |
-| 待办 | 状态驱动、读时实时重算，不运行定时物化任务 |
+| 待办 | UI 入口已下线（代码暂留，`#/todos` 重定向工作台）；后端接口保留但正常页面不再触发计算，完成清理协程已停 |
 | 导出 | 直接 Excel 为纯数据；含图 Excel 和附件 ZIP 必须异步执行 |
 | 技术底座 | Go + modernc SQLite + 原生 SPA + go:embed + 单二进制部署 |
 | 数据库 | `schema.sql` 权威 DDL，`migrations.go` 只追加幂等迁移 |
@@ -211,7 +211,7 @@ AI 同修复并组处理未完成 PR 组，按组 ID 归一和双方 `updated_at
 
 ## 12. 待办与统计
 
-待办由业务状态实时计算，打开页面或铃铛时读取；失败时降级到 `todo_items` 物化结果。已消除待办（`status='resolved'`）仅作近 7 天留痕（与前端「保留 7 天」一致），由 `StartResolvedTodoPruner` 后台协程异步小批物理清理超期行（不删 `open`、不在启动迁移里做大批量删除，索引 `idx_todo_resolved_at`）。单用户实时重算按当前用户归属库在 SQL 收窄候选与链加载（不全库扫再筛），全量补算才走全库候选；链加载最新 PR 预建组级索引避免问题×PR 嵌套遍历。普通待办归属库开发/测试责任人，未指派或无法匹配活跃账号时不生成，PR 评审和反馈待办使用各自归属规则。`last_seen_at` 最多每小时刷新一次，标题、链接和状态变化仍立即写；重算先在库外算差集，无增/改/消时不开写事务，避免读路径产生空写锁；偶发 BUSY 经 `store.RetryBusy` 退避重试。
+**（2026-12-25 起入口下线）侧栏「待办事项」与顶栏铃铛已从产品移除，`#/todos` 重定向到工作台 `#/dash`，前端不再调用任何 `/api/todos*`，后台不再启动待办清理协程；store/handler 代码与 `/api/todos*` 路由暂保留以兼容后端测试，正常页面操作不会再触发待办重算。** 原机制说明：待办由业务状态实时计算，打开页面或铃铛时读取；失败时降级到 `todo_items` 物化结果。已消除待办（`status='resolved'`）仅作近 7 天留痕（与前端「保留 7 天」一致），由 `StartResolvedTodoPruner` 后台协程异步小批物理清理超期行（不删 `open`、不在启动迁移里做大批量删除，索引 `idx_todo_resolved_at`）。单用户实时重算按当前用户归属库在 SQL 收窄候选与链加载（不全库扫再筛），全量补算才走全库候选；链加载最新 PR 预建组级索引避免问题×PR 嵌套遍历。普通待办归属库开发/测试责任人，未指派或无法匹配活跃账号时不生成，PR 评审和反馈待办使用各自归属规则。`last_seen_at` 最多每小时刷新一次，标题、链接和状态变化仍立即写；重算先在库外算差集，无增/改/消时不开写事务，避免读路径产生空写锁；偶发 BUSY 经 `store.RetryBusy` 退避重试。
 
 统计包括四个漏斗、成员产出和按库矩阵，支持归属方、类型、标签、开发/测试责任人筛选。工作台全库进度（`AllLibraryProgress`）、项目验收批次摘要（`ListAcceptance`）与概览统计（`Stats`）的条目计数统一经覆盖索引 `idx_*_stats_cov` 按 `batch_id` 单遍 `GROUP BY` 聚合再在 Go 侧归并到库；迁移 0044 扩展该组覆盖索引并新增 `idx_fl_chain_cov`/`idx_wf_list_sort`/`idx_pr_sort`，使漏斗（`StatsFunnel`）、成员统计（`StatsMembers`）、问题总表（两段式 rowid 分页 + 窄覆盖列筛选）、修复组列表（预聚合 map）与 PR 列表均固定走索引内扫描/预聚合，避免非覆盖索引逐行回大表与每批多子查询。统计、进度与项目验收主列表 `/api/acceptance` 接口使用 5 秒短缓存（带在途 single-flight 合并），业务写后主动失效（清空缓存并推进代次）；重算正常时后台直写最多延迟 5 秒。重算失败/超时（10s 上限）时若存在同代次旧缓存且距原始成功加载未超 5 分钟（`responseCacheMaxStale`），则降级返回旧值（stale-if-error）并刷新缓存服务时间戳（原始 `loadedAt` 不变，封顶陈旧度），过期项仅在超过 128 键容量时按最旧淘汰，避免慢查询故障放大成成片 500；业务写失效后旧代次或超期旧值不再兜底。展示口径变化必须同步检查工作台、统计和 Excel 导出。
 
@@ -228,7 +228,7 @@ AI 同修复并组处理未完成 PR 组，按组 ID 归一和双方 `updated_at
 
 ## 14. 页面与交互
 
-当前 SPA 覆盖工作台、库与批次、批次六 tab、问题/用例详情、问题总表、修复确认、PR 评审、测试集、项目验收、待办、统计、导出任务、平台配置、账号和审计等页面。
+当前 SPA 覆盖工作台、库与批次、批次六 tab、问题/用例详情、问题总表、修复确认、PR 评审、测试集、项目验收、统计、导出任务、平台配置、账号和审计等页面（待办页 UI 已下线，`#/todos` 仅重定向工作台）。
 
 关键交互约束：
 
@@ -253,7 +253,7 @@ API 使用标准库 method/path 路由，UI 使用 cookie，自动化使用 Bear
 
 ## 16. 部署与运维
 
-生产为 `/opt/scanfix/` 下的单二进制和 `scanfix` systemd 服务，端口 `:8081`。数据目录包括 `data/app.db`、`data/repos/`、`data/uploads/`、`data/exports/`，备份位于 `backups/`。定时备份用 `VACUUM INTO` 生成 `app-*.db`（默认 24h、保留最近 10 份）：先写备份目录内 `.tmp-backup-*` 临时目录再原子 `Rename` 落位（失败/中断自动清理临时目录，不留半成品），`Service.mu` 串行化手动/定时/补跑备份防同秒文件名冲突。单 timer 循环避免频繁部署重启把 `NewTicker` 计时清零导致断档：进程启动延迟 2 分钟后，按最新有效常规 `app-*.db`（严格文件名且非空，`premigrate-*` 不计）的 `mtime+interval` 精确计算等待时长，超期/缺失立即补跑，成功后间隔 `interval` 再跑，失败 15 分钟后重试。公开文档中的服务器 IP 均为示例，真实地址通过部署参数显式传入。历史审计采用按月归档出库（`audit_archive.go`，非删数据）：主库默认只保留近 30 天（`audit_hot_days`），后台协程将超期行按自然月搬入独立 SQLite 归档库 `audit-YYYY-MM.db`（与 `backups/` 目录隔离不被备份清理脚本误删，表结构镜像 `audit_log` 并内建索引与 `archive_meta`），严格先写归档事务并核对「归档区间行数 >= 主库剩余区间行数」再分批 autocommit 删主库，插入按 `id` `INSERT OR IGNORE` 幂等可断点续跑。归档高水位以 `archive_meta.archived_until` 的最大值 `cut` 为准（在归档事务内同步维护 `row_count`/`archived_until`，列表接口只读元数据+索引首尾行不做全表 COUNT），查询分界用 `cut` 而非 `hotFrom`（调大热窗口或时钟回拨不漏已归档区间）。审计查询未填 `from` 默认只查热窗口；`from < cut` 时只按文件名枚举与范围相交的归档月份（单次上限 24 个月，超出返回 400），目标文件打不开/查询失败直接报错绝不静默漏月，各源取数按 `id` 去重后按白名单 `col/dir` 与 `id DESC` 做精确 Top-K 合并。后台自动轮用 `TryLock` 跳过并发不排队；手动 `POST /api/admin/audit-archives/run` 用 `TryLock` 启动独立 10min ctx 的后台异步任务立即返回 202（冲突 409，不受 nginx 60s 超时影响），完成无论成败用独立 5s ctx 写一条 `audit_archive` 审计。`audit_auto_run=false` 只停后台自动搬移，已归档文件读取不受影响。
+生产为 `/opt/scanfix/` 下的单二进制和 `scanfix` systemd 服务，端口 `:8081`。数据目录包括 `data/app.db`、`data/repos/`、`data/uploads/`、`data/exports/`，备份位于 `backups/`。定时备份用 `VACUUM INTO` 生成 `app-*.db`（默认 24h、保留最近 10 份）：先写备份目录内 `.tmp-backup-*` 临时目录再原子 `Rename` 落位（失败/中断自动清理临时目录，不留半成品），`Service.mu` 串行化手动/定时/补跑备份防同秒文件名冲突。单 timer 循环避免频繁部署重启把 `NewTicker` 计时清零导致断档：进程启动延迟 2 分钟后，按最新有效常规 `app-*.db`（严格文件名且非空，`premigrate-*` 不计）的 `mtime+interval` 精确计算等待时长，超期/缺失立即补跑，成功后间隔 `interval` 再跑，失败 15 分钟后重试。公开文档中的服务器 IP 均为示例，真实地址通过部署参数显式传入。历史审计采用按月归档出库（`audit_archive.go`，非删数据）：主库默认只保留近 30 天（`audit_hot_days`），后台协程将超期行按自然月搬入独立 SQLite 归档库 `audit-YYYY-MM.db`（与 `backups/` 目录隔离不被备份清理脚本误删，表结构镜像 `audit_log` 并内建索引与 `archive_meta`），严格先写归档事务并核对「归档区间行数 >= 主库剩余区间行数」再分批 autocommit 删主库，插入按 `id` `INSERT OR IGNORE` 幂等可断点续跑。归档高水位以 `archive_meta.archived_until` 的最大值 `cut` 为准（在归档事务内同步维护 `row_count`/`archived_until`，列表接口只读元数据+索引首尾行不做全表 COUNT），查询分界用 `cut` 而非 `hotFrom`（调大热窗口或时钟回拨不漏已归档区间）。审计查询未填 `from` 默认只查热窗口；`from < cut` 时只按文件名枚举与范围相交的归档月份（单次上限 24 个月，超出返回 400），目标文件打不开/查询失败直接报错绝不静默漏月，各源取数按 `id` 去重后按白名单 `col/dir` 与 `id DESC` 做精确 Top-K 合并。后台自动轮用 `TryLock` 跳过并发不排队；手动 `POST /api/admin/audit-archives/run` 用 `TryLock` 启动独立 10min ctx 的后台异步任务立即返回 202（冲突 409，不受 nginx 60s 超时影响），完成无论成败用独立 5s ctx 写一条 `audit_archive` 审计。`audit_auto_run=false` 只停后台自动搬移，已归档文件读取不受影响。审计归档目录不在主库 `app-*.db` 快照内；平台 `backup.Service.RunOnce`（每日定时与手动「立即备份」）每次完成后会调 `mirrorAuditArchives` 对各 `audit-YYYY-MM.db` 以只读连接 `VACUUM INTO` 生成一致性快照并原子替换到 `backups/audit-archive/`（0600；子目录不进备份 `List` 下载列表、不参与 `prune` 或 `backup-prune.sh` 裁剪），镜像失败不影响主库快照已成功的结果（仅记 ERROR 下轮重试）；同时仍建议定期异地冷备到 Mars。
 
 ```bash
 ./build-linux.sh

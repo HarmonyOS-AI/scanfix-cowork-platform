@@ -177,7 +177,12 @@ func (s *Server) listExportTasks(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"items": items, "can_view_all": id.IsAdmin()})
+	ready, err := s.st.CountReadyExportTasks(r.Context(), id.Username)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"items": items, "can_view_all": id.IsAdmin(), "ready": ready})
 }
 
 // ownedExportTask 跨用户统一 404，不泄露任务存在性。

@@ -87,6 +87,81 @@ func TestRunOnceSnapshot(t *testing.T) {
 	if v != "hello" {
 		t.Errorf("快照数据不符: %q", v)
 	}
+
+	// 审计归档目录镜像备份：只读 VACUUM INTO 一致快照到子目录，不进 List、不被 prune 裁剪、源库 WAL 新提交也能及时反映
+	t.Run("审计归档镜像备份", func(t *testing.T) {
+		srcDir := t.TempDir()
+		archFile := filepath.Join(srcDir, "audit-2026-10.db")
+		srcDB, err := sql.Open("sqlite", "file:"+archFile+"?_pragma=journal_mode(WAL)")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := srcDB.Exec(`CREATE TABLE audit_log(id TEXT PRIMARY KEY, detail TEXT); INSERT INTO audit_log VALUES('a1','x'),('a2','y')`); err != nil {
+			t.Fatal(err)
+		}
+		// 故意不关闭 srcDB（保留连接与 WAL 状态），验证镜像读取一致性
+		defer srcDB.Close()
+
+		dirB := t.TempDir()
+		svcB := backup.New(d, dirB, 2, 0) // keep=2 测试裁剪不影响镜像子目录
+		svcB.SetArchiveSourceDir(srcDir)
+		if _, err := svcB.RunOnce(context.Background()); err != nil {
+			t.Fatalf("RunOnce 带归档镜像失败: %v", err)
+		}
+		mirrorFile := filepath.Join(dirB, "audit-archive", "audit-2026-10.db")
+		mDB, err := sql.Open("sqlite", "file:"+mirrorFile+"?mode=ro")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cnt int
+		if err := mDB.QueryRow(`SELECT COUNT(*) FROM audit_log`).Scan(&cnt); err != nil || cnt != 2 {
+			mDB.Close()
+			t.Fatalf("首次镜像行数不符: cnt=%d err=%v", cnt, err)
+		}
+		mDB.Close()
+		// 源库继续插入新提交（WAL 内，主 .db 文件 mtime 可能未变），再次镜像后必须看到新行
+		if _, err := srcDB.Exec(`INSERT INTO audit_log VALUES('a3','z'),('a4','w')`); err != nil {
+			t.Fatal(err)
+		}
+		// 放入损坏的更老月份文件：单月镜像失败只记日志，不应阻塞更新的 2026-10 月份完成镜像
+		if err := os.WriteFile(filepath.Join(srcDir, "audit-2026-09.db"), []byte("not a sqlite database"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < 5; i++ {
+			if _, err := svcB.RunOnce(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		mDB2, err := sql.Open("sqlite", "file:"+mirrorFile+"?mode=ro")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer mDB2.Close()
+		if err := mDB2.QueryRow(`SELECT COUNT(*) FROM audit_log`).Scan(&cnt); err != nil || cnt != 4 {
+			t.Fatalf("增量后镜像未更新或失败: cnt=%d err=%v", cnt, err)
+		}
+		if _, err := os.Stat(filepath.Join(dirB, "audit-archive", "audit-2026-09.db")); !os.IsNotExist(err) {
+			t.Fatalf("损坏源库的镜像不应落位: err=%v", err)
+		}
+		if fi, err := os.Stat(mirrorFile); err != nil || fi.Mode().Perm() != 0o600 {
+			t.Fatalf("镜像文件权限应为 0600: fi=%v err=%v", fi, err)
+		}
+		listB, err := svcB.List()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, fi := range listB {
+			if fi.Name == "audit-archive" {
+				t.Fatal("镜像子目录不应出现在备份下载列表")
+			}
+		}
+		// 源目录不存在时不影响主库正常备份
+		svcC := backup.New(d, t.TempDir(), 5, 0)
+		svcC.SetArchiveSourceDir(filepath.Join(t.TempDir(), "not-exist-dir"))
+		if _, err := svcC.RunOnce(context.Background()); err != nil {
+			t.Fatalf("源归档目录不存在不应阻断主库备份: %v", err)
+		}
+	})
 	// List 能列出该快照
 	list, err := svc.List()
 	if err != nil || len(list) != 1 || list[0].Name != dbName {

@@ -88,7 +88,7 @@ async function startAttachmentExport(source, params = {}) {
         <div class="modal-b"><div class="hint blue">${pre.files} 张图片将在后台嵌入 Excel。可离开本页，稍后到「导出任务」下载，产物保留 7 天。</div></div>
         <div class="modal-f"><button class="btn" onclick="closeModal()">留在本页</button>
           <button class="btn btn-pri" onclick="closeModal();go('#/exports')">前往导出任务</button></div>`);
-      refreshTodoBadge(true);
+      refreshTodoBadge();
       return task;
     } catch (err) {
       alert('含图片表格任务创建失败：' + err.message);
@@ -105,7 +105,7 @@ async function startAttachmentExport(source, params = {}) {
         <div class="modal-b"><div class="hint blue">表格已开始下载；${pre.files} 张图片将在后台打包。可离开本页，稍后到「导出任务」下载。</div></div>
         <div class="modal-f"><button class="btn" onclick="closeModal()">留在本页</button>
           <button class="btn btn-pri" onclick="closeModal();go('#/exports')">前往导出任务</button></div>`);
-      refreshTodoBadge(true);
+      refreshTodoBadge();
       return task;
     } catch (err) {
       alert('表格已下载，但附件任务创建失败：' + err.message);
@@ -124,7 +124,7 @@ async function pageExportTasks(force = false) {
       const [label, cls] = exportStatusMeta(t.status);
       const result = t.result || {};
       const actions = [];
-      if (t.status === 'succeeded') actions.push(`<a class="btn btn-pri btn-sm" href="/api/export-tasks/${t.id}/file" onclick="setTimeout(()=>refreshTodoBadge(true),300)">${t.output_type === 'xlsx' ? '下载 Excel' : '下载 ZIP'}</a>`);
+      if (t.status === 'succeeded') actions.push(`<a class="btn btn-pri btn-sm" href="/api/export-tasks/${t.id}/file" onclick="setTimeout(()=>refreshTodoBadge(),300)">${t.output_type === 'xlsx' ? '下载 Excel' : '下载 ZIP'}</a>`);
       if (['queued', 'running'].includes(t.status)) actions.push(`<button class="btn btn-sm" onclick="exportTaskAction('${t.id}','cancel')">取消</button>`);
       if (t.status === 'failed') actions.push(`<button class="btn btn-sm" onclick="exportTaskAction('${t.id}','retry')">重试</button>`);
       if (!['queued', 'running'].includes(t.status)) actions.push(`<button class="btn btn-sm" onclick="exportTaskAction('${t.id}','delete')">删除记录</button>`);
@@ -151,10 +151,10 @@ async function pageExportTasks(force = false) {
           <tr><th>任务</th><th>图片</th><th>状态 / 进度</th><th>产物</th><th>创建人</th><th>创建时间</th><th>操作</th></tr>
           ${rows || '<tr><td colspan="7"><div class="empty">还没有附件导出任务；可在批次或数据统计页选择“导出表格及全部图片附件”。</div></td></tr>'}
         </table></div></div>`);
+    updateExportBadge(d.ready); // 列表响应已带本人 ready 计数，直接刷新角标不重复拉列表
     if ((d.items || []).some((t) => ['queued', 'running'].includes(t.status))) {
       setTimeout(() => { if (seq === PG._seq && location.hash === '#/exports') pageExportTasks(true); }, 5000);
     }
-    refreshTodoBadge(true);
   } catch (err) { pageError(err); }
 }
 
